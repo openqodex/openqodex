@@ -8,7 +8,7 @@ import { symbolKey } from "../src/render.js";
 import { openStore } from "../src/store/store.js";
 import { blobId } from "../src/capture/inventory.js";
 import { RepoReader } from "../src/safe-fs.js";
-import { searchUnread } from "../src/unread.js";
+import { type ReadFile, searchUnread } from "../src/unread.js";
 import { commitAll, makeRepo, writeFiles } from "./helpers.js";
 import { removeTempDirs } from "../../../tests/temp-dirs.mjs";
 
@@ -34,6 +34,8 @@ const buildChanged = async (
   const impact = detectImpact(graph, change);
   return { root, change, graph, impact };
 };
+
+const pkg = { "package.json": '{"name":"app","type":"module"}\n' };
 
 describe("per-symbol unread-file name search", () => {
   it("names an unread file that writes the changed symbol's name in reason, unread.files and gaps (1)", async () => {
@@ -120,7 +122,7 @@ describe("per-symbol unread-file name search", () => {
     );
     expect(zero.impact.unknown.general?.some((g) => g.includes("over the search's time limit"))).toBe(true);
 
-    // Step clock stops midway after the first 64 files
+    // The clock passes the limit midway through the files.
     const many: Record<string, string> = { "package.json": '{"name":"app","type":"module"}\n', "src/lib.ts": "export function needleSym() { return 1; }\n" };
     for (let i = 0; i < 70; i++) {
       const name = `src/f_${String(i).padStart(3, "0")}.ts`;
@@ -134,18 +136,14 @@ describe("per-symbol unread-file name search", () => {
     const res = searchUnread({
       files,
       asked: [{ id: "src/lib.ts#needleSym@1:1", name: "needleSym", kind: "function", file: "src/lib.ts", lang: "typescript", snapshot: "current" }],
-      facts: [],
-      defaultExports: new Map(),
+      read: [],
       reader,
-      now: () => {
-        ticks++;
-        return ticks <= 2 ? 0 : 100;
-      },
-      limitMs: 50,
+      now: () => (ticks++ < 40 ? 0 : 100),
+      stopAt: 50,
     });
-    expect(res.found.get("src/lib.ts#needleSym@1:1")).toEqual(["src/f_000.ts"]);
-    expect(res.skipped.get("src/f_064.ts")).toBe("time");
-    expect(res.skipped.size).toBe(6);
+    expect([...(res.found.get("src/lib.ts#needleSym@1:1")?.keys() ?? [])]).toEqual(["src/f_000.ts"]);
+    expect(res.skipped.has("src/f_001.ts")).toBe(false);
+    expect(res.skipped.get("src/f_069.ts")).toBe("time");
   });
 
   it("marks files over maxBytes, containing a NUL byte, or replaced by a symlink as skipped (5)", async () => {
@@ -162,11 +160,10 @@ describe("per-symbol unread-file name search", () => {
     const res = searchUnread({
       files: ["src/big.ts", "src/bin.ts", "src/link.ts"],
       asked: [{ id: "src/lib.ts#foo@1:1", name: "foo", kind: "function", file: "src/lib.ts", lang: "typescript", snapshot: "current" }],
-      facts: [],
-      defaultExports: new Map(),
+      read: [],
       reader: new RepoReader(root),
       now: () => 0,
-      limitMs: 1000,
+      stopAt: 1000,
       maxBytes: 100,
     });
     expect(res.skipped.get("src/big.ts")).toBe("size");
@@ -197,7 +194,7 @@ describe("per-symbol unread-file name search", () => {
     expect(impact.unknown.seeds.find((s) => s.seed.includes("#fn_249@"))?.unread?.files).toContain("src/u3.ts");
   });
 
-  it("finds Ruby ?, !, = and JS #private names, while marking <=> and non-ASCII unsearchable (7)", async () => {
+  it("finds Ruby ?, ! and JS #private names, and says a setter, an operator and a non-ASCII name cannot be settled (7)", async () => {
     const root = makeRepo({
       "app/a.rb": "def active?; true; end\ndef save!; true; end\ndef name=(v); @n = v; end\ndef <=>(o); 0; end\n",
       "app/u.rb": "puts active?\nsave!\nobj.name = 1\n",
@@ -205,32 +202,30 @@ describe("per-symbol unread-file name search", () => {
       "src/u.ts": "class X { run(b: any) { return b.#secret(); } }\n",
     });
     commitAll(root);
+    const ask = (id: string, name: string, lang: "ruby" | "typescript") => ({ id, name, kind: "method" as const, file: id.split("#")[0] as string, lang, snapshot: "current" as const });
     const res = searchUnread({
       files: ["app/u.rb", "src/u.ts"],
       asked: [
-        { id: "app/a.rb#active?@1:1", name: "active?", kind: "method", file: "app/a.rb", lang: "ruby", snapshot: "current" },
-        { id: "app/a.rb#save!@2:1", name: "save!", kind: "method", file: "app/a.rb", lang: "ruby", snapshot: "current" },
-        { id: "app/a.rb#name=@3:1", name: "name=", kind: "method", file: "app/a.rb", lang: "ruby", snapshot: "current" },
-        { id: "src/b.ts#Box.#secret@1:20", name: "#secret", kind: "method", file: "src/b.ts", lang: "typescript", snapshot: "current" },
-        { id: "app/a.rb#<=>@4:1", name: "<=>", kind: "method", file: "app/a.rb", lang: "ruby", snapshot: "current" },
-        { id: "src/b.ts#café@2:1", name: "café", kind: "function", file: "src/b.ts", lang: "typescript", snapshot: "current" },
+        ask("app/a.rb#active?@1:1", "active?", "ruby"),
+        ask("app/a.rb#save!@2:1", "save!", "ruby"),
+        ask("app/a.rb#name=@3:1", "name=", "ruby"),
+        ask("app/a.rb#<=>@4:1", "<=>", "ruby"),
+        ask("src/b.ts#Box.#secret@1:20", "#secret", "typescript"),
+        ask("src/b.ts#café@2:1", "café", "typescript"),
       ],
-      facts: [],
-      defaultExports: new Map(),
+      read: [],
       reader: new RepoReader(root),
       now: () => 0,
-      limitMs: 1000,
+      stopAt: 1000,
     });
-    expect(res.asked.get("app/a.rb#active?@1:1")).toBeNull();
-    expect(res.found.get("app/a.rb#active?@1:1")).toEqual(["app/u.rb"]);
-    expect(res.asked.get("app/a.rb#save!@2:1")).toBeNull();
-    expect(res.found.get("app/a.rb#save!@2:1")).toEqual(["app/u.rb"]);
-    expect(res.asked.get("app/a.rb#name=@3:1")).toBeNull();
-    expect(res.found.get("app/a.rb#name=@3:1")).toEqual(["app/u.rb"]);
-    expect(res.asked.get("src/b.ts#Box.#secret@1:20")).toBeNull();
-    expect(res.found.get("src/b.ts#Box.#secret@1:20")).toEqual(["src/u.ts"]);
-    expect(res.asked.get("app/a.rb#<=>@4:1")).toContain("not one a text search can settle");
-    expect(res.asked.get("src/b.ts#café@2:1")).toContain("not one a text search can settle");
+    const answer = (id: string) => ({ cannot: res.asked.get(id), files: [...(res.found.get(id)?.keys() ?? [])] });
+    const unsearchable = "its name is not one a text search can settle";
+    expect(answer("app/a.rb#active?@1:1")).toEqual({ cannot: null, files: ["app/u.rb"] });
+    expect(answer("app/a.rb#save!@2:1")).toEqual({ cannot: null, files: ["app/u.rb"] });
+    expect(answer("src/b.ts#Box.#secret@1:20")).toEqual({ cannot: null, files: ["src/u.ts"] });
+    expect(answer("app/a.rb#name=@3:1")).toEqual({ cannot: unsearchable, files: ["app/u.rb"] });
+    expect(answer("app/a.rb#<=>@4:1").cannot).toBe(unsearchable);
+    expect(answer("src/b.ts#café@2:1").cannot).toBe(unsearchable);
   });
 
   it("keeps the cannot-settle warning for a JS/TS default export (8)", async () => {
@@ -304,16 +299,13 @@ describe("per-symbol unread-file name search", () => {
         { id: "app/a.rb#Box.to_s@2:3", name: "to_s", kind: "method", file: "app/a.rb", lang: "ruby", snapshot: "current" },
         { id: "src/A.java#A.close@2:3", name: "close", kind: "method", file: "src/A.java", lang: "java", snapshot: "current" },
         { id: "pkg/a.go#T.MarshalJSON@2:1", name: "MarshalJSON", kind: "method", file: "pkg/a.go", lang: "go", snapshot: "current" },
-        { id: "src/A.java#A.A@2:3", name: "A", kind: "method", file: "src/A.java", lang: "java", snapshot: "current" },
       ],
-      facts: [],
-      defaultExports: new Map(),
+      read: [],
       reader: new RepoReader(root),
       now: () => 0,
-      limitMs: 1000,
+      stopAt: 1000,
     });
-    expect(res.asked.get("src/a.ts#Box.constructor@2:3")).toContain("constructor");
-    expect(res.asked.get("src/A.java#A.A@2:3")).toContain("constructor");
+    expect(res.asked.get("src/a.ts#Box.constructor@2:3")).toContain("language can run it");
     expect(res.asked.get("pkg/a.py#Box.__eq__@2:5")).toContain("language can run it");
     expect(res.asked.get("app/a.rb#Box.to_s@2:3")).toContain("language can run it");
     expect(res.asked.get("src/A.java#A.close@2:3")).toContain("language can run it");
@@ -449,7 +441,8 @@ describe("per-symbol unread-file name search", () => {
     expect(loaded.unreadSearch).toBeUndefined();
   });
 
-  it("cannot settle structural interfaces (Go interface, TS interface, TS object type alias, Python Protocol) and Java interfaces (19)", async () => {
+  it("cannot settle a type code can implement without naming it: a Go interface, a Python Protocol, a TypeScript type (19)", async () => {
+    const shape = "code can use it without writing its name";
     const goCase = await buildChanged(
       {
         "go.mod": "module example.com/app\n\ngo 1.22\n",
@@ -461,7 +454,7 @@ describe("per-symbol unread-file name search", () => {
     );
     const goSeed = goCase.impact.unknown.seeds.find((s) => s.seed.includes("#PrettyLogger@"))!;
     expect(goSeed.floor).toBe(true);
-    expect(goSeed.reasons[0]).toContain("structural interface");
+    expect(goSeed.reasons[0]).toContain(shape);
 
     const pyCase = await buildChanged(
       {
@@ -473,7 +466,7 @@ describe("per-symbol unread-file name search", () => {
     );
     const pySeed = pyCase.impact.unknown.seeds.find((s) => s.seed.includes("#Runner@"))!;
     expect(pySeed.floor).toBe(true);
-    expect(pySeed.reasons[0]).toContain("structural interface");
+    expect(pySeed.reasons[0]).toContain(shape);
 
     const tsObjCase = await buildChanged(
       {
@@ -486,85 +479,14 @@ describe("per-symbol unread-file name search", () => {
     );
     const tsObjSeed = tsObjCase.impact.unknown.seeds.find((s) => s.seed.includes("#LoggerShape@"))!;
     expect(tsObjSeed.floor).toBe(true);
-    expect(tsObjSeed.reasons[0]).toContain("structural interface");
+    expect(tsObjSeed.reasons[0]).toContain(shape);
 
-    const javaCase = await buildChanged(
-      {
-        "src/Types.java": [
-          "package app;",
-          "public interface Greeter { String greet(String name); }",
-          "public interface TwoMethods { void a(); void b(); }",
-          "public interface Visitor { void visit(String a); void visit(Integer b); }",
-          "public interface Printer<T> { String toString(T t); }",
-          "public interface BaseDefault { default void run() {} }",
-          "public interface ReAbstract extends BaseDefault { void run(); }",
-          "public interface DiamX { void run(); }",
-          "public interface DiamY extends DiamX { default void run() {} }",
-          "public interface DiamJ extends DiamX, DiamY { void go(); }",
-          "public interface LogBase { void log(String s); }",
-          "public interface LogExt extends LogBase { default void log(Exception e) {} }",
-          "public interface OrdX { default void step() {} }",
-          "public interface OrdY extends OrdX { void step(); }",
-          "public interface Ord1 extends OrdX, OrdY {}",
-          "public interface Ord2 extends OrdY, OrdX {}",
-          "public interface OverP { void handle(String s); }",
-          "public interface OverQ extends OverP { void handle(Integer n); }",
-          "public interface EqCustom { boolean equals(String s); }",
-          "public interface Marker {}",
-          "@Retention(RetentionPolicy.RUNTIME)",
-          "public @interface Tag {",
-          "  String value();",
-          "}",
-          "public interface ExtSub extends Runnable {}",
-        ].join("\n") + "\n",
-        "src/ZUse.java": "package app;\npublic class ZUse {\n  void run() {}\n}\n",
-      },
-      {
-        "src/Types.java": [
-          "package app;",
-          "public interface Greeter { String greet(String name); } // 1",
-          "public interface TwoMethods { void a(); void b(); } // 2",
-          "public interface Visitor { void visit(String a); void visit(Integer b); } // 3",
-          "public interface Printer<T> { String toString(T t); } // 4",
-          "public interface BaseDefault { default void run() {} } // 5",
-          "public interface ReAbstract extends BaseDefault { void run(); } // 6",
-          "public interface DiamX { void run(); }",
-          "public interface DiamY extends DiamX { default void run() {} }",
-          "public interface DiamJ extends DiamX, DiamY { void go(); } // 7",
-          "public interface LogBase { void log(String s); }",
-          "public interface LogExt extends LogBase { default void log(Exception e) {} } // 8",
-          "public interface OrdX { default void step() {} }",
-          "public interface OrdY extends OrdX { void step(); }",
-          "public interface Ord1 extends OrdX, OrdY {} // 9",
-          "public interface Ord2 extends OrdY, OrdX {} // 10",
-          "public interface OverP { void handle(String s); }",
-          "public interface OverQ extends OverP { void handle(Integer n); } // 11",
-          "public interface EqCustom { boolean equals(String s); } // 12",
-          "public interface Marker {} // 13",
-          "@Retention(RetentionPolicy.RUNTIME) // 14",
-          "public @interface Tag {",
-          "  String value();",
-          "}",
-          "public interface ExtSub extends Runnable {} // 15",
-        ].join("\n") + "\n",
-      },
-      { maxFiles: 1 },
+    const tsUnionCase = await buildChanged(
+      { "package.json": '{"name":"app","type":"module"}\n', "src/types.ts": "export type Id = string | number;\n", "src/z_impl.ts": "export const id = 1;\n" },
+      { "src/types.ts": "export type Id = string;\n" },
+      { maxFiles: 2 },
     );
-    const seedOf = (name: string) => javaCase.impact.unknown.seeds.find((s) => s.seed.includes(`#${name}@`))!;
-    expect(seedOf("Greeter").reasons[0]).toContain("Java functional interface");
-    expect(seedOf("TwoMethods").reasons.some((r) => r.includes("lambda"))).toBe(false);
-    expect(seedOf("Visitor").reasons.some((r) => r.includes("lambda"))).toBe(false);
-    expect(seedOf("Printer").reasons[0]).toContain("Java functional interface");
-    expect(seedOf("ReAbstract").reasons[0]).toContain("abstract method count could not be settled");
-    expect(seedOf("DiamJ").reasons[0]).toContain("abstract method count could not be settled");
-    expect(seedOf("LogExt").reasons[0]).toContain("abstract method count could not be settled");
-    expect(seedOf("Ord1").reasons[0]).toContain("abstract method count could not be settled");
-    expect(seedOf("Ord2").reasons[0]).toEqual(seedOf("Ord1").reasons[0]);
-    expect(seedOf("OverQ").reasons[0]).toContain("abstract method count could not be settled");
-    expect(seedOf("EqCustom").reasons[0]).toContain("abstract method count could not be settled");
-    expect(seedOf("Marker").reasons.some((r) => r.includes("lambda"))).toBe(false);
-    expect(seedOf("Tag").reasons.some((r) => r.includes("lambda"))).toBe(false);
-    expect(seedOf("ExtSub").reasons[0]).toContain("super-interfaces could not all be checked");
+    expect(tsUnionCase.impact.unknown.seeds.find((s) => s.seed.includes("#Id@"))!.reasons[0]).toContain(shape);
   });
 
   it("searches non-JS methods named default instead of dropping them (20)", async () => {
@@ -617,26 +539,20 @@ describe("per-symbol unread-file name search", () => {
     expect(seedGen.some((g) => g.includes("does not contain") || g.includes("none of the"))).toBe(true);
   });
 
-  it("warns per symbol and in frameworks when a Rails routes file is unread (23)", async () => {
-    const { graph, impact } = await buildChanged(
+  it("does not send the reader to files that only write a constructor of their own (23)", async () => {
+    const { impact } = await buildChanged(
       {
-        "Gemfile": 'source "https://rubygems.org"\ngem "rails"\n',
-        "bin/rails": "#!/usr/bin/env ruby\n",
-        "app/controllers/orders_controller.rb": "class OrdersController < ApplicationController\n  def index\n    @orders = []\n  end\nend\n",
-        "config/routes.rb": "Rails.application.routes.draw do\n  resources :orders\nend\n",
+        "pyproject.toml": '[project]\nname = "app"\n',
+        "pkg/box.py": "class Box:\n    def __init__(self):\n        self.n = 1\n",
+        "pkg/other.py": "class Other:\n    def __init__(self):\n        self.n = 1\n",
       },
-      {
-        "app/controllers/orders_controller.rb": "class OrdersController < ApplicationController\n  def index\n    @orders = [1]\n  end\nend\n",
-      },
-      { maxFiles: 2, maxOrderMs: 0 },
+      { "pkg/box.py": "class Box:\n    def __init__(self):\n        self.n = 2\n" },
+      { maxFiles: 2 },
     );
-    expect(graph.status.notRead.map((n) => n.file)).toContain("config/routes.rb");
-    expect(impact.frameworks?.unknown.some((u) => u.file === "config/routes.rb" && u.cause === "file-not-parsed")).toBe(true);
-    const seed = impact.unknown.seeds.find((s) => s.seed.includes("#OrdersController.index@"))!;
-    expect(seed.floor).toBe(true);
-    expect(seed.reasons.some((r) => r.includes("config/routes.rb"))).toBe(true);
-    const md = renderImpactBlock(impact);
-    expect(md).not.toContain("the graph found no place to check beyond the general limits below");
+    const seed = impact.unknown.seeds.find((s) => s.seed.includes("#Box.__init__@"))!;
+    expect(seed.reasons[0]).toContain("the language can run it without writing its name");
+    expect(seed.reasons[0]).not.toContain("pkg/other.py");
+    expect(seed.unread).toBeUndefined();
   });
 
   it("finds unread Python callers through an alias named default (24)", async () => {
@@ -654,7 +570,7 @@ describe("per-symbol unread-file name search", () => {
     expect(seed.unread?.files).toContain("pkg/z_unread.py");
   });
 
-  it("does not blame an unrelated JS symbol when another file re-exports a same-named symbol as default (25)", async () => {
+  it("says a default export of the same name cannot be settled, for every symbol with that name (25)", async () => {
     const { graph, impact } = await buildChanged(
       {
         "package.json": '{"name":"app","type":"module"}\n',
@@ -670,10 +586,10 @@ describe("per-symbol unread-file name search", () => {
       { maxFiles: 5, maxOrderMs: 0 },
     );
     expect(graph.status.notRead.map((n) => n.file)).toEqual(["src/z_unread.ts"]);
-    const seedA = impact.unknown.seeds.find((s) => s.seed.startsWith("src/a.ts#save@"))!;
-    const seedB = impact.unknown.seeds.find((s) => s.seed.startsWith("src/b.ts#save@"))!;
-    expect(seedB.reasons[0]).toContain("it is a default export");
-    expect(seedA.reasons.some((r) => r.includes("default export"))).toBe(false);
+    for (const file of ["src/a.ts", "src/b.ts"]) {
+      const seed = impact.unknown.seeds.find((s) => s.seed.startsWith(`${file}#save@`))!;
+      expect(seed.reasons[0]).toContain("its name is a default export");
+    }
   });
 
   it("requires exact punctuation for Ruby names like active? instead of matching plain active (26)", async () => {
@@ -697,17 +613,17 @@ describe("per-symbol unread-file name search", () => {
       {
         "package.json": '{"name":"app","type":"module"}\n',
         "src/a.ts": "export default function greetDef() { return 1; }\nexport function namedFn() { return 2; }\n",
-        "src/z_hit.ts": "export const x = namedFn();\n",
+        "src/z_hit.ts": "export const x = namedFn();\0\n",
         "py/pyproject.toml": '[project]\nname = "py"\n',
         "py/z_other.py": "def helper():\n    return 1\n",
       },
       { "src/a.ts": "export default function greetDef() { return 10; }\nexport function namedFn() { return 20; }\n" },
-      { maxFiles: 2, maxOrderMs: 0, maxSearchMs: 0 },
+      { maxFiles: 2, maxOrderMs: 0 },
     );
     const defSeed = impact.unknown.seeds.find((s) => s.seed.includes("#greetDef@"))!;
     const defGen = (defSeed.general ?? []).map((i) => impact.unknown.general?.[i] ?? "");
-    expect(defSeed.reasons[0]).toContain("file that can reach it was not read");
-    expect(defGen.some((g) => g.includes("not searched") && g.includes("over the search's time limit"))).toBe(true);
+    expect(defSeed.reasons[0]).toContain("1 unread file can reach it");
+    expect(defGen.some((g) => g.includes("not searched") && g.includes("not plain text"))).toBe(true);
 
     const hitCase = await buildChanged(
       {
@@ -762,165 +678,12 @@ describe("per-symbol unread-file name search", () => {
     const fnSeed = impact.unknown.seeds.find((s) => s.seed.includes("src/a.ts#save@"))!;
     const methodSeed = impact.unknown.seeds.find((s) => s.seed.includes("src/a.ts#Store.save@"))!;
     const baseHelper = impact.unknown.seeds.find((s) => s.seed.includes("src/base.ts#helper@"))!;
-    expect(fnSeed.reasons[0]).toContain("it is a default export");
+    expect(fnSeed.reasons[0]).toContain("default export");
     expect(methodSeed.reasons.some((r) => r.includes("default export"))).toBe(false);
     expect(baseHelper.reasons.some((r) => r.includes("default export"))).toBe(false);
   });
 
-  it("matches Ruby setters on =, compound assignments, and multiple assignment, while rejecting == and => (30)", async () => {
-    const { graph, impact } = await buildChanged(
-      {
-        "lib/acc.rb": "class Account\n  def total=(v)\n    @t = v\n  end\nend\n",
-        "lib/z_eq.rb": "def f(u); u.total = 1; end\n",
-        "lib/z_plus.rb": "def f(u); u.total += 1; end\n",
-        "lib/z_or.rb": "def f(u); u.total ||= 0; end\n",
-        "lib/z_multi.rb": "def f(u, o); u.total, o.x = 1, 2; end\n",
-        "lib/z_cmp.rb": "def f(u); u.total == 1; end\n",
-        "lib/z_hash.rb": "def f(total); { total => 1 }; end\n",
-      },
-      { "lib/acc.rb": "class Account\n  def total=(v)\n    @t = v + 1\n  end\nend\n" },
-      { maxFiles: 2, maxOrderMs: 0 },
-    );
-    expect(graph.status.notRead.length).toBe(6);
-    const seed = impact.unknown.seeds.find((s) => s.seed.includes("#Account.total=@"))!;
-    const files = [...(seed.unread?.files ?? [])].sort();
-    expect(files).toEqual(["lib/z_eq.rb", "lib/z_multi.rb", "lib/z_or.rb", "lib/z_plus.rb"]);
-  });
-
-  it("keeps Rails engines detected as engines when config/routes.rb is unread and warns on Rails concerns (31)", async () => {
-    // 31a: When engine.rb and config/routes.rb are both unread, fallback still warns on controller actions,
-    // and an unrelated lib/search/engine.rb does NOT disable Rails detection.
-    const unreadEng = await buildChanged(
-      {
-        "Gemfile": 'source "https://rubygems.org"\ngem "rails"\n',
-        "engines/billing/lib/billing/engine.rb": "module Billing\n  class Engine < ::Rails::Engine\n  end\nend\n",
-        "engines/billing/app/controllers/billing/invoices_controller.rb": "class Billing::InvoicesController < ApplicationController\n  def index\n    []\n  end\nend\n",
-        "engines/billing/config/routes.rb": "Billing::Engine.routes.draw do\n  resources :invoices\nend\n",
-      },
-      {
-        "engines/billing/app/controllers/billing/invoices_controller.rb": "class Billing::InvoicesController < ApplicationController\n  def index\n    [1]\n  end\nend\n",
-      },
-      { maxFiles: 2, maxOrderMs: 0 },
-    );
-    expect(unreadEng.graph.status.notRead.map((n) => n.file)).toContain("engines/billing/config/routes.rb");
-    const invSeed = unreadEng.impact.unknown.seeds.find((s) => s.seed.includes("#Billing::InvoicesController.index@") || s.seed.includes("#InvoicesController.index@"))!;
-    expect(invSeed.reasons.some((r) => r.includes("engines/billing/config/routes.rb"))).toBe(true);
-
-    const plainEngineFile = await buildChanged(
-      {
-        "Gemfile": 'source "https://rubygems.org"\ngem "rails"\n',
-        "lib/search/engine.rb": "module Search\n  class Engine\n  end\nend\n",
-        "app/controllers/posts_controller.rb": "class PostsController < ApplicationController\n  def index\n    []\n  end\nend\n",
-        "config/routes.rb": "Rails.application.routes.draw do\n  resources :posts\nend\n",
-      },
-      {
-        "app/controllers/posts_controller.rb": "class PostsController < ApplicationController\n  def index\n    [1]\n  end\nend\n",
-      },
-      { maxFiles: 2, maxOrderMs: 0 },
-    );
-    expect(plainEngineFile.graph.status.notRead.map((n) => n.file)).toContain("config/routes.rb");
-    const postSeed = plainEngineFile.impact.unknown.seeds.find((s) => s.seed.includes("#PostsController.index@"))!;
-    expect(postSeed.reasons.some((r) => r.includes("config/routes.rb"))).toBe(true);
-
-    // 31b: When engine.rb is read (changed) and config/routes.rb is unread, Billing::Engine keeps its engine name (not "the Rails application").
-    const readEng = await buildChanged(
-      {
-        "Gemfile": 'source "https://rubygems.org"\ngem "rails"\n',
-        "engines/billing/lib/billing/engine.rb": "module Billing\n  class Engine < ::Rails::Engine\n  end\nend\n",
-        "engines/billing/config/routes.rb": "Billing::Engine.routes.draw do\n  resources :invoices\nend\n",
-      },
-      {
-        "engines/billing/lib/billing/engine.rb": "module Billing\n  class Engine < ::Rails::Engine # changed\n  end\nend\n",
-      },
-      { maxFiles: 2, maxOrderMs: 0 },
-    );
-    expect(readEng.graph.status.notRead.map((n) => n.file)).toContain("engines/billing/config/routes.rb");
-    expect(readEng.graph.frameworks?.apps.find((a) => a.root === "engines/billing")?.name).toBe("Billing::Engine");
-
-    // 31c: Rails concern included by a controller with NO own public methods still gets the unread config/routes.rb warning.
-    const concernCase = await buildChanged(
-      {
-        "Gemfile": 'source "https://rubygems.org"\ngem "rails"\n',
-        "app/controllers/concerns/crud.rb": "module Crud\n  def show\n    1\n  end\nend\n",
-        "app/controllers/orders_controller.rb": "class OrdersController < ApplicationController\n  include Crud\n  private\n  def helper_only\n    0\n  end\nend\n",
-        "config/routes.rb": "Rails.application.routes.draw do\n  resources :orders\nend\n",
-      },
-      {
-        "app/controllers/concerns/crud.rb": "module Crud\n  def show\n    2\n  end\nend\n",
-      },
-      { maxFiles: 3, maxOrderMs: 0 },
-    );
-    expect(concernCase.graph.status.notRead.map((n) => n.file)).toContain("config/routes.rb");
-    const showSeed = concernCase.impact.unknown.seeds.find((s) => s.seed.includes("#Crud.show@"))!;
-    expect(showSeed.reasons.some((r) => r.includes("config/routes.rb"))).toBe(true);
-  });
-
-  it("warns Django subclass views, baseless mixins, and stacked @action methods when urls.py is unread without flagging plain classes or helper calls (32)", async () => {
-    const { graph, impact } = await buildChanged(
-      {
-        "requirements.txt": "django==5.0\ndjangorestframework==3.15\n",
-        "proj/settings.py": 'INSTALLED_APPS = ["app"]\nROOT_URLCONF = "proj.urls"\n',
-        "app/views.py": [
-          "from rest_framework.decorators import action",
-          "class Cache:",
-          "    def get(self, key):",
-          "        return key",
-          "class BulkListMixin:",
-          "    def list(self, request):",
-          "        return []",
-          "    @action(detail=False)",
-          "    def bulk_export(self, request):",
-          "        return []",
-          "class OrderViewSet(BulkListMixin, BaseViewSet):",
-          "    @extend_schema(summary='archive')",
-          "    @action(detail=True)",
-          "    def archive(self, request):",
-          "        self.registry.action('x')",
-          "        return None",
-          "    def helper(self):",
-          "        return 1",
-        ].join("\n") + "\n",
-        "proj/urls.py": "urlpatterns = []\n",
-      },
-      {
-        "app/views.py": [
-          "from rest_framework.decorators import action",
-          "class Cache:",
-          "    def get(self, key):",
-          "        return str(key)",
-          "class BulkListMixin:",
-          "    def list(self, request):",
-          "        return [1]",
-          "    @action(detail=False)",
-          "    def bulk_export(self, request):",
-          "        return [1]",
-          "class OrderViewSet(BulkListMixin, BaseViewSet):",
-          "    @extend_schema(summary='archive')",
-          "    @action(detail=True)",
-          "    def archive(self, request):",
-          "        self.registry.action('x')",
-          "        return True",
-          "    def helper(self):",
-          "        return 2",
-        ].join("\n") + "\n",
-      },
-      { maxFiles: 3, maxOrderMs: 0 },
-    );
-    expect(graph.status.notRead.map((n) => n.file)).toContain("proj/urls.py");
-    const cacheSeed = impact.unknown.seeds.find((s) => s.seed.includes("#Cache.get@"))!;
-    const mixinListSeed = impact.unknown.seeds.find((s) => s.seed.includes("#BulkListMixin.list@"))!;
-    const mixinExportSeed = impact.unknown.seeds.find((s) => s.seed.includes("#BulkListMixin.bulk_export@"))!;
-    const archiveSeed = impact.unknown.seeds.find((s) => s.seed.includes("#OrderViewSet.archive@"))!;
-    const helperSeed = impact.unknown.seeds.find((s) => s.seed.includes("#OrderViewSet.helper@"))!;
-    expect(cacheSeed.reasons.some((r) => r.includes("proj/urls.py"))).toBe(false);
-    expect(helperSeed.reasons.some((r) => r.includes("proj/urls.py"))).toBe(false);
-    expect(mixinListSeed.reasons[0]).toContain("proj/urls.py");
-    expect(mixinExportSeed.reasons[0]).toContain("proj/urls.py");
-    expect(archiveSeed.reasons[0]).toContain("proj/urls.py");
-  });
-
-  it("keeps deleted JS barrel aliases and shadows export * with export { default as helper } (33)", async () => {
-    // 33a: Deleted barrel file still preserves renamed alias `barAlias` for changed `foo`.
+  it("keeps the aliases of a deleted JS barrel (33)", async () => {
     const delDir = makeRepo({
       "package.json": '{"name":"t"}\n',
       "src/a.ts": "export function foo() { return 1; }\n",
@@ -936,42 +699,6 @@ describe("per-symbol unread-file name search", () => {
     expect(graph.status.notRead.map((n) => n.file)).toContain("src/z_unread.ts");
     const fooSeed = impact.unknown.seeds.find((s) => s.seed.includes("#foo@"))!;
     expect(fooSeed.unread?.files).toContain("src/z_unread.ts");
-
-    // 33b: `export { default as helper } from "./other"` shadows `export * from "./a"` for `helper`.
-    const shadow = await buildChanged(
-      {
-        "package.json": '{"name":"t"}\n',
-        "src/a.ts": "export function helper() { return 1; }\n",
-        "src/other.ts": "export default function otherFn() { return 9; }\n",
-        "src/barrel.ts": 'export * from "./a";\nexport { default as helper } from "./other";\n',
-        "src/re.ts": 'import { helper } from "./barrel";\nexport default helper;\n',
-        "src/z_unread.ts": "export const x = 1;\n",
-      },
-      {
-        "src/a.ts": "export function helper() { return 2; }\n",
-      },
-      { maxFiles: 4, maxOrderMs: 0 },
-    );
-    expect(shadow.graph.status.notRead.map((n) => n.file)).toContain("src/z_unread.ts");
-    const helperSeed = shadow.impact.unknown.seeds.find((s) => s.seed.includes("#helper@"))!;
-    expect(helperSeed.reasons.some((r) => r.includes("default export"))).toBe(false);
-  });
-
-  it("rejects Ruby regex match and call-argument assignments while keeping grouped multiple assignment (34)", async () => {
-    const { graph, impact } = await buildChanged(
-      {
-        "lib/acc.rb": "class Account\n  def total=(v)\n    @t = v\n  end\nend\n",
-        "lib/z_regex.rb": "def a(u)\n  u.total =~ /123/\nend\n",
-        "lib/z_call.rb": "def b(u)\n  log(u.total, x = 1)\nend\n",
-        "lib/z_puts.rb": "def c(u)\n  puts u.total, x = 1\nend\n",
-        "lib/z_group.rb": "def d(u, o)\n  (u.total, o.x) = 1, 2\nend\n",
-      },
-      { "lib/acc.rb": "class Account\n  def total=(v)\n    @t = v + 1\n  end\nend\n" },
-      { maxFiles: 2, maxOrderMs: 0 },
-    );
-    expect(graph.status.notRead.length).toBe(4);
-    const seed = impact.unknown.seeds.find((s) => s.seed.includes("#Account.total=@"))!;
-    expect(seed.unread?.files).toEqual(["lib/z_group.rb"]);
   });
 
   it("does not emit a cross-file route-dispatch warning for unread Next.js route files (35)", async () => {
@@ -988,8 +715,7 @@ describe("per-symbol unread-file name search", () => {
     );
     expect(graph.status.notRead.map((n) => n.file)).toContain("app/api/zeta/route.ts");
     const getSeed = impact.unknown.seeds.find((s) => s.seed.includes("#GET@"))!;
-    expect(getSeed.reasons.some((r) => r.includes("framework route file"))).toBe(false);
-    expect(getSeed.reasons.some((r) => r.includes("app/api/zeta/route.ts"))).toBe(false);
+    expect(JSON.stringify([getSeed.reasons, impact.unknown.general])).not.toContain("app/api/zeta/route.ts");
   });
 
   it("never leaks unread Django or Rails route warnings onto Next.js handlers in a mixed repo (36)", async () => {
@@ -1008,88 +734,7 @@ describe("per-symbol unread-file name search", () => {
     );
     expect(graph.status.notRead.map((n) => n.file)).toContain("proj/urls.py");
     const getSeed = impact.unknown.seeds.find((s) => s.seed.includes("#GET@"))!;
-    expect(getSeed.reasons.some((r) => r.includes("proj/urls.py"))).toBe(false);
-  });
-
-  it("excludes private Rails controller/concern methods while covering nested modules and deleted controllers (37)", async () => {
-    // 37a: Nested concern `Api::Crud` (public `show` warns, private `load_it` does NOT) + removed private controller method does NOT warn.
-    const nested = await buildChanged(
-      {
-        "Gemfile": 'source "https://rubygems.org"\ngem "rails"\n',
-        "app/controllers/concerns/crud.rb": [
-          "module Api",
-          "  module Crud",
-          "    def show",
-          "      1",
-          "    end",
-          "    private",
-          "    def load_it",
-          "      2",
-          "    end",
-          "  end",
-          "end",
-        ].join("\n") + "\n",
-        "app/controllers/api/orders_controller.rb": [
-          "module Api",
-          "  class OrdersController < ApplicationController",
-          "    include Api::Crud",
-          "    private",
-          "    def secret",
-          "      9",
-          "    end",
-          "  end",
-          "end",
-        ].join("\n") + "\n",
-        "config/routes.rb": "Rails.application.routes.draw do\n  resources :orders\nend\n",
-      },
-      {
-        "app/controllers/concerns/crud.rb": [
-          "module Api",
-          "  module Crud",
-          "    def show",
-          "      10",
-          "    end",
-          "    private",
-          "    def load_it",
-          "      20",
-          "    end",
-          "  end",
-          "end",
-        ].join("\n") + "\n",
-        "app/controllers/api/orders_controller.rb": [
-          "module Api",
-          "  class OrdersController < ApplicationController",
-          "    include Api::Crud",
-          "  end",
-          "end",
-        ].join("\n") + "\n",
-      },
-      { maxFiles: 4, maxOrderMs: 0 },
-    );
-    expect(nested.graph.status.notRead.map((n) => n.file)).toContain("config/routes.rb");
-    const showSeed = nested.impact.unknown.seeds.find((s) => s.seed.includes("Crud.show@"))!;
-    const loadSeed = nested.impact.unknown.seeds.find((s) => s.seed.includes("Crud.load_it@"))!;
-    const secretSeed = nested.impact.unknown.seeds.find((s) => s.seed.includes("OrdersController.secret@"))!;
-    expect(showSeed.reasons.some((r) => r.includes("config/routes.rb"))).toBe(true);
-    expect(loadSeed.reasons.some((r) => r.includes("config/routes.rb"))).toBe(false);
-    expect(secretSeed.reasons.some((r) => r.includes("config/routes.rb"))).toBe(false);
-
-    // 37b: Deleting an entire Rails controller file still warns on its removed public action.
-    const delCtrl = makeRepo({
-      "Gemfile": 'source "https://rubygems.org"\ngem "rails"\n',
-      "app/controllers/orders_controller.rb": "class OrdersController < ApplicationController\n  def index\n    []\n  end\n  private\n  def hidden\n    0\n  end\nend\n",
-      "config/routes.rb": "Rails.application.routes.draw do\n  resources :orders\nend\n",
-    });
-    commitAll(delCtrl);
-    unlinkSync(join(delCtrl, "app/controllers/orders_controller.rb"));
-    const change = await getChange({ repoRoot: delCtrl, scope: { uncommitted: true }, exclude: [] });
-    const graph = await buildGraph({ repoRoot: delCtrl, store: null, files: change.changedPaths, base: { sha: change.baseSha, files: change.files }, maxFiles: 1, maxOrderMs: 0 });
-    const impact = detectImpact(graph, change);
-    expect(graph.status.notRead.map((n) => n.file)).toContain("config/routes.rb");
-    const idxSeed = impact.unknown.seeds.find((s) => s.seed.includes("OrdersController.index@"))!;
-    const hidSeed = impact.unknown.seeds.find((s) => s.seed.includes("OrdersController.hidden@"))!;
-    expect(idxSeed.reasons.some((r) => r.includes("config/routes.rb"))).toBe(true);
-    expect(hidSeed.reasons.some((r) => r.includes("config/routes.rb"))).toBe(false);
+    expect(JSON.stringify([getSeed.reasons, impact.unknown.general])).not.toContain("proj/urls.py");
   });
 
   it("follows unchanged export * intermediaries to a deleted JS target file (38)", async () => {
@@ -1110,180 +755,103 @@ describe("per-symbol unread-file name search", () => {
     expect(fooSeed.unread?.files).toContain("src/z_unread.ts");
   });
 
-  it("matches all valid Ruby multi-assignment forms (quoted keys, arithmetic index, blocks, calls on receiver) while rejecting non-setters (39)", async () => {
+  it.each([
+    ["export type { Money as Cash } from", 'export type { Money as Cash } from "./lib";\n'],
+    ["import type, then export type", 'import type { Money } from "./lib";\nexport type { Money as Cash };\n'],
+  ])("follows a type renamed by %s into an unread file (30)", async (_name, barrel) => {
     const { graph, impact } = await buildChanged(
-      {
-        "lib/acc.rb": "class Account\n  def total=(v)\n    @t = v\n  end\nend\n",
-        "lib/z_q1.rb": 'def f(u, h); u.total, h["k"] = 1, 2; end\n',
-        "lib/z_q2.rb": "def f(u, h); u.total, h['k'] = 1, 2; end\n",
-        "lib/z_idx.rb": "def f(u, a, i); u.total, a[i + 1] = 1, 2; end\n",
-        "lib/z_neg.rb": "def f(u, a); u.total, a[-1] = 1, 2; end\n",
-        "lib/z_blk.rb": "def f(xs, u); xs.each { |a, b| u.total, b = 1, 2 }; end\n",
-        "lib/z_then.rb": "def f(ok, u); if ok then u.total, y = 1, 2 end; end\n",
-        "lib/z_do.rb": "def f(xs, u); xs.each do |a, b| u.total, y = 1, 2 end; end\n",
-        "lib/z_recv1.rb": "def f(); user(1).total, y = 1, 2; end\n",
-        "lib/z_recv2.rb": 'def f(users); users["a"].total, y = 1, 2; end\n',
-        "lib/z_bang.rb": "def f(a); a.b!.total, y = 1, 2; end\n",
-        "lib/z_puts_ivar.rb": "def f(); puts @u.total, x = 1; end\n",
-        "lib/z_bang_cmd.rb": "def f(u); log! u.total, x = 1; end\n",
-        "lib/z_call_arg.rb": "def f(u); log(u.total, x = 1); end\n",
-        "lib/z_regex.rb": "def f(u); u.total =~ /123/; end\n",
-      },
-      { "lib/acc.rb": "class Account\n  def total=(v)\n    @t = v + 1\n  end\nend\n" },
-      { maxFiles: 2, maxOrderMs: 0 },
+      { ...pkg, "src/lib.ts": "export class Money { v = 1; }\n", "src/index.ts": barrel, "src/z_use.ts": 'import type { Cash } from "./index";\nexport const c = (x: Cash) => x.v;\n' },
+      { "src/lib.ts": "export class Money { v = 2; }\n" },
+      { maxFiles: 3 },
     );
-    expect(graph.status.notRead.length).toBe(14);
-    const seed = impact.unknown.seeds.find((s) => s.seed.includes("#Account.total=@"))!;
-    expect([...(seed.unread?.files ?? [])].sort()).toEqual([
-      "lib/z_bang.rb",
-      "lib/z_blk.rb",
-      "lib/z_do.rb",
-      "lib/z_idx.rb",
-      "lib/z_neg.rb",
-      "lib/z_q1.rb",
-      "lib/z_q2.rb",
-      "lib/z_recv1.rb",
-      "lib/z_recv2.rb",
-      "lib/z_then.rb",
-    ]);
+    expect(graph.status.notRead.map((n) => n.file)).toEqual(["src/z_use.ts"]);
+    const seed = impact.unknown.seeds.find((s) => s.seed.includes("#Money@"))!;
+    expect(seed.unread?.files).toEqual(["src/z_use.ts"]);
   });
 
-  it("stays linear on minified one-line files, skips FastAPI subclass methods, excludes Rails static methods, and warns on deleted controller + concern (40)", async () => {
-    // 40a: 256 KB single-line minified file AND 2 MB many-line file without `=` stay linear O(n).
-    const bigMinified = "var a=1;total,b==1;".repeat(13500) + "\n";
-    const bigNoEq = "call(u.total, other)\n".repeat(100000);
-    const t0 = Date.now();
-    const perf = await buildChanged(
-      {
-        "lib/acc.rb": "class Account\n  def total=(v)\n    @t = v\n  end\nend\n",
-        "public/z_min.js": bigMinified,
-        "public/z_noeq.rb": bigNoEq,
-      },
-      { "lib/acc.rb": "class Account\n  def total=(v)\n    @t = v + 1\n  end\nend\n" },
-      { maxFiles: 2, maxOrderMs: 0 },
+  it.each([
+    ["a keyword argument", "Order.create(total: 5)\n"],
+    ["a rescue target", "o = Order.new\nbegin\n  work\nrescue StandardError => o.total\nend\n"],
+    ["a multiple assignment over two lines", "o = Order.new\no.total,\n  b = 1, 2\n"],
+  ])("says a Ruby setter used by %s cannot be settled, and names the file (31)", async (_name, use) => {
+    const { impact } = await buildChanged(
+      { "lib/order.rb": "class Order\n  def total=(v)\n    @t = v\n  end\nend\n", "lib/z_use.rb": use },
+      { "lib/order.rb": "class Order\n  def total=(v)\n    @t = v + 1\n  end\nend\n" },
+      { maxFiles: 2 },
     );
-    const elapsed = Date.now() - t0;
-    expect(perf.graph.status.stages.unread ?? 0).toBeLessThan(150);
-    expect(elapsed).toBeLessThan(3000);
-
-    // 40a2: Sound on `;` inside string, `%q{#}`, >512 chars after/before call, while rejecting unclosed string/comment quotes like `log("sum(total)")`.
-    const longPad = "x".repeat(600);
-    const soundLong = await buildChanged(
-      {
-        "lib/acc.rb": "class Account\n  def total=(v)\n    @t = v\n  end\nend\n",
-        "lib/z_semi_str.rb": "def f(cfg, y); cfg['a; b = c'].total, y = 1, 2; end\n",
-        "lib/z_pct_hash.rb": "def f(u, y); mark = %q{#}; u.total, y = 1, 2; end\n",
-        "lib/z_long_after.rb": `def f(u, h); u.total, h["${longPad}"] = 1, 2; end\n`,
-        "lib/z_long_before.rb": `def f(u, y); s = "${longPad}"; (u.total, y) = 1, 2; end\n`,
-        "lib/z_str_false.rb": `def f(); log("sum(total)")\n# ${longPad}\nother = 1\nend\n`,
-      },
-      { "lib/acc.rb": "class Account\n  def total=(v)\n    @t = v + 1\n  end\nend\n" },
-      { maxFiles: 2, maxOrderMs: 0 },
-    );
-    const longSeed = soundLong.impact.unknown.seeds.find((s) => s.seed.includes("#Account.total=@"))!;
-    expect([...(longSeed.unread?.files ?? [])].sort()).toEqual([
-      "lib/z_long_after.rb",
-      "lib/z_long_before.rb",
-      "lib/z_pct_hash.rb",
-      "lib/z_semi_str.rb",
-    ]);
-
-    // 40b: FastAPI route-handler method named `get` on a subclass does NOT receive a Django urls.py warning.
-    const mixed = await buildChanged(
-      {
-        "requirements.txt": "django==5.0\nfastapi==0.115\n",
-        "proj/settings.py": 'INSTALLED_APPS = ["app"]\nROOT_URLCONF = "proj.urls"\n',
-        "api/cbv.py": [
-          "from fastapi import FastAPI",
-          "app = FastAPI()",
-          "class Base:",
-          "    pass",
-          "class ItemView(Base):",
-          "    @app.get('/items')",
-          "    def get(self):",
-          "        return []",
-        ].join("\n") + "\n",
-        "proj/urls.py": "urlpatterns = []\n",
-      },
-      {
-        "api/cbv.py": [
-          "from fastapi import FastAPI",
-          "app = FastAPI()",
-          "class Base:",
-          "    pass",
-          "class ItemView(Base):",
-          "    @app.get('/items')",
-          "    def get(self):",
-          "        return [1]",
-        ].join("\n") + "\n",
-      },
-      { maxFiles: 3, maxOrderMs: 0 },
-    );
-    expect(mixed.graph.status.notRead.map((n) => n.file)).toContain("proj/urls.py");
-    const faSeed = mixed.impact.unknown.seeds.find((s) => s.seed.includes("#ItemView.get@"))!;
-    expect(faSeed.reasons.some((r) => r.includes("proj/urls.py"))).toBe(false);
-
-    // 40c: Deleting a Rails controller + included concern together still warns on public concern actions,
-    // excludes static singleton `def self.helper`, and NEVER matches an unrelated namespaced `Reports::Crud`.
-    const delBoth = makeRepo({
-      "Gemfile": 'source "https://rubygems.org"\ngem "rails"\n',
-      "app/controllers/concerns/crud.rb": "module Crud\n  def show\n    1\n  end\n  private\n  def hide\n    0\n  end\nend\n",
-      "lib/reports/crud.rb": "module Reports\n  module Crud\n    def show\n      99\n    end\n  end\nend\n",
-      "app/controllers/orders_controller.rb": "class OrdersController < ApplicationController\n  include Crud\n  def self.helper\n    42\n  end\nend\n",
-      "config/routes.rb": "Rails.application.routes.draw do\n  resources :orders\nend\n",
-    });
-    commitAll(delBoth);
-    unlinkSync(join(delBoth, "app/controllers/concerns/crud.rb"));
-    unlinkSync(join(delBoth, "app/controllers/orders_controller.rb"));
-    writeFiles(delBoth, { "lib/reports/crud.rb": "module Reports\n  module Crud\n    def show\n      100\n    end\n  end\nend\n" });
-    const change = await getChange({ repoRoot: delBoth, scope: { uncommitted: true }, exclude: [] });
-    const graph = await buildGraph({ repoRoot: delBoth, store: null, files: change.changedPaths, base: { sha: change.baseSha, files: change.files }, maxFiles: 4, maxOrderMs: 0 });
-    const impact = detectImpact(graph, change);
-    expect(graph.status.notRead.map((n) => n.file)).toContain("config/routes.rb");
-    const showSeed = impact.unknown.seeds.find((s) => s.seed.includes("app/controllers/concerns/crud.rb#Crud.show@"))!;
-    const hideSeed = impact.unknown.seeds.find((s) => s.seed.includes("app/controllers/concerns/crud.rb#Crud.hide@"))!;
-    const staticSeed = impact.unknown.seeds.find((s) => s.seed.includes("OrdersController.helper@"))!;
-    const unrelatedSeed = impact.unknown.seeds.find((s) => s.seed.includes("lib/reports/crud.rb#Reports::Crud.show@"))!;
-    expect(showSeed.reasons.some((r) => r.includes("config/routes.rb"))).toBe(true);
-    expect(hideSeed.reasons.some((r) => r.includes("config/routes.rb"))).toBe(false);
-    expect(staticSeed.reasons.some((r) => r.includes("config/routes.rb"))).toBe(false);
-    expect(unrelatedSeed.reasons.some((r) => r.includes("config/routes.rb"))).toBe(false);
+    const seed = impact.unknown.seeds.find((s) => s.seed.includes("#Order.total=@"))!;
+    expect(seed.reasons[0]).toContain("a text search cannot rule it out");
+    expect(seed.reasons[0]).toContain("lib/z_use.rb");
   });
 
-  it("handles compact Rails controller namespaces, superclass-nested concerns, and superclass qualifier scope (41)", async () => {
-    // 41a: Compact `class Api::OrdersController; include Crud` with both root `Crud` and `Api::Crud`
-    // still warns on deleted root `Crud#show`.
-    const compact = makeRepo({
-      "Gemfile": 'source "https://rubygems.org"\ngem "rails"\n',
-      "app/controllers/concerns/crud.rb": "module Crud\n  def show\n    1\n  end\nend\n",
-      "app/controllers/concerns/api/crud.rb": "module Api\n  module Crud\n    def show\n      2\n    end\n  end\nend\n",
-      "app/controllers/api/orders_controller.rb": "class Api::OrdersController < ApplicationController\n  include Crud\nend\n",
-      "config/routes.rb": "Rails.application.routes.draw do\n  resources :orders\nend\n",
-    });
-    commitAll(compact);
-    unlinkSync(join(compact, "app/controllers/concerns/crud.rb"));
-    const c1 = await getChange({ repoRoot: compact, scope: { uncommitted: true }, exclude: [] });
-    const g1 = await buildGraph({ repoRoot: compact, store: null, files: c1.changedPaths, base: { sha: c1.baseSha, files: c1.files }, maxFiles: 3, maxOrderMs: 0 });
-    const i1 = detectImpact(g1, c1);
-    expect(g1.status.notRead.map((n) => n.file)).toContain("config/routes.rb");
-    const rootCrudSeed = i1.unknown.seeds.find((s) => s.seed.includes("app/controllers/concerns/crud.rb#Crud.show@"))!;
-    expect(rootCrudSeed.reasons.some((r) => r.includes("config/routes.rb"))).toBe(true);
+  it("names the files that write the symbol's own name before nearer ones that write only an alias (32)", async () => {
+    const { impact } = await buildChanged(
+      {
+        ...pkg,
+        "src/lib.ts": "export function loadConfig() { return 1; }\n",
+        "src/index.ts": 'export { loadConfig as Settings } from "./lib";\n',
+        "src/near.ts": "export const label = 'Settings';\n",
+        "tools/deep/z_use.ts": 'import { loadConfig } from "../../src/lib";\nexport const x = loadConfig();\n',
+      },
+      { "src/lib.ts": "export function loadConfig() { return 2; }\n" },
+      { maxFiles: 3 },
+    );
+    const seed = impact.unknown.seeds.find((s) => s.seed.includes("#loadConfig@"))!;
+    expect(seed.unread?.files).toEqual(["tools/deep/z_use.ts", "src/near.ts"]);
+  });
 
-    // 41b: Superclass-nested concern `Admin::BaseController::Auth` included by `OrdersController < Admin::BaseController` warns when deleted.
-    const supNested = makeRepo({
-      "Gemfile": 'source "https://rubygems.org"\ngem "rails"\n',
-      "app/controllers/admin/base_controller.rb": "module Admin\n  class BaseController < ApplicationController\n  end\nend\n",
-      "app/controllers/concerns/admin_auth.rb": "module Admin\n  class BaseController\n    module Auth\n      def show\n        1\n      end\n    end\n  end\nend\n",
-      "app/controllers/orders_controller.rb": "class OrdersController < Admin::BaseController\n  include Auth\nend\n",
-      "config/routes.rb": "Rails.application.routes.draw do\n  resources :orders\nend\n",
+  it("prints the file that names a default export (34)", async () => {
+    const { impact } = await buildChanged(
+      { ...pkg, "src/Button.tsx": "export default function Button() { return 1; }\n", "src/z_page.tsx": 'import Button from "./Button";\nexport const p = Button();\n' },
+      { "src/Button.tsx": "export default function Button() { return 2; }\n" },
+      { maxFiles: 2 },
+    );
+    const seed = impact.unknown.seeds.find((s) => s.seed.includes("#Button@"))!;
+    expect(seed.reasons[0]).toContain("default export");
+    expect(seed.reasons[0]).toContain("src/z_page.tsx");
+  });
+
+  it("says a Java interface's method cannot be settled, since a lambda implements it unnamed (37)", async () => {
+    const { impact } = await buildChanged(
+      { "src/app/Handler.java": "package app;\n\npublic interface Handler {\n  void handle(String s);\n}\n", "src/app/ZUse.java": "package app;\n\npublic class ZUse {\n  Handler h = s -> System.out.println(s);\n}\n" },
+      { "src/app/Handler.java": "package app;\n\npublic interface Handler {\n  void handle(String s, int n);\n}\n" },
+      { maxFiles: 2 },
+    );
+    const seed = impact.unknown.seeds.find((s) => s.seed.includes("#Handler.handle@"))!;
+    expect(seed.reasons[0] ?? "no reason of its own").toContain("a text search cannot rule it out");
+  });
+
+  it("counts what the search prepares against its time limit (39)", () => {
+    const root = makeRepo({ "src/use.ts": "needle();\n" });
+    let clock = 0;
+    let prepared = 0;
+    const slowSetup = function* () {
+      for (const file of ["src/a.ts", "src/b.ts", "src/c.ts"]) {
+        prepared++;
+        clock = 100;
+        yield { file, snapshot: "current", facts: { lang: "typescript", imports: [], exportsLocal: [], defs: [] } } as unknown as ReadFile;
+      }
+    };
+    const res = searchUnread({
+      files: ["src/use.ts"],
+      asked: [{ id: "src/lib.ts#needle@1:1", name: "needle", kind: "function", file: "src/lib.ts", lang: "typescript", snapshot: "current" }],
+      read: slowSetup(),
+      reader: new RepoReader(root),
+      now: () => clock,
+      stopAt: 50,
     });
-    commitAll(supNested);
-    unlinkSync(join(supNested, "app/controllers/concerns/admin_auth.rb"));
-    const c2 = await getChange({ repoRoot: supNested, scope: { uncommitted: true }, exclude: [] });
-    const g2 = await buildGraph({ repoRoot: supNested, store: null, files: c2.changedPaths, base: { sha: c2.baseSha, files: c2.files }, maxFiles: 3, maxOrderMs: 0 });
-    const i2 = detectImpact(g2, c2);
-    expect(g2.status.notRead.map((n) => n.file)).toContain("config/routes.rb");
-    const authSeed = i2.unknown.seeds.find((s) => s.seed.includes("admin_auth.rb#") && s.seed.includes(".show@"))!;
-    expect(authSeed.reasons.some((r) => r.includes("config/routes.rb"))).toBe(true);
+    expect(res.skipped.get("src/use.ts")).toBe("time");
+    expect(prepared).toBe(1);
+  });
+
+  it.each([
+    ["config/routes.rb", 2, { Gemfile: 'source "https://rubygems.org"\ngem "rails"\n', "bin/rails": "#!/usr/bin/env ruby\n", "app/controllers/orders_controller.rb": "class OrdersController < ApplicationController\n  def index\n    1\n  end\nend\n", "config/routes.rb": "Rails.application.routes.draw do\n  resources :orders\nend\n" }, { "app/controllers/orders_controller.rb": "class OrdersController < ApplicationController\n  def index\n    2\n  end\nend\n" }],
+    ["proj/urls.py", 3, { "requirements.txt": "django==5.0\n", "proj/settings.py": 'INSTALLED_APPS = ["app"]\nROOT_URLCONF = "proj.urls"\n', "app/views.py": "class OrderView(BaseView):\n    def get(self, request):\n        return 1\n", "proj/urls.py": "urlpatterns = []\n" }, { "app/views.py": "class OrderView(BaseView):\n    def get(self, request):\n        return 2\n" }],
+  ] as [string, number, Record<string, string>, Record<string, string>][])("names the unread route file %s in one shared line (40)", async (routes, maxFiles, files, edits) => {
+    const { graph, impact } = await buildChanged(files, edits, { maxFiles });
+    expect(graph.status.notRead.map((n) => n.file)).toEqual([routes]);
+    const shared = (impact.unknown.general ?? []).filter((g) => g.includes(routes));
+    expect(shared).toEqual([`1 route file was not read (${routes}), and a route there can run a handler without writing its name`]);
+    expect(renderImpactBlock(impact).split("a route there can run a handler").length - 1).toBe(1);
   });
 });

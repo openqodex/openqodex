@@ -458,37 +458,17 @@ export function detectApps(index: PluginIndex): { apps: App[]; detections: Detec
       }
     }
   }
-  const unreadRouteRoots: { root: string; file: string }[] = [];
   for (const p of index.paths()) {
-    const binRoot = rootOf(p, "bin/rails");
-    if (binRoot !== null) {
-      const found = at(binRoot);
-      found.site ??= { file: p, line: 1, column: 0 };
-      found.evidence.push({ file: p, line: 1, note: "bin/rails is present" });
-      continue;
-    }
-    const routesRoot = rootOf(p, "config/routes.rb");
-    if (routesRoot !== null && index.languageFacts(p) === null) {
-      unreadRouteRoots.push({ root: routesRoot, file: p });
-    }
+    const root = rootOf(p, "bin/rails");
+    if (root === null) continue;
+    const found = at(root);
+    found.site ??= { file: p, line: 1, column: 0 };
+    found.evidence.push({ file: p, line: 1, note: "bin/rails is present" });
   }
   // One application per root: an application marker wins over an engine,
-  // and the first engine class of a root over later ones. An unread
-  // config/routes.rb acts as an application fallback only when no application
-  // or detected engine already owns that root.
+  // and the first engine class of a root over later ones.
   const byRoot = new Map<string, Found>(roots);
   for (const e of engines) if (!byRoot.has(e.root)) byRoot.set(e.root, e);
-  for (const { root, file } of unreadRouteRoots) {
-    if (byRoot.has(root)) continue;
-    byRoot.set(root, {
-      root,
-      kind: "application",
-      className: null,
-      isolate: null,
-      site: { file, line: 1, column: 0 },
-      evidence: [{ file, line: 1, note: "config/routes.rb is present but was not read" }],
-    });
-  }
   const all: Found[] = [...byRoot.values()];
   all.sort((a, b) => a.root.localeCompare(b.root) || a.kind.localeCompare(b.kind));
   const apps: App[] = [];

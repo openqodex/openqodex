@@ -133,9 +133,7 @@ export type DefFact = {
   // marked @abstractmethod. Calls bind to it as the declared member; it is
   // never a dispatch target.
   abstract?: boolean;
-  decorators?: string[]; // Python method decorator leaf names
-  iface?: boolean; // a TypeScript interface, Go interface type, or Java interface/annotation
-  annotation?: boolean; // a Java @interface declaration (never a functional interface)
+  iface?: boolean; // a TypeScript interface or a Go interface type
   // A TypeScript interface member marked `?` (`close?(): void`): a value of
   // the interface need not have it, so a class matched by shape need not either.
   optional?: boolean;
@@ -522,8 +520,9 @@ export type UnreadSkipReason = "time" | "size" | "unreadable" | "encoding";
 export type UnreadSearch = {
   // Symbol id to why a text search cannot settle it, or null when it can.
   asked: Map<string, string | null>;
-  // Symbol id to the unread files that contain a name of it. No entry: none.
-  found: Map<string, string[]>;
+  // Symbol id to the unread files that write a name of it: true for its own
+  // name, false for one it is exported under only. No entry: none.
+  found: Map<string, Map<string, boolean>>;
   // Unread files whose text was not searched, and why.
   skipped: Map<string, UnreadSkipReason>;
 };

@@ -22,9 +22,7 @@ import { display, redactSecrets } from "@openqodex/core";
 import type { ImpactSummary } from "@openqodex/core";
 import { showBlob } from "../capture/git.js";
 import { API_VERSION, CERTAIN_KINDS, MODEL_VERSION, POSSIBLE_KINDS } from "../model/records.js";
-import { callersOfRemoved, isTestPath, orderUnreadFiles, toImpactUnknown } from "../impact.js";
-import { langOf } from "../capture/inventory.js";
-import { familyOf } from "../types.js";
+import { callersOfRemoved, isTestPath, toImpactUnknown } from "../impact.js";
 import { frameworkPacket } from "../frameworks/impact.js";
 import type { FrameworkUnknown } from "../frameworks/plugin.js";
 import { PLUGINS } from "../frameworks/registry.js";
@@ -35,7 +33,6 @@ export const PACKET_ROOT = ".openqodex-review";
 export const PACKET_DIR = `${PACKET_ROOT}/graph`;
 const PAGE_ITEMS = 500;
 const MAX_UNKNOWNS = 5000;
-const MAX_UNREAD_PACKET_FILES = 200;
 const MAX_BASE_LINES = 400;
 const MAX_BASE_BYTES = 1024 * 1024; // a base file larger than this gives no excerpt
 
@@ -150,33 +147,13 @@ export async function writePacket(args: {
     const base = `callers/${symbolKey(seed)}`;
     const about = `each caller of ${code(nameOf(seed) ?? seed)} the graph found`;
     const general = (f?.general ?? []).map((i) => generalList[i]).filter((x): x is string => typeof x === "string");
-    const symInfo = graph.nodes.get(seed) ?? impact.symbols.find((s) => s.id === seed);
-    const rawFound = graph.unreadSearch?.found.get(seed);
-    let unreadFiles: { files: string[]; total: number } | undefined;
-    if (rawFound && rawFound.length > 0 && symInfo) {
-      const seedProj = graph.projectOf(symInfo.file);
-      const seedLang = langOf(symInfo.file);
-      const seedFam = seedLang ? familyOf(seedLang) : null;
-      const relevant = rawFound.filter((p) => {
-        if (graph.projectOf(p) === seedProj) return true;
-        if (seedFam === null) return true;
-        const l = langOf(p);
-        return l !== null && familyOf(l) === seedFam;
-      });
-      if (relevant.length > 0) {
-        const ordered = orderUnreadFiles(graph, symInfo.file, seedFam, relevant);
-        unreadFiles = { files: ordered.slice(0, MAX_UNREAD_PACKET_FILES), total: ordered.length };
-      }
-    } else if (f?.unread && f.unread.files.length > 0) {
-      unreadFiles = { files: f.unread.files.slice(0, MAX_UNREAD_PACKET_FILES), total: f.unread.total };
-    }
     const head = {
       symbol: seed,
       name: nameOf(seed),
       floor: f?.floor ?? true,
       reasons: f?.reasons ?? [],
       ...(general.length > 0 ? { general } : {}),
-      ...(unreadFiles ? { unreadFiles } : {}),
+      ...(f?.unread ? { unreadFiles: f.unread } : {}),
     };
     const held = removedEdges.get(seed) ?? (graph.nodes.has(seed) ? (graph.in.get(seed) ?? []) : null);
     if (held !== null) {

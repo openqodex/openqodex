@@ -440,13 +440,18 @@ const SKIP_CAUSE_LABEL: Record<UnreadSkipReason, string> = {
   encoding: "not plain text",
 };
 
-// Order unread files mentioning a symbol: same family first, production before tests, nearest folder, then path.
-export function orderUnreadFiles(graph: Graph, seedFile: string, family: Family | null, files: readonly string[]): string[] {
-  return [...files].sort((a, b) => {
-    const aSame = family !== null && familyAt(graph, a) === family ? 0 : 1;
-    const bSame = family !== null && familyAt(graph, b) === family ? 0 : 1;
-    return aSame - bSame || Number(isTestPath(a)) - Number(isTestPath(b)) || distance(seedFile, a) - distance(seedFile, b) || a.localeCompare(b);
-  });
+// The unread files that write a name of a symbol, the likeliest caller first: its own language, its
+// own name before one it is exported under, code before tests, the nearest folder, then the path.
+function orderUnread(graph: Graph, seedFile: string, family: Family | null, files: string[], own: ReadonlyMap<string, boolean>): string[] {
+  const rank = (f: string) => [familyAt(graph, f) === family, own.get(f) === true, !isTestPath(f)].reduce((n, yes) => n * 2 + Number(!yes), 0);
+  return files.sort((a, b) => rank(a) - rank(b) || distance(seedFile, a) - distance(seedFile, b) || a.localeCompare(b));
+}
+
+// Route files the graph did not read whose gap reaches past the file itself.
+function unreadRouteFiles(graph: Graph, family: Family | null): string[] {
+  const routes = new Set<string>();
+  for (const u of graph.frameworks?.unknowns ?? []) if (u.cause === "file-not-parsed" && u.affects.includes("handles") && !("file" in u.scope) && u.site) routes.add(u.site.file);
+  return [...routes].filter((f) => familyAt(graph, f) === family && graph.status.notRead.some((n) => n.file === f));
 }
 
 const fmtCount = (n: number): string => n.toLocaleString("en-US");
@@ -454,7 +459,6 @@ const fmtCount = (n: number): string => n.toLocaleString("en-US");
 export function floorOf(graph: Graph, seed: { id: string; name: string; file: string; kind?: ImpactKind | undefined }, cutAt: ReadonlySet<string>): Floor {
   const reasons: string[] = [];
   const general = new Set<string>();
-  let unreadResult: { files: string[]; total: number } | null = null;
   let places: Floor["places"] = [];
   const gaps: GapPlace[] = [];
   const seen = new Set<string>();
@@ -564,63 +568,48 @@ export function floorOf(graph: Graph, seed: { id: string; name: string; file: st
   }
   const unread = graph.status.notRead.filter((n) => graph.projectOf(n.file) === project);
   const elsewhere = graph.status.notRead.filter((n) => graph.projectOf(n.file) !== project && (family === null || familyAt(graph, n.file) === family));
-  const relevantUnread = [...unread, ...elsewhere];
-  const relevantTotal = relevantUnread.length;
   const search = graph.unreadSearch;
-  if (relevantTotal > 0) {
-    if (!search || !search.asked.has(seed.id)) {
-      const notRead = unread.length;
-      for (const n of unread) sayAt("file-not-parsed", { file: n.file, line: 0 }, NEXT.notRead);
-      if (notRead > 0) why(`${notRead} ${notRead === 1 ? "file" : "files"} of its project ${notRead === 1 ? "was" : "were"} not read`, null, true);
-      for (const n of elsewhere) sayAt("file-not-parsed", { file: n.file, line: 0 }, NEXT.notRead);
-      if (elsewhere.length > 0) why(`${elsewhere.length} ${elsewhere.length === 1 ? "file" : "files"} of its language in another project ${elsewhere.length === 1 ? "was" : "were"} not read`, null, true);
-    } else {
-      const relevantSet = new Set(relevantUnread.map((n) => n.file));
-      const skippedByCause = new Map<UnreadSkipReason, string[]>();
-      let skippedCount = 0;
-      for (const n of relevantUnread) {
-        const sk = search.skipped.get(n.file);
-        if (sk) {
-          skippedCount++;
-          const list = skippedByCause.get(sk);
-          if (list) list.push(n.file);
-          else skippedByCause.set(sk, [n.file]);
-        }
-      }
-      const searchedCount = relevantTotal - skippedCount;
-      const rawFound = (search.found.get(seed.id) ?? []).filter((f) => relevantSet.has(f));
-      const ordered = rawFound.length > 0 ? orderUnreadFiles(graph, seed.file, family, rawFound) : [];
-      if (ordered.length > 0) unreadResult = { files: ordered.slice(0, UNREAD_SUMMARY_FILES), total: ordered.length };
-
-      const unsettle = search.asked.get(seed.id) ?? null;
-      const scoped = relevantTotal < graph.status.notRead.length;
-      if (unsettle !== null) {
-        for (const n of relevantUnread) sayAt("file-not-parsed", { file: n.file, line: 0 }, NEXT.notRead);
-        const filesWord = scoped ? (relevantTotal === 1 ? "file that can reach it was" : "files that can reach it were") : (relevantTotal === 1 ? "file was" : "files were");
-        whyFirst(`${fmtCount(relevantTotal)} ${filesWord} not read, and a text search cannot rule ${relevantTotal === 1 ? "it" : "them"} out: ${unsettle}`);
-      } else {
-        if (ordered.length > 0) {
-          for (const f of ordered) sayAt("file-not-parsed", { file: f, line: 0 }, NEXT.notRead);
-          const k = ordered.length;
-          const shownList = k > UNREAD_INLINE_FILES ? `the nearest: ${ordered.slice(0, UNREAD_INLINE_FILES).join(", ")}` : ordered.join(", ");
-          const verb = k === 1 ? "contains" : "contain";
-          const pron = k === 1 ? "it" : "them";
-          const ofSearched = scoped
-            ? (searchedCount === 1 ? "1 unread file that can reach it" : `${fmtCount(k)} of the ${fmtCount(searchedCount)} unread files that can reach it`)
-            : (searchedCount === 1 ? "1 file the graph did not read" : `${fmtCount(k)} of the ${fmtCount(searchedCount)} files the graph did not read`);
-          whyFirst(`${ofSearched} ${verb} the name \`${seed.name}\` or a name it is exported under (${shownList}), so open ${pron} for a call or a renamed export`);
-        } else if (searchedCount > 0) {
-          const lead = searchedCount === 1 ? "the 1 unread file searched does not contain" : `none of the ${fmtCount(searchedCount)} unread files searched contains`;
-          why(`${lead} the symbol's name, so a call there would be one that does not write it (computed, reflected, run by a library or a framework, or under a name the graph did not see)`, null, true);
-        }
-        places = null;
-      }
-      for (const [cause, files] of skippedByCause) {
-        for (const f of files) sayAt("file-not-parsed", { file: f, line: 0 }, NEXT.notRead);
-        const m = files.length;
-        why(`${fmtCount(m)} ${m === 1 ? "file was" : "files were"} not read and not searched for the symbol's name (${SKIP_CAUSE_LABEL[cause]})`, null, true);
-      }
+  let namedIn: Floor["unread"] = null;
+  if (search?.asked.has(seed.id)) {
+    const files = [...unread, ...elsewhere].map((n) => n.file);
+    const searched = files.filter((f) => !search.skipped.has(f)).length;
+    const own = search.found.get(seed.id) ?? new Map<string, boolean>();
+    const found = orderUnread(graph, seed.file, family, files.filter((f) => own.has(f)), own);
+    const cannot = search.asked.get(seed.id) ?? null;
+    if (found.length > 0) namedIn = { files: found.slice(0, UNREAD_SUMMARY_FILES), total: found.length };
+    // The files to open come first among the places to check.
+    for (const f of [...found, ...files.filter((f) => cannot !== null || search.skipped.has(f))]) sayAt("file-not-parsed", { file: f, line: 0 }, NEXT.notRead);
+    const one = found.length === 1;
+    const listed = `${found.length > UNREAD_INLINE_FILES ? "the nearest: " : ""}${found.slice(0, UNREAD_INLINE_FILES).join(", ")}`;
+    if (cannot !== null && files.length > 0) {
+      const first = found.length > 0 ? `, but open first the ${fmtCount(found.length)} that ${one ? "contains" : "contain"} a name of it (${listed})` : "";
+      whyFirst(`${fmtCount(files.length)} unread ${files.length === 1 ? "file" : "files"} can reach it, and a text search cannot rule ${files.length === 1 ? "it" : "them"} out: ${cannot}${first}`);
+    } else if (found.length > 0) {
+      const of = searched === 1 ? "1 unread file that can reach it" : `${fmtCount(found.length)} of the ${fmtCount(searched)} unread files that can reach it`;
+      whyFirst(`${of} ${one ? "contains" : "contain"} the name \`${seed.name}\` or a name it is exported under (${listed}), so open ${one ? "it" : "them"} for a call or a renamed export`);
+    } else if (searched > 0) {
+      const none = searched === 1 ? "the 1 unread file searched does not contain" : `none of the ${fmtCount(searched)} unread files searched contains`;
+      why(`${none} the symbol's name, so a call there would be one that does not write it (computed, reflected, run by a library or a framework, or under a name the graph did not see)`, null, true);
     }
+    const skips = new Map<UnreadSkipReason, number>();
+    for (const f of files) {
+      const cause = search.skipped.get(f);
+      if (cause) skips.set(cause, (skips.get(cause) ?? 0) + 1);
+    }
+    for (const [cause, count] of skips) why(`${fmtCount(count)} ${count === 1 ? "file was" : "files were"} not read and not searched for the symbol's name (${SKIP_CAUSE_LABEL[cause]})`, null, true);
+  } else {
+    // A file not read, or whose calls were not resolved, may pass the function to any code too.
+    for (const n of unread) sayAt("file-not-parsed", { file: n.file, line: 0 }, NEXT.notRead);
+    if (unread.length > 0) why(`${unread.length} ${unread.length === 1 ? "file" : "files"} of its project ${unread.length === 1 ? "was" : "were"} not read`, null, true);
+    // A file of its language in another project may import it (a workspace
+    // package, a relative path): what a file not read imports is not known.
+    for (const n of elsewhere) sayAt("file-not-parsed", { file: n.file, line: 0 }, NEXT.notRead);
+    if (elsewhere.length > 0) why(`${elsewhere.length} ${elsewhere.length === 1 ? "file" : "files"} of its language in another project ${elsewhere.length === 1 ? "was" : "were"} not read`, null, true);
+  }
+  const routes = kind === "function" || kind === "method" || kind === "class" ? unreadRouteFiles(graph, family) : [];
+  if (routes.length > 0) {
+    const more = routes.length > 3 ? ` and ${routes.length - 3} more` : "";
+    why(`${routes.length} route ${routes.length === 1 ? "file was" : "files were"} not read (${routes.slice(0, 3).join(", ")}${more}), and a route there can run a handler without writing its name`, null, true);
   }
   const unresolvedFiles = unresolvedFilesOf(graph);
   const importers = graph.importers.get(seed.file) ?? [];
@@ -663,7 +652,7 @@ export function floorOf(graph: Graph, seed: { id: string; name: string; file: st
     sayAt(byMemory ? "memory" : "budget", self, byMemory ? NEXT.escapesCutMemory : NEXT.escapesCut);
     why(byMemory ? ESCAPES_CUT_MEMORY : ESCAPES_CUT, null, true);
   }
-  return { reasons, general, unread: unreadResult, places, gaps };
+  return { reasons, general, unread: namedIn, places, gaps };
 }
 
 const gapKey = (g: GapPlace): string => `${g.cause}\u0000${g.file}\u0000${g.line}\u0000${g.next}`;
