@@ -8,6 +8,7 @@ export { CERTAIN_KINDS, MODEL_VERSION, API_VERSION, validateEvidence } from "./m
 export type { Cause, Cut, Evidence, EvidenceKind, Tier, Unknown } from "./model/records.js";
 export { stableKey } from "./resolve.js";
 export { openStore } from "./store/store.js";
+export { pruneGraphRecords } from "./store/trust.js";
 export { INDEX_FORMAT, assemble, deserializeModel, readIndex, readIndexFrom, serializeModel, writeIndex } from "./store/graph-files.js";
 export type { ReadIndexFile } from "./store/graph-files.js";
 export type { ProjectModel } from "./discovery/projects.js";
