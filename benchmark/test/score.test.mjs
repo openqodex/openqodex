@@ -15,7 +15,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, describe, expect, it } from "vitest";
-import { RULES, RULES_VERSION, shownFindings, classify, lineMatches, regressions, ruleCodeHash, ruleSources, rulesDifferences, rulesHash, runDifferences, scannerPlaces, scoreBrief, scoreJob, scoreSample, specDifferences, summarize, summarizeJobs, value } from "../lib/score.mjs";
+import { RULES, RULES_VERSION, shownFindings, classify, lineMatches, locationMatch, regressions, ruleCodeHash, ruleSources, rulesDifferences, rulesHash, runDifferences, scannerPlaces, scoreBrief, scoreJob, scoreSample, specDifferences, summarize, summarizeJobs, value } from "../lib/score.mjs";
 import { attemptDir, executeRun, planJobs, runManifest, sampleRecord } from "../lib/runner.mjs";
 import { loadRun, renderV3, scoreRun } from "../score.mjs";
 import { removeTempDirs, tempDir } from "../../tests/temp-dirs.mjs";
@@ -331,8 +331,8 @@ describe("a rule constant changes without a version bump, and old and new scores
     13: "157a833899f0edcb185874b856d1303c0532b22c05006ea1f6e939b7047e8e91",
     // Healthy native control status from its sample row without a clean pass (#433), and f1 null when nothing scores (#435).
     14: "afa3e35e1f4f8c46581237a803021f15ac425e61bdabd18429576db3d59cda3e",
-    // A finding with no line number (null or undefined) reads as the whole file, issue 153.
-    15: "1ce983b5c0bf3b485279a0200e1ec9946cfd9324a9cfded9d47e24034fe6c5bf",
+    // A finding with no line number, null or undefined, is a location match for its whole file and never a hit (issue 153).
+    15: "3f2c947597c30434db5b82439a7c28725115704341fe723cdb241bbde6f721bc",
   };
 
   it("pins the hash of the rules block, constants and matching code included, to its version", () => {
@@ -769,6 +769,27 @@ describe("lineMatches reads a finding with no line number as the whole file (iss
     const { matches } = lineMatches([{ file: "src/a.ts", line: 50, end: 50 }], truth);
     expect(matches).toBe(0);
   });
+});
+
+// Failure 47: a finding with no line is credited with a bug, or not, by how the missing line is written.
+describe("a finding with no line number is scored the same way, null or undefined", () => {
+  const spec = {
+    bugs: [{ id: "b1", file: "src/a.ts", lines: [2, 6], anchor: { line: 2, text: "x" }, kind: ["bug"], severity: "major", mentions: ["overflow"] }],
+    extras: [{ file: "src/a.ts", lines: [40, 41], mentions: ["unused"], why: "a real side issue" }],
+  };
+  const raised = (title, line_number) => ({ file_path: "src/a.ts", line_number, title, category: "bug", severity: "major" });
+
+  for (const line of [null, undefined]) {
+    it(`never finds a bug or a side issue without naming its place (${line})`, () => {
+      expect(classify(raised("overflow", line), spec)).toEqual({ outcome: "false" });
+      expect(classify(raised("unused", line), spec)).toEqual({ outcome: "false" });
+    });
+
+    it(`is still a location match for a person to rule on, by AACR's line rule (${line})`, () => {
+      expect(locationMatch({ file: "src/a.ts", line, end: line }, spec)).toBe("b1");
+      expect(locationMatch({ file: "src/b.ts", line, end: line }, spec)).toBeNull();
+    });
+  }
 });
 
 // Failure 45: possible items reach every judge with their own tier.

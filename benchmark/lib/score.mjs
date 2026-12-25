@@ -116,8 +116,10 @@ export const TEST_ONLY_KINDS = ["maintainability", "style"];
 // `testOnly: false` (a real pull request) skips it.
 export function classify(finding, spec, { testOnly = true } = {}) {
   const file = normPath(finding.file_path);
-  const start = finding.line_number;
+  const start = finding.line_number ?? null;
   const end = Math.max(finding.line_end ?? start, start);
+  // A finding with no line number names no place, so no location is its own.
+  const off = (lines) => (start === null ? Infinity : gap(start, end, lines));
   const text = findingText(finding);
   const bugs = spec.bugs ?? [];
 
@@ -126,11 +128,11 @@ export function classify(finding, spec, { testOnly = true } = {}) {
   }
 
   const extras = spec.extras ?? [];
-  const at = extras.findIndex((x) => normPath(x.file) === file && gap(start, end, x.lines) === 0 && names(x.mentions, text) && (!x.kind || x.kind.includes(finding.category)));
+  const at = extras.findIndex((x) => normPath(x.file) === file && off(x.lines) === 0 && names(x.mentions, text) && (!x.kind || x.kind.includes(finding.category)));
   if (at !== -1) return { outcome: "accepted", why: extras[at].why, extra: at };
 
   const dist = (bug) => {
-    const ds = locations(bug).filter((l) => l.file === file).map((l) => gap(start, end, l.lines));
+    const ds = locations(bug).filter((l) => l.file === file).map((l) => off(l.lines));
     return ds.length === 0 ? null : Math.min(...ds);
   };
   const kindOk = (bug) => kindsOf(bug).includes(finding.category);
@@ -635,6 +637,11 @@ export function regressions(oldSamples, newSamples) {
 //     (AACR's line rule) now reads either as "no line", matching any truth
 //     location in the finding's file, the same way AACR-Bench's own
 //     evaluator reads a comment with no line.
+// 47. The same missing line decides whether a finding is credited: written
+//     undefined, it hit any bug or side issue of its file that its words
+//     named; written null, it hit none and could be a near miss of one at the
+//     top of the file. classify() now never credits a finding that names no
+//     line, and locationMatch reads it as the whole file, as lineMatches does.
 export const RULES_VERSION = 15;
 export const AACR_LINE_K = 1;
 // The order classify() tries the rules in; the first that holds decides.
@@ -711,11 +718,12 @@ export function issueKey(f) {
 // The truth item an unlisted finding sits on by AACR's line rule (the same
 // file and side, lines overlapping or at most `k` apart), nearest first,
 // then in truth order: a location match, never evidence that the finding is
-// that issue. Null when it sits on none.
+// that issue. A finding with no line number reads as the whole file, as in
+// lineMatches. Null when it sits on none.
 export function locationMatch(f, spec, k = AACR_LINE_K) {
   const end = Math.max(f.end ?? f.line, f.line);
   const near = (spec.bugs ?? [])
-    .map((t, order) => ({ t, order, d: Math.min(Infinity, ...locations(t).filter((l) => l.file === f.file && (f.side ?? "right") === (t.side ?? "right")).map((l) => gap(f.line, end, l.lines))) }))
+    .map((t, order) => ({ t, order, d: Math.min(Infinity, ...locations(t).filter((l) => l.file === f.file && (f.side ?? "right") === (t.side ?? "right")).map((l) => ((f.line ?? null) === null ? 0 : gap(f.line, end, l.lines)))) }))
     .filter(({ t, d }) => t.valid !== false && d <= k)
     .sort((a, b) => a.d - b.d || a.order - b.order);
   return near.length === 0 ? null : near[0].t.id;
