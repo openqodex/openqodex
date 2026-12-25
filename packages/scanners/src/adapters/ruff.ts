@@ -30,7 +30,7 @@ import type {
   ScannerSeverity as StaticFindingSeverity,
   StaticFinding,
 } from "@openqodex/core";
-import { execTool, runInChunks, stderrTail, throwIfFailed } from "../exec.js";
+import { execTool, OutputLimitError, runInChunks, stderrTail, throwIfFailed } from "../exec.js";
 import { safeFileArgs } from "../safe-args.js";
 import type { RepoFacts } from "../detect.js";
 import type { Adapter } from "./index.js";
@@ -113,6 +113,8 @@ export async function runRuff(args: {
   const groups = ruffGroups(pyFiles, args.facts);
   const tool = args.tool;
   const completed: StaticFinding[] = [];
+  // One group's file over the output limit does not stop the groups after it.
+  const tooLong: string[] = [];
   try {
     for (const [families, files] of groups) {
       await runInChunks("ruff", files, RUFF_TIMEOUT_MS, async (chunk, left) => {
@@ -123,8 +125,12 @@ export async function runRuff(args: {
           const message = err instanceof Error ? err.message : String(err);
           throw new Error(`parse: ${message.slice(0, 200)}`);
         }
-      }, completed);
+      }, completed).catch((err: unknown) => {
+        if (!(err instanceof OutputLimitError)) throw err;
+        tooLong.push(err.message);
+      });
     }
+    if (tooLong.length > 0) throw new Error(tooLong.join("; "));
     return { findings: completed, error: null };
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);

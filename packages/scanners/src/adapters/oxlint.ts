@@ -27,7 +27,7 @@ import type {
   ScannerSeverity as StaticFindingSeverity,
   StaticFinding,
 } from "@openqodex/core";
-import { execTool, runInChunks, stderrTail, throwIfFailed } from "../exec.js";
+import { execTool, OutputLimitError, runInChunks, stderrTail, throwIfFailed } from "../exec.js";
 import { safeFileArgs } from "../safe-args.js";
 import type { RepoFacts } from "../detect.js";
 import type { Adapter } from "./index.js";
@@ -93,6 +93,8 @@ export async function runOxlint(args: {
 
   const tool = args.tool;
   const completed: StaticFinding[] = [];
+  // One group's file over the output limit does not stop the groups after it.
+  const tooLong: string[] = [];
   try {
     // -c <owned> and --disable-nested-config: no repo config is loaded, at
     // the root or in any folder. A repo's .oxlintrc.json can name JavaScript
@@ -116,8 +118,12 @@ export async function runOxlint(args: {
             const message = err instanceof Error ? err.message : String(err);
             throw new Error(`parse: ${message.slice(0, 200)}`);
           }
-        }, completed);
+        }, completed).catch((err: unknown) => {
+          if (!(err instanceof OutputLimitError)) throw err;
+          tooLong.push(err.message);
+        });
       }
+      if (tooLong.length > 0) throw new Error(tooLong.join("; "));
       const react = jsFiles.filter((p) => oxlintPlugins(p, args.facts).includes("react"));
       return { findings: completed, error: null, checked: react.length > 0 ? [{ token: OXLINT_EXHAUSTIVE_DEPS, files: react }] : [] };
     });

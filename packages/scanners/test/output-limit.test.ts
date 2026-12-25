@@ -97,6 +97,17 @@ it.each(CASES.filter(([source]) => FOUND[source] !== undefined))("%s keeps what 
   expect(result).toMatchObject({ failed: true, error: expect.stringContaining(files[1]!) });
 });
 
+// Ruff, oxlint and RuboCop run once per group of files that get the same rules.
+it.each<[BuiltinScanner, Record<string, string>, string, unknown]>([
+  ["ruff", { "api/requirements.txt": "fastapi\n", "api/b.py": "x = 1\n", "a.py": "x = 1\n" }, "a.py", FOUND.ruff],
+  ["oxlint", { "web/package.json": '{"dependencies":{"react":"19.0.0"}}', "web/b.ts": "export {};\n", "a.ts": "export {};\n" }, "a.ts", FOUND.oxlint],
+  ["rubocop", { "shop/Gemfile": 'gem "rails"\n', "shop/config/application.rb": "module Shop\n  class Application < Rails::Application\n  end\nend\n", "shop/b.rb": "x = 1\n", "a.rb": "x = 1\n" }, "a.rb", FOUND.rubocop],
+])("%s still checks the next group when a file of the first passes the limit alone", async (source, repo, found, report) => {
+  const { result } = await run(source, repo, `process.stdout.write(process.argv.some((arg) => /\\b(api|web|shop)\\//.test(arg)) ? "x".repeat(33 * 1024 * 1024) : ${JSON.stringify(JSON.stringify(report))});`);
+  expect(result.findings.map((f) => f.filePath)).toEqual([found]);
+  expect(result).toMatchObject({ failed: true, error: expect.stringMatching(/\b(api|web|shop)\//) });
+});
+
 it.each<[BuiltinScanner, Record<string, string>, string]>([
   ["brakeman", { "config/application.rb": "module Shop\n  class Application < Rails::Application\n  end\nend\n", Gemfile: 'gem "rails"\n', "app/controllers/carts_controller.rb": "class CartsController\nend\n" }, "brakeman"],
   ["golangci", { "go.mod": "module example.com/shop\n\ngo 1.22\n", "main.go": "package main\n\nfunc main() {}\n" }, "golangci-lint"],

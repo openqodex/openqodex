@@ -82,14 +82,15 @@ export async function runRubocop(args: {
   // One run with the Rails cops for files in a Rails app, one without for
   // the rest.
   const findings: StaticFinding[] = [];
+  const errors = new Set<string>();
   for (const rails of [true, false]) {
     const files = rubyFiles.filter((p) => inRails(p, args.facts) === rails);
     if (files.length === 0) continue;
     const result = await runRubocopOn(tool, args.repoDir, files, ownedConfig(rails), args.scratch.temp);
     findings.push(...result.findings);
-    if (result.error !== null) return { findings, error: result.error, failed: true };
+    if (result.error !== null) errors.add(result.error);
   }
-  return { findings, error: null };
+  return errors.size > 0 ? { findings, error: [...errors].join("; "), failed: true } : { findings, error: null };
 }
 
 async function runRubocopOn(tool: ResolvedTool, repoDir: string, rubyFiles: string[], config: string, tempRoot: string): Promise<AdapterResult> {
