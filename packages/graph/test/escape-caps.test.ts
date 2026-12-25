@@ -136,6 +136,7 @@ const EXCUSED: Record<string, Excuse> = {
   "store/store.ts#META_MAX_BYTES": { kind: "no-caller", why: "the largest file of the graph's folder kept or read back; a larger one is not kept or reads as absent, and the graph is built again" },
   "store/store.ts#POINTER_MAX_BYTES": { kind: "no-caller", why: "the largest file of the graph's folder kept or read back; a larger one is not kept or reads as absent, and the graph is built again" },
   "store/trust.ts#RECORD_MAX_BYTES": { kind: "no-caller", why: "the largest file of the graph's folder kept or read back; a larger one is not kept or reads as absent, and the graph is built again" },
+  "store/trust.ts#SWEEP_MAX_MS": { kind: "no-caller", why: "stops the daily removal of old records whose repository is gone; the next day's takes the rest, and no answer reads one" },
   "store/types.ts#DEFAULT_MAX_CACHE_MB": { kind: "no-caller", why: "the graph folder's size bound: facts past it are not stored, and the build keeps them in memory (caps.test.ts 5)" },
   "store/types.ts#LEASE_MAX_AGE_MS": { kind: "no-caller", why: "how long a lease keeps a build from the collector; no call is read through it" },
   "test-timing.ts#MAX_GROWTH": { kind: "no-caller", why: "a helper of the speed tests, not code the graph runs" },
