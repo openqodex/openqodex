@@ -487,6 +487,11 @@ function run(index: PluginIndex<NestFact>): Analysis {
     let pathArg: Arg | undefined = deco.args[0];
     if (name === "RequestMapping") {
       const opts = deco.args[0];
+      // A spread, a computed key or an entry past the cap may give the path or the method, or replace one written here.
+      if (opts?.t === "obj" && opts.more > 0) {
+        gap(site, "dynamic", ["handles"], handler, `the options of ${handler} are computed in part, so it is not listed as a route`);
+        return null;
+      }
       pathArg = prop(opts, "path");
       const m = prop(opts, "method");
       if (opts !== undefined && opts.t !== "obj") methods = null;
