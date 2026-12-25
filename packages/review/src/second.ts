@@ -152,9 +152,13 @@ export function withSecondReviewer(record: ModelCompletionRecord, disagreements:
 // seat are never joined here: each seat's list is already deduplicated.
 // Two findings of different seats a few lines apart that did not join are
 // both kept, and the later one carries a note naming the other.
+// Findings the severity threshold hides join by the same rules, and only
+// their number reaches the report: one that another seat shows is not hidden.
 
 // One seat's report, or null when it gave no answer that passed the checks.
-export type SeatReport = { index: number; name: string; status: SeatStatus; report: Report | null };
+// `hidden`: the findings its `below_threshold` counts. One with origin
+// "scanner" is a scanner's hit the seat could not check, so it raised nothing.
+export type SeatReport = { index: number; name: string; status: SeatStatus; report: Report | null; hidden: readonly ReportFinding[] };
 
 // A seat's line: how many merged findings it raised, how many of those no
 // other seat raised, and whether its report joined the merge.
@@ -267,7 +271,8 @@ const OBSERVATION_CAP = 12;
 export function mergeSeats(seats: readonly SeatReport[], opts: { config: Config; base: Report; required?: readonly Candidate[] }): { report: Report; complete: boolean; tallies: SeatTally[] } {
   const ordered = [...seats].sort((a, b) => a.index - b.index);
   const joined = ordered.filter((s): s is SeatReport & { report: Report } => s.report !== null && s.status !== "boundary");
-  const lists = (pick: (r: Report) => readonly ReportFinding[] | undefined) => joinSeats(joined.map((s) => ({ seat: s.index, name: s.name, items: pick(s.report) ?? [] })));
+  const join = (pick: (s: SeatReport & { report: Report }) => readonly ReportFinding[] | undefined) => joinSeats(joined.map((s) => ({ seat: s.index, name: s.name, items: pick(s) ?? [] })));
+  const lists = (pick: (r: Report) => readonly ReportFinding[] | undefined) => join((s) => pick(s.report));
   const findings = noteNeighbours(named(lists((r) => r.findings)));
   const possibleAll = named(lists((r) => r.possible));
   const possible = possibleAll.filter((p) => !amongFindings(p, possibleAll, findings));
@@ -277,11 +282,21 @@ export function mergeSeats(seats: readonly SeatReport[], opts: { config: Config;
   const anyObservations = joined.some((s) => s.report.observations !== undefined);
   const omitted = joined.reduce((n, s) => n + (s.report.observations_omitted ?? 0), 0) + Math.max(0, allObservations.length - OBSERVATION_CAP);
   const outside = named(lists((r) => r.outside_change));
+  // Hidden by every seat that found it. A scanner's hit one seat could not
+  // check is not hidden once another seat dropped it. Only another seat's
+  // item can show a hidden finding: a seat that hides one and lists a
+  // neighbour said they differ.
+  const droppedIds = new Set(joined.flatMap((s) => s.report.dropped.map((d) => d.candidate.id)));
+  const hiddenAll = named(join((s) => s.hidden.filter((h) => h.origin !== "scanner" || !droppedIds.has(h.candidate!))));
+  const hidden = hiddenAll.filter((h) => {
+    const byOthers = (f: ReportFinding) => f.found_by!.some((n) => !h.found_by!.includes(n));
+    return ![findings, possible, allObservations].some((list) => amongFindings(h, hiddenAll, list.filter(byOthers)));
+  });
 
   // Each candidate, as each seat disposed of it.
   const raisedBy = new Map<string, string[]>();
   for (const s of joined) {
-    const cited = new Set([...s.report.findings, ...s.report.possible, ...(s.report.observations ?? []), ...s.report.outside_change].map((f) => f.candidate).filter((c): c is string => c !== null));
+    const cited = new Set([...s.report.findings, ...s.report.possible, ...(s.report.observations ?? []), ...s.report.outside_change, ...s.hidden.filter((h) => h.origin !== "scanner")].map((f) => f.candidate).filter((c): c is string => c !== null));
     for (const c of cited) raisedBy.set(c, [...(raisedBy.get(c) ?? []), s.name]);
   }
   const dropped: Report["dropped"] = [];
@@ -325,7 +340,7 @@ export function mergeSeats(seats: readonly SeatReport[], opts: { config: Config;
     verdict,
     findings,
     possible,
-    below_threshold: joined.reduce((n, s) => Math.max(n, s.report.below_threshold), 0),
+    below_threshold: hidden.length,
     outside_change: outside,
     low_confidence: [...lowConfidence.values()],
     not_reviewed: notReviewed,

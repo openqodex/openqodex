@@ -21,6 +21,13 @@
 //     are two defects.
 // 13. A note every seat carries (a part of the change, a coverage line) is
 //     listed once per seat.
+// 14. Two seats each hide a different finding and one is counted, or both
+//     hide the same one and two are (issue 536).
+// 15. A finding one seat hides and another shows is counted as hidden.
+// 16. A candidate one seat raised below the threshold and another dropped is
+//     listed as dropped, or the disagreement is not recorded.
+// 17. A scanner's hit a seat could not check counts as raised by it.
+// 18. The text of a hidden finding reaches the report.
 import { DEFAULT_CONFIG } from "@openqodex/core";
 import type { Candidate, Report, ReportFinding, Severity } from "@openqodex/core";
 import { describe, expect, it } from "vitest";
@@ -77,7 +84,7 @@ function report(over: Partial<Report> = {}): Report {
   };
 }
 
-const seat = (index: number, name: string, over: Partial<Report> | null, status: SeatReport["status"] = "complete"): SeatReport => ({ index, name, status, report: over === null ? null : report(over) });
+const seat = (index: number, name: string, over: Partial<Report> | null, status: SeatReport["status"] = "complete", hidden: ReportFinding[] = []): SeatReport => ({ index, name, status, report: over === null ? null : report({ below_threshold: hidden.length, ...over }), hidden });
 const merge = (...seats: SeatReport[]) => mergeSeats(seats, { config, base: report() });
 const names = (fs: ReportFinding[]) => fs.map((f) => f.found_by);
 
@@ -238,6 +245,63 @@ describe("mergeSeats: the combination table", () => {
     const a = seat(1, "A", { findings: [finding({ title: "F", line_number: 10, line_end: 20 }), finding({ title: "X", file_path: "src/x.ts" })], dropped: [{ candidate: candidate("C2"), reason: "r" }] });
     const b = seat(2, "B", { findings: [finding({ title: "G", line_number: 15, line_end: 25, severity: "major" }), finding({ candidate: "C2", file_path: "src/c.ts" })] });
     expect(mergeSeats([b, a], { config, base: report() })).toEqual(mergeSeats([a, b], { config, base: report() }));
+  });
+});
+
+// What each seat did with a finding below the threshold. X and Y are two
+// defects in two files, C a scanner's hit. The expected values are worked
+// out by hand: how many findings no seat shows, and who disagrees with whom.
+describe("mergeSeats: the table of findings below the threshold", () => {
+  const low = (over: Partial<ReportFinding>) => finding({ severity: "nitpick", ...over });
+  const X = low({ title: "Secret X" });
+  const Y = low({ title: "Secret Y", file_path: "src/y.ts" });
+  const C = low({ title: "Secret C", candidate: "C1", source: "tok-C1" });
+  const unchecked = low({ title: "r", origin: "scanner", candidate: "C1", source: "tok-C1" });
+  const drops = { dropped: [{ candidate: candidate("C1"), reason: "not reachable" }] };
+  const lines = (line_number: number, line_end: number) => low({ title: `Secret ${line_number} to ${line_end}`, line_number, line_end });
+  const A = (hidden: ReportFinding[], over: Partial<Report> = {}, status?: SeatReport["status"]) => seat(1, "A", over, status, hidden);
+  const B = (hidden: ReportFinding[], over: Partial<Report> = {}, status?: SeatReport["status"]) => seat(2, "B", over, status, hidden);
+  const D = (hidden: ReportFinding[], over: Partial<Report> = {}, status?: SeatReport["status"]) => seat(3, "D", over, status, hidden);
+
+  const rows: [string, SeatReport[], number, string[]][] = [
+    ["25. A hides X, B hides nothing", [A([X]), B([])], 1, []],
+    ["26. A hides X, B hides Y", [A([X]), B([Y])], 2, []],
+    ["27. both hide X", [A([X]), B([X])], 1, []],
+    ["28. A hides X, B finds X", [A([X]), B([], { findings: [finding({ title: "Secret X" })] })], 0, []],
+    ["29. A finds X, B hides X", [A([], { findings: [finding({ title: "Secret X" })] }), B([X])], 0, []],
+    ["30. A hides X, B lists X as a possible issue", [A([X]), B([], { possible: [finding({ title: "Secret X", confidence: 0.6 })] })], 0, []],
+    ["31. A hides X, B lists X as an observation", [A([X]), B([], { observations: [X], observations_omitted: 0 })], 0, []],
+    ["32. both hide one defect in other words on overlapping lines", [A([lines(10, 12)]), B([lines(11, 14)])], 1, []],
+    ["33. A hides one broad finding over two that B hides", [A([lines(10, 30)]), B([lines(12, 14), lines(20, 22)])], 3, []],
+    ["34. A hides C, B drops C", [A([C]), B([], drops)], 1, ["A > B"]],
+    ["35. A drops C, B hides C", [A([], drops), B([C])], 1, ["B > A"]],
+    ["36. both hide C", [A([C]), B([C])], 1, []],
+    ["37. A hides C, B finds C", [A([C]), B([], { findings: [finding({ candidate: "C1" })] })], 0, []],
+    ["38. A could not check C, B drops C", [A([unchecked]), B([], drops)], 0, []],
+    ["39. A could not check C, B hides C", [A([unchecked]), B([C])], 1, []],
+    ["40. neither could check C", [A([unchecked]), B([unchecked])], 1, []],
+    ["41. A and B hide X, D hides Y", [A([X]), B([X]), D([Y])], 2, []],
+    ["42. A and B hide X, D finds X", [A([X]), B([X]), D([], { findings: [finding({ title: "Secret X" })] })], 0, []],
+    ["43. A and B hide C, D drops C", [A([C]), B([C]), D([], drops)], 1, ["A, B > D"]],
+    ["44. A hides X, B left its boundary and hides Y", [A([X]), B([Y], {}, "boundary")], 1, []],
+    ["45. A alone hides X and lists a possible issue with its key", [A([X], { possible: [finding({ title: "Secret X", confidence: 0.6 })] }), seat(2, "B", null, "failed")], 1, []],
+  ];
+  it.each(rows)("%s", (_row, seats, count, disagreements) => {
+    const m = merge(...seats);
+    expect(m.report.below_threshold).toBe(count);
+    expect(m.report.disagreements!.map((d) => `${d.raisedBy} > ${d.droppedBy}`)).toEqual(disagreements);
+    expect(merge(...[...seats].reverse())).toEqual(m);
+  });
+
+  it("a candidate raised below the threshold leaves the dropped list; one a seat could not check stays on it", () => {
+    expect(merge(A([C]), B([], drops)).report.dropped).toEqual([]);
+    expect(merge(A([unchecked]), B([], drops)).report.dropped.map((d) => d.dropped_by)).toEqual([["B"]]);
+  });
+
+  it("46. a finding every seat hides gives the report its number, never its text", () => {
+    const m = merge(A([X, C]), B([Y], drops));
+    expect(m.report.below_threshold).toBe(3);
+    expect(JSON.stringify(m)).not.toContain("Secret");
   });
 });
 

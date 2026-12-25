@@ -101,6 +101,7 @@ import type {
   InstructionProvenance,
   PhaseClock,
   Report,
+  ReportFinding,
   ResolveTool,
   ReviewerRecord,
   ReviewerSessionRecord,
@@ -578,6 +579,9 @@ type SeatState = {
   // The shared snapshot's hash differed from the baseline when the seat
   // finished. A change to a driver's own review copy is not counted here.
   moved: boolean;
+  // The findings this seat's `below_threshold` counts, for the merge. Kept
+  // here and not in the seat's result, which a host can save.
+  hidden: ReportFinding[];
   say: (line: string) => void;
   warn: (line: string) => void;
   emit: (event: SeatEvent) => void;
@@ -1279,7 +1283,7 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
       const prefix = () => (seat === null ? "" : `[${state.name}] `);
       const state: SeatState = {
         seat, name, sessions: new Set(), passed, earlierCalls: [], anyStarted: false, baseline: null, clock: clockOf,
-        canRestart: list !== null || seat !== null, prechecked: null, runNotes: seat === null, sentTo: [], keyless: [], moved: false,
+        canRestart: list !== null || seat !== null, prechecked: null, runNotes: seat === null, sentTo: [], keyless: [], moved: false, hidden: [],
         say: (line) => say(`${prefix()}${line}`),
         warn: (line) => warn(`${prefix()}${line}`),
         emit: (event) => {
@@ -1593,6 +1597,7 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
           : readCoverage({ change, obligations: stagedRun.obligations, briefCarried: stagedRun.briefCarried, digestCarried: stagedRun.digestCarried, trace: coverageTrace, lineCount, delivered: stagedRun.delivered });
         const notes = [...(stagedRun.report.notes ?? []), ...(ctx.runNotes ? runNotes() : [])];
         const report = redactStored({ ...stagedRun.report, impact, ...(notes.length ? { notes } : {}), timings: clock.timings(), ...(mode.record ? { review_mode: mode.record } : {}), ...singleSent() }, p.secrets);
+        ctx.hidden = redactStored(stagedRun.hidden, p.secrets);
         const stagedBreached = breached || stagedRun.causes.some((c) => c.cause === "boundary_breach");
         const primaryCrossed = stagedBreached ||
           after === null ||
@@ -1707,10 +1712,13 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
       }
       let startedIso = new Date(deps.now()).toISOString();
       const now = deps.now();
+      // The findings below the threshold of each report that passed the checks.
+      const hiddenOf = new WeakMap<Report, ReportFinding[]>();
       // The checks every answer passes, and the changed ranges a correction
       // round carries: the same for the primary and the second reviewer.
       const check: Parameters<typeof converse>[0]["check"] = (submission, trace, delivered) => {
         const r = checkSubmission({ change: full, scan, manifest, config, submission, lineCount, wholeRepo: prep.whole ? { lines: prep.whole.lines } : undefined, confidenceFloor: inputs.confidenceFloor, instructionFiles: instructions.files, ...(mode.tier ? { tier: true } : {}) });
+        if (r.ok) hiddenOf.set(r.report, r.hidden);
         // A model reviewer's reads count once a request carrying them was sent.
         const unread = prep.whole
           ? []
@@ -1843,6 +1851,8 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
         talk.submission = null;
         talk.disposed = 0;
       }
+      const answer = talk.report ?? talk.checked?.report;
+      ctx.hidden = redactStored((answer && hiddenOf.get(answer)) ?? [], p.secrets);
 
       if (model) {
         const evidence = modelEvidence({ role: "primary", model: model.reviewer.model, session: modelTalk, talk, change, snapshot: { tree: prep.tree, before, after }, diffFiles: brief.diffFiles, lineCount, secrets: p.secrets, startedAt: startedIso });
@@ -2090,7 +2100,7 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
       // answered within its boundary, else none.
       const trusted = (c: (typeof closed)[number]) => c.answered && c.status !== "boundary";
       const summary = (trusted(lead) ? lead : closed.find(trusted))?.report!.summary ?? null;
-      const merged = mergeSeats(closed.map((c, i) => ({ index: i + 1, name: c.name, status: c.status, report: c.answered ? c.report : null })), { config, base: { ...lead.report!, summary }, required: requiredCandidates(scan, config) });
+      const merged = mergeSeats(closed.map((c, i) => ({ index: i + 1, name: c.name, status: c.status, report: c.answered ? c.report : null, hidden: ran[i]!.ctx.hidden })), { config, base: { ...lead.report!, summary }, required: requiredCandidates(scan, config) });
       const notes = [...runNotes(), ...(merged.report.notes ?? [])];
       const records: SeatRecord[] = closed.map((c, i) => {
         const totals = usageOf(ran[i]!.result).totals;

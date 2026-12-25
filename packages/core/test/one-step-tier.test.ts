@@ -165,6 +165,7 @@ describe("the one-step tier", () => {
     expect(checked.report.findings.map((f) => f.title)).toEqual(["Missing explicit parameters"]);
     expect(checked.report.observations?.map((o) => o.title)).toEqual(["SQL style note", "Finder naming note"]);
     expect(checked.report.below_threshold).toBe(1);
+    expect(checked.hidden.map((f) => f.title)).toEqual(["Unused import"]);
     expect(checked.report.not_reviewed).toEqual([]);
   });
 });
