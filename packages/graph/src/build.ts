@@ -33,7 +33,7 @@ import type { ChangedFile } from "./changes/exports.js";
 import { goModule, LOCKFILE_BYTES, MANIFEST_BYTES } from "./discovery/manifests.js";
 import { discoverProjects } from "./discovery/projects.js";
 import { traceReads } from "./discovery/trace.js";
-import { keptName, keysOnlyAt } from "./frameworks/shared/kept.js";
+import { keptName, keysAt } from "./frameworks/shared/kept.js";
 import type { ProjectModel } from "./discovery/projects.js";
 import { EXTRACTOR_VERSION, extract } from "./extract.js";
 import { ambientOf } from "./types.js";
@@ -304,7 +304,9 @@ class Parsers {
       if (frameworks) facts.frameworks = frameworks;
       if (facts.unread && facts.unread.length > 0) {
         const spans = errorLineSpans(tree);
-        return scrubUnreadFacts(facts, spans, keysOnlyAt(content, (line) => lineInSpans(line, spans)), false) as FileFacts;
+        const keys = keysAt(content, (line) => lineInSpans(line, spans));
+        if (keys.size > 0) dropNames(facts, spans, keys);
+        return scrubUnreadFacts(facts, spans, keys, false) as FileFacts;
       }
       return facts;
     } finally {
@@ -343,10 +345,22 @@ function lineInSpans(line: number, spans: readonly [number, number][]): boolean 
   return false;
 }
 
+// Take out of `keys` each word the code outside the unread regions uses as a
+// name: a fact on a line of its own there holds it (a definition, a call).
+function dropNames(value: unknown, spans: readonly [number, number][], keys: Set<string>): void {
+  if (value === null || typeof value !== "object") return;
+  const rec = value as Record<string, unknown>;
+  const clean = typeof rec.line === "number" && !lineInSpans(rec.line, spans);
+  for (const v of Object.values(rec)) {
+    if (typeof v !== "string") dropNames(v, spans, keys);
+    else if (clean) keys.delete(v);
+  }
+}
+
 // Replace key-shaped runs in strings and object keys of facts created inside
 // unread syntax regions (e.g. an unclosed string containing an API key), while
 // keeping clean identifiers outside those error spans intact and leaving
-// bodyHash untouched because 16 hex digits look key-shaped. A run written only
+// bodyHash untouched because 16 hex digits look key-shaped. A run written
 // inside those regions (`only`) goes from every fact: a file's list of names
 // has no line, and a definition's field or parameter has the line it starts on.
 function scrubUnreadFacts(value: unknown, spans: readonly [number, number][], only: ReadonlySet<string>, inError: boolean): unknown {

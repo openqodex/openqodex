@@ -144,10 +144,9 @@ export function keptName(s: string, only?: ReadonlySet<string>): string {
   return scrub(s, only);
 }
 
-// The key-shaped runs of a text written on lines `at` accepts and on no other line.
-export function keysOnlyAt(text: string, at: (line: number) => boolean): Set<string> {
-  const inside = new Set<string>();
-  const outside = new Set<string>();
+// The key-shaped runs of a text written on the lines `at` accepts.
+export function keysAt(text: string, at: (line: number) => boolean): Set<string> {
+  const keys = new Set<string>();
   let line = 1;
   for (let i = 0; i < text.length; i++) {
     const c = text.charCodeAt(i);
@@ -156,11 +155,10 @@ export function keysOnlyAt(text: string, at: (line: number) => boolean): Set<str
     let j = i;
     while (j < text.length && isTokenChar(text.charCodeAt(j))) j++;
     const run = text.slice(i, j);
-    if (keyShaped(run)) (at(line) ? inside : outside).add(run);
+    if (keyShaped(run) && at(line)) keys.add(run);
     i = j - 1;
   }
-  for (const run of outside) inside.delete(run);
-  return inside;
+  return keys;
 }
 
 // A value assembled from kept pieces, such as a route path a concatenation

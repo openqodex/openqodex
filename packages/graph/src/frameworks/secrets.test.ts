@@ -241,6 +241,9 @@ describe("the framework plugins on a repository with a secret written in many pl
       ["typescript", `export class A {\n  ok = 1;\n  ${S}: Foo = "abc\n  ;\n}\n`],
       ["typescript", `export function f(\n  a: string,\n  ${S}: Foo = "abc\n  b: Bar,\n) {\n  return a;\n}\n`],
       ["python", `class A:\n    ok: Foo = 1\n    ${S}: Foo = "abc\n    def m(self):\n        return 1\n`],
+      // The same key in a whole string or a comment elsewhere in the file spares nothing.
+      ["typescript", `const a = "${S}"; // ${S}\nuse("${S}");\nexport class A {\n  ok = 1;\n  ${S}: Foo = "abc\n  ;\n}\n`],
+      ["python", `KEY = "${S}"\nclass A:\n    ok: Foo = 1\n    ${S}: Foo = "abc\n    def m(self):\n        return 1\n`],
     ];
     for (const [lang, src] of samples) {
       const facts = await extractFacts(lang, src);

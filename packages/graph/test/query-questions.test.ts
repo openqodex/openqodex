@@ -140,7 +140,7 @@ const cases = findCases(corpusRoot).map((d) => relative(corpusRoot, d));
 
 beforeAll(async () => {
   for (const c of cases) await build(c);
-}, 180_000);
+});
 
 const ask = (b: Built, req: Omit<Request, "apiVersion">, extra: Parameters<typeof query>[2] = {}): Answer => query(b.s, { apiVersion: 1, ...req } as Request, { changes: b.changes, ...extra });
 const idOf = (g: Graph, spec: string): string => {
