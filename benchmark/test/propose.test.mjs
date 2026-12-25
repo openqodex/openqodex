@@ -8,7 +8,9 @@
 //    folder a planted case builds from, a file outside the lever, an added
 //    line naming a case identifier, a variant keyed on a model id or a
 //    provider. A real suite whose truth cannot be read stops the check
-//    (exit 2) instead of passing its names unchecked.
+//    (exit 2) instead of passing its names unchecked. The other way round, a
+//    plain English line must enter: the comments of a real suite are prose,
+//    so a word of theirs is no case identifier (issue 131).
 // 2. A change enters the loop with its acceptable losses unset, or edited
 //    after the first run, so the bar is set after the score is seen. Refused:
 //    a record without a hypothesis, a primary metric or a loss for every
@@ -23,11 +25,14 @@
 // chooses: here the clone's origin is a bare repository whose main the tests
 // move, so origin/main is the base the loop trusts.
 import { spawn, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { git, repoRoot } from "../lib/cases.mjs";
+import { GREPTILE_REPOS } from "../lib/greptile.mjs";
+import { SUITE_READERS, suitesAt } from "../loop/leak-check.mjs";
 import { removeTempDirs, tempDir } from "../../tests/temp-dirs.mjs";
 
 afterAll(removeTempDirs);
@@ -225,6 +230,82 @@ describe("a change editing a spec or naming a case identifier in a lens enters t
       const noReader = propose(fullRecord("lenses", "lens-over-other", { parent: unknown }));
       expect(noReader.code, noReader.out).toBe(2);
       expect(noReader.out).toMatch(/no identifier reader for suite other/);
+    } finally {
+      originMain(base);
+    }
+  });
+
+  it("has a reader for every suite committed today, so a new suite cannot shut the loop", () => {
+    expect(suitesAt(repoRoot, "HEAD").filter((suite) => !SUITE_READERS[suite])).toEqual([]);
+  });
+
+  // One invented case per real suite, in that suite's own raw format. The
+  // comment holds a symbol among words that packages/ does not hold.
+  const PLAIN = "A goroutine that outlives its request leaks, and maintainers rarely notice the cancellation.";
+  const COMMENT = "This goroutine outlives its request: the maintainers forgot the cancellation in settleLedgerBatch.";
+  const CASE_FILE = "internal/settlement/drain.go";
+  // Its last two parts are in packages/, so only the whole path names the case.
+  const COMMON_END = "engine/runtime/src/index.ts";
+  const PR_URL = "https://github.com/example-org/ledger-app/pull/41";
+  const ENTRY = { name: "example-org__ledger-app-41", prUrl: PR_URL, repo: "example-org/ledger-app", repoGroup: "example-org/ledger-app" };
+  // Each writes its raw files under `raw` and returns the entry and the board's pins.
+  const REAL_SUITES = {
+    aacr: (raw) => ({ entry: ENTRY, data: [raw("dataset/positive.json", JSON.stringify([{ githubPrUrl: PR_URL, comments: [{ note: COMMENT, path: CASE_FILE }, { note: "Not closed.", path: COMMON_END }] }]))] }),
+    martian: (raw) => ({ entry: ENTRY, data: [raw("golden/one.json", JSON.stringify([{ pr_title: "Drain on shutdown", url: PR_URL, comments: [{ comment: COMMENT }] }]))] }),
+    greptile: (raw) => {
+      const forks = JSON.parse(readFileSync(join(repoRoot, "benchmark/suites/greptile/cases.json"), "utf8")).cases;
+      const page = Object.entries(GREPTILE_REPOS).map(([id, { upstream }]) => {
+        const bugs = Array.from({ length: 10 }, (_, i) => ({ prNumber: i + 1, prTitle: "Drain on shutdown", bugDescription: COMMENT, severity: "High", filePath: CASE_FILE }));
+        return `{id:"${id}",label:"${id}",bugs:${JSON.stringify(bugs)},toolResults:[{name:"Greptile",href:"https://github.com/${forks.find((e) => e.repoGroup === upstream).repo}/pulls"}]}`;
+      });
+      const pin = ({ path, sha256: sha }) => ({ file: path, sha256: sha });
+      return { entry: { ...ENTRY, truthSets: { greptile: pin(raw("greptile/page.js", page.join("\n"))), augment: pin(raw("golden/one.json", JSON.stringify([{ pr_title: "Drain on shutdown", comments: [{ comment: "The retryLedgerWindow call never ends." }] }]))) } } };
+    },
+    clean: () => ({ entry: ENTRY }),
+  };
+  const LEAKS = {
+    aacr: [`Read ${CASE_FILE} twice.`, `Read ${COMMON_END} twice.`, "Look hard at a settleLedgerBatch call."],
+    martian: ["Look hard at a settleLedgerBatch call."],
+    greptile: [`Read ${CASE_FILE} twice.`, "Look hard at a settleLedgerBatch call.", "Look hard at a retryLedgerWindow call."],
+    clean: [],
+  };
+
+  it.each(Object.keys(REAL_SUITES))("takes a plain English line over the %s suite's comments, and refuses its case's file path, symbols and pull request URL", (suite) => {
+    const env = { OPENQODEX_BENCH_CACHE: join(work, `cache-${suite}`) };
+    const raw = (path, text) => {
+      const file = join(env.OPENQODEX_BENCH_CACHE, "raw", suite, path);
+      mkdirSync(dirname(file), { recursive: true });
+      writeFileSync(file, text);
+      return { path, sha256: createHash("sha256").update(text).digest("hex") };
+    };
+    const { entry, data } = REAL_SUITES[suite](raw);
+    const parent = branch(`parent-real-${suite}`, {
+      [`benchmark/suites/${suite}/cases.json`]: JSON.stringify({ version: 1, suite, cases: [entry] }),
+      "benchmark/outside/boards.json": (old) => (data ? JSON.stringify({ boards: { [suite]: { data } } }) : old),
+    });
+    const leaks = [...LEAKS[suite], `As in ${PR_URL}.`];
+    branch(`plain-over-${suite}`, lensLine(PLAIN), parent);
+    branch(`leak-over-${suite}`, lensLine(leaks.join("\n")), parent);
+    try {
+      originMain(parent);
+      const plain = propose(fullRecord("lenses", `plain-over-${suite}`, { parent }), { env });
+      expect(plain.code, plain.out).toBe(0);
+      const leak = propose(fullRecord("lenses", `leak-over-${suite}`, { parent }), { env });
+      expect(leak.code, leak.out).toBe(1);
+      expect(leak.out.match(new RegExp(`${LENS}:\\d+ names case identifiers`, "g")), leak.out).toHaveLength(leaks.length);
+    } finally {
+      originMain(base);
+    }
+  });
+
+  it("refuses a line naming a symbol of a suite that keeps one folder per case, like the planted cases", () => {
+    const parent = branch("parent-folder-suite", { "benchmark/suites/example/late-refund/case.json": "{}\n", "benchmark/suites/example/late-refund/base/app.py": "def settle_ledger_batch(rows):\n    return rows\n" });
+    branch("lens-over-folder-suite", lensLine("Look hard at a settle_ledger_batch call."), parent);
+    try {
+      originMain(parent);
+      const r = propose(fullRecord("lenses", "lens-over-folder-suite", { parent }));
+      expect(r.code, r.out).toBe(1);
+      expect(r.out).toContain("settle_ledger_batch (example/late-refund)");
     } finally {
       originMain(base);
     }
