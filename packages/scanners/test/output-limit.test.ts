@@ -5,6 +5,10 @@
 // The limits are 8 to 32 MB, so a stand-in for the tool prints 33 MB when it
 // gets several files and a clean report when it gets one. How the groups are
 // halved, merged and named is tested in src/exec.test.ts.
+//
+// A second one: Brakeman and golangci-lint check a whole app or module, so
+// there is no list to halve. A report cut at the limit is called unreadable
+// JSON, which hides the cause.
 import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { afterAll, expect, it } from "vitest";
@@ -34,27 +38,40 @@ const CASES: [BuiltinScanner, string[], string, string][] = [
   ["kube-linter", ["a.yaml", "b.yaml"], MANIFEST, '{"Reports":[]}'],
 ];
 
-it.each(CASES)("%s scans smaller groups when the whole list passes its output limit", async (source, files, text, clean) => {
+// A stand-in for the tool that runs `script`, and the adapter's run with it.
+async function run(source: BuiltinScanner, repo: Record<string, string>, script: string) {
   const repoDir = tempDir("oq-limit-repo-");
-  for (const rel of files) {
+  for (const [rel, text] of Object.entries(repo)) {
     mkdirSync(dirname(join(repoDir, rel)), { recursive: true });
     writeFileSync(join(repoDir, rel), text);
   }
   const bin = join(tempDir("oq-limit-bin-"), source);
-  writeFileSync(bin, `#!${process.execPath}
-const given = process.argv.filter((arg) => ${JSON.stringify(files)}.some((file) => arg.endsWith(file)));
-process.stdout.write(given.length > 1 ? "x".repeat(33 * 1024 * 1024) : ${JSON.stringify(clean)});
-`);
+  writeFileSync(bin, `#!${process.execPath}\n${script}\n`);
   chmodSync(bin, 0o755);
   const adapter = ADAPTERS.find((a) => a.source === source)!;
   const facts = repoFacts(repoDir);
-  expect(adapter.files(files, facts)).toHaveLength(2);
-  const result = await adapter.run({
-    repoDir,
-    changedPaths: files,
-    tool: { path: bin, version: "0.0.0", env: {} },
-    facts,
-    scratch: scratchAt(tempDir("oq-limit-scratch-")),
-  });
+  const files = Object.keys(repo);
+  const listed = adapter.files(files, facts).length;
+  const result = await adapter.run({ repoDir, changedPaths: files, tool: { path: bin, version: "0.0.0", env: {} }, facts, scratch: scratchAt(tempDir("oq-limit-scratch-")) });
+  return { listed, result };
+}
+
+it.each(CASES)("%s scans smaller groups when the whole list passes its output limit", async (source, files, text, clean) => {
+  const { listed, result } = await run(
+    source,
+    Object.fromEntries(files.map((rel) => [rel, text])),
+    `const given = process.argv.filter((arg) => ${JSON.stringify(files)}.some((file) => arg.endsWith(file)));
+process.stdout.write(given.length > 1 ? "x".repeat(33 * 1024 * 1024) : ${JSON.stringify(clean)});`,
+  );
+  expect(listed).toBe(2);
   expect(result).toMatchObject({ findings: [], error: null });
+});
+
+it.each<[BuiltinScanner, Record<string, string>, string]>([
+  ["brakeman", { "config/application.rb": "module Shop\n  class Application < Rails::Application\n  end\nend\n", Gemfile: 'gem "rails"\n', "app/controllers/carts_controller.rb": "class CartsController\nend\n" }, "brakeman"],
+  ["golangci", { "go.mod": "module example.com/shop\n\ngo 1.22\n", "main.go": "package main\n\nfunc main() {}\n" }, "golangci-lint"],
+])("%s names the output limit when it cuts the report of the whole app", async (source, repo, name) => {
+  const { result } = await run(source, repo, `process.stdout.write('{"warnings":["' + "x".repeat(33 * 1024 * 1024));`);
+  expect(result.findings).toEqual([]);
+  expect(result.error).toContain(`${name} printed more output than the limit allows`);
 });

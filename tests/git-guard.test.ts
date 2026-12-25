@@ -45,6 +45,7 @@ function developer(): string {
   mkdirSync(join(home, "tools"));
   writeFileSync(join(home, "tools", "scanner"), "installed\n");
   vi.stubEnv("HOME", home);
+  vi.stubEnv("USERPROFILE", home); // the home on Windows
   vi.stubEnv("XDG_CONFIG_HOME", join(home, "xdg"));
   vi.stubEnv("GIT_DIR", "/developer/repo/.git");
   vi.stubEnv("GIT_CONFIG_PARAMETERS", "'core.hooksPath'='/developer/hooks'");
