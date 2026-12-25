@@ -20,7 +20,7 @@ it("scanChange honours a given inventory without calling git", async () => {
   const workDir = mkdtempSync(join(tmpdir(), "oq-scoped-tree-")); dirs.push(workDir);
   writeFileSync(join(workDir, "package-lock.json"), "{}");
   writeFileSync(join(workDir, "admitted.txt"), "a harmless edit\n");
-  const p = await scanChange({ repoRoot: join(workDir, "absent-clone"), workDir, inventory: ["admitted.txt"], change: makeChange({ changedPaths: ["admitted.txt"], coverage: new Map([["admitted.txt", makeLineSet([1])]]) }), config: makeConfig(), host: { resolveTool: createToolResolver({ allowInstall: false, installBudgetMs: null }), onProgress: () => {} } });
+  const p = await scanChange({ repoRoot: join(workDir, "absent-clone"), workDir, inventory: ["admitted.txt"], change: makeChange({ changedPaths: ["admitted.txt"], coverage: new Map([["admitted.txt", makeLineSet([1])]]) }), config: makeConfig(), host: { resolveTool: createToolResolver({ allowInstall: false, installBudgetMs: null }), onProgress: () => {}, customScanners: "approved" } });
   expect(p.scan?.selection?.find((s) => s.scanner === "osv-scanner")?.wanted).toBe(false);
   expect(p.scan?.scanners.find((s) => s.scanner === "osv-scanner")).toMatchObject({ status: "no_matching_files", reason: null });
   expect(p.scan?.outside ?? []).toEqual([]);

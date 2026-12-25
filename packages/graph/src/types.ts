@@ -93,6 +93,9 @@ export type TypeRef = {
   // With `result`: the call names this file's definition at that index, a
   // function declared inside a function that no file-level name reaches.
   localDef?: number;
+  // A JS/TS type name referencing a local class, interface, type alias or enum
+  // declared inside a function, by its index in FileFacts.defs.
+  localType?: number;
 };
 
 export type DefFact = {
@@ -118,6 +121,10 @@ export type DefFact = {
   // type parameter, which the call may fill with any type).
   callbacks?: { arg: number; params: (TypeRef | null)[] }[];
   static?: boolean; // methods called on the class itself: JS `static`, Ruby `def self.x`
+  // A JS/TS class, interface, type alias or enum declared inside a function
+  // (`line:column`), copied to its members so its class key never merges with
+  // a file-scope or sibling local type of the same name.
+  local?: string;
   // A hash of the definition without its name, comments and whitespace
   // (top-level definitions and members of top-level classes only).
   bodyHash?: string;

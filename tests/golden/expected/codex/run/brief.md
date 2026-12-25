@@ -31,8 +31,8 @@ Each line is a scanner hit: a candidate, not a fact. Scanners often fire on test
 - c1 [gitleaks:stripe-access-token] app/config.py:2 (major) Found a Stripe Access Token, posing a risk to payment processing services and sensitive financial data.
 - c2 [actionlint:expression] .github/workflows/ci.yml:17 (major) "github.event.pull_request.title" is potentially untrusted. avoid using it directly in inline scripts. instead, pass it through an environment variable. see https://docs.github.com/en/actions/security-for-github-actions/security-guides/security-hardening-for-github-actions for more details
 - c3 [hadolint:DL3020] Dockerfile:6 (major) Use COPY instead of ADD for files and folders
-- c4 [trivy:AWS-0107] infra/main.tf:28 (major) Security groups should not allow unrestricted ingress to SSH or RDP from any IP address: Security group rule allows unrestricted ingress from any IP address.
-- c5 [kube-linter:privileged-container] deploy/deployment.yaml:42 (major) container "api" is privileged. Do not run your container as privileged unless it is required.
+- c4 [trivy:KSV-0017] deploy/deployment.yaml:42 (major) Privileged: Container 'api' of Deployment 'shop-api' should set 'securityContext.privileged' to false
+- c5 [trivy:AWS-0107] infra/main.tf:28 (major) Security groups should not allow unrestricted ingress to SSH or RDP from any IP address: Security group rule allows unrestricted ingress from any IP address.
 - c6 [kube-linter:privilege-escalation-container] deploy/deployment.yaml:43 (major) container "api" has AllowPrivilegeEscalation set to true. Ensure containers do not allow privilege escalation by setting allowPrivilegeEscalation=false, privileged=false and removing CAP_SYS_ADMIN capability. See https://kubernetes.io/docs/tasks/configure-pod-container/security-context/ for more details.
 - c7 [shellcheck:SC2045] scripts/deploy.sh:11 (major) Iterating over ls output is fragile. Use globs.
 - c8 [squawk:require-concurrent-index-creation] db/migrations/002_index_item_names.sql:2 (minor) During normal index creation, table updates are blocked, but reads are still allowed. Use `concurrently` to avoid blocking writes.
@@ -40,18 +40,16 @@ Each line is a scanner hit: a candidate, not a fact. Scanners often fire on test
 - c10 [hadolint:DL3008] Dockerfile:3 (minor) Pin versions in apt get install. Instead of `apt-get install <package>` use `apt-get install <package>=<version>`
 - c11 [hadolint:DL3014] Dockerfile:3 (minor) Use the `-y` switch to avoid manual input `apt-get -y install <package>`
 - c12 [hadolint:DL3042] Dockerfile:7 (minor) Avoid use of cache directory with pip. Use `pip install --no-cache-dir <package>`
-- c13 [checkov:CKV_K8S_16] deploy/deployment.yaml:42 (minor) Container should not be privileged
-- c14 [checkov:CKV_K8S_20] deploy/deployment.yaml:43 (minor) Containers should not run with allowPrivilegeEscalation
-- c15 [checkov:CKV_AWS_24] infra/main.tf:28 (minor) Ensure no security groups allow ingress from 0.0.0.0:0 to port 22
-- c16 [shellcheck:SC2115] scripts/deploy.sh:7 (minor) Use "${var:?}" to ensure this never expands to / .
-- c17 [bandit:B608] app/search.py:14 (minor) B608: Possible SQL injection vector through string-based query construction.
-- c18 [squawk:prefer-robust-stmts] db/migrations/002_index_item_names.sql:2 (nitpick) Missing `IF NOT EXISTS`, the migration can't be rerun if it fails part way through. Use an explicit name for a concurrently created index
-- c19 [squawk:require-lock-timeout] db/migrations/002_index_item_names.sql:2 (nitpick) Missing `set lock_timeout` before potentially slow SHARE lock operations Configure a `lock_timeout` before this statement. Statement requires: SHARE lock; blocking: writes, schema changes.
-- c20 [squawk:require-statement-timeout] db/migrations/002_index_item_names.sql:2 (nitpick) Missing `set statement_timeout` before potentially slow operations Configure a `statement_timeout` before this statement
-- c21 [hadolint:DL3009] Dockerfile:3 (nitpick) Delete the apt lists (/var/lib/apt/lists) after installing something
-- c22 [hadolint:DL3015] Dockerfile:3 (nitpick) Avoid additional packages by specifying `--no-install-recommends`
-- c23 [shellcheck:SC2086] scripts/deploy.sh:7 (nitpick) Double quote to prevent globbing and word splitting.
-- c24 [shellcheck:SC2086] scripts/deploy.sh:11 (nitpick) Double quote to prevent globbing and word splitting.
+- c13 [checkov:CKV_AWS_24] infra/main.tf:28 (minor) Ensure no security groups allow ingress from 0.0.0.0:0 to port 22
+- c14 [shellcheck:SC2115] scripts/deploy.sh:7 (minor) Use "${var:?}" to ensure this never expands to / .
+- c15 [bandit:B608] app/search.py:14 (minor) B608: Possible SQL injection vector through string-based query construction.
+- c16 [squawk:prefer-robust-stmts] db/migrations/002_index_item_names.sql:2 (nitpick) Missing `IF NOT EXISTS`, the migration can't be rerun if it fails part way through. Use an explicit name for a concurrently created index
+- c17 [squawk:require-lock-timeout] db/migrations/002_index_item_names.sql:2 (nitpick) Missing `set lock_timeout` before potentially slow SHARE lock operations Configure a `lock_timeout` before this statement. Statement requires: SHARE lock; blocking: writes, schema changes.
+- c18 [squawk:require-statement-timeout] db/migrations/002_index_item_names.sql:2 (nitpick) Missing `set statement_timeout` before potentially slow operations Configure a `statement_timeout` before this statement
+- c19 [hadolint:DL3009] Dockerfile:3 (nitpick) Delete the apt lists (/var/lib/apt/lists) after installing something
+- c20 [hadolint:DL3015] Dockerfile:3 (nitpick) Avoid additional packages by specifying `--no-install-recommends`
+- c21 [shellcheck:SC2086] scripts/deploy.sh:7 (nitpick) Double quote to prevent globbing and word splitting.
+- c22 [shellcheck:SC2086] scripts/deploy.sh:11 (nitpick) Double quote to prevent globbing and word splitting.
 
 ## What this change reaches
 

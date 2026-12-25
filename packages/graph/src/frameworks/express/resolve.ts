@@ -490,13 +490,23 @@ function run(index: PluginIndex<ExpressFact>): Analysis {
 
   // A name's literal string at a place: the binding it reads holds exactly
   // one write, and that write is a string. A name a local or a parameter
-  // shadows, or one assigned twice, is no constant.
+  // shadows, or one assigned twice, is no constant. A module-level import of
+  // an exported const is followed through exportedBinding.
   const constant = (file: string, scope: number) => (path: string[]): string | null => {
     if (path.length !== 1) return null;
     const name = path[0] as string;
-    const writes = writesOf(file, name, bindingScope(file, scope, name));
-    const only = writes.length === 1 ? (writes[0] as Fact<"value">) : null;
-    return only && only.value.t === "str" ? only.value.v : null;
+    const at = bindingScope(file, scope, name);
+    const writes = writesOf(file, name, at);
+    if (writes.length > 0) {
+      const only = writes.length === 1 ? (writes[0] as Fact<"value">) : null;
+      return only && only.value.t === "str" ? only.value.v : null;
+    }
+    if (at !== 0) return null;
+    const bound = exportedBinding(file, name);
+    if (!bound) return null;
+    const targetWrites = writesOf(bound.file, bound.name, 0);
+    const only = targetWrites.length === 1 ? (targetWrites[0] as Fact<"value">) : null;
+    return only && only.decl === "const" && only.value.t === "str" ? only.value.v : null;
   };
 
   // ---------- events on each application and router ----------
@@ -585,6 +595,35 @@ function run(index: PluginIndex<ExpressFact>): Analysis {
     const mod = index.module(file, imp.spec);
     return mod.kind === "module" ? { file: mod.file, name: imported } : null;
   };
+  const exportedCache = new Map<string, Binding | null>();
+  const exportedBinding = (file: string, name: string): Binding | null => {
+    const cacheKey = `${file}\0${name}`;
+    if (exportedCache.has(cacheKey)) return exportedCache.get(cacheKey)!;
+    const target = importTarget(file, name);
+    const lf = target ? index.languageFacts(target.file) : null;
+    let found: Binding | null = null;
+    if (target && lf) {
+      // `export default Y` and `module.exports = Y` export Y's value when they
+      // run: Y must be a const, and no other `module.exports` may replace it.
+      if (target.name === "default" && lf.defaultExport !== null) {
+        const cjs = cjsEntry(target.file, "default");
+        const writes = writesOf(target.file, lf.defaultExport, 0);
+        if (cjs !== "competing" && cjs !== "replaced" && writes.length > 0 && writes.every((w) => w.decl === "const")) {
+          found = { file: target.file, at: 0, name: lf.defaultExport };
+        }
+      } else {
+        // `export const X = ...`, or `const Y = ...; export { Y as X }`.
+        const local = writesOf(target.file, target.name, 0).some((v) => v.exported)
+          ? target.name
+          : (lf.exportsLocal.find((x) => x.exported === target.name)?.local ?? null);
+        if (local !== null && writesOf(target.file, local, 0).length > 0) {
+          found = { file: target.file, at: 0, name: local };
+        }
+      }
+    }
+    exportedCache.set(cacheKey, found);
+    return found;
+  };
   // One expression for the string check: a string (0), no string (NOT), or the binding of a name, to read.
   const stringStep = (file: string, e: Expr, scope: number): number | Binding => {
     if (e.t === "str" || e.t === "dyn") return 0;
@@ -596,19 +635,7 @@ function run(index: PluginIndex<ExpressFact>): Analysis {
     const at = bindingScope(file, scope, name);
     if (writesOf(file, name, at).length > 0) return { file, at, name };
     if (at !== 0) return NOT;
-    const target = importTarget(file, name);
-    const lf = target ? index.languageFacts(target.file) : null;
-    if (!target || !lf) return NOT;
-    // `export default Y` and `module.exports = Y` export Y's value when they
-    // run: Y must be a const, and no other `module.exports` may replace it.
-    if (target.name === "default" && lf.defaultExport !== null) {
-      const cjs = cjsEntry(target.file, "default");
-      const writes = writesOf(target.file, lf.defaultExport, 0);
-      return cjs !== "competing" && cjs !== "replaced" && writes.length > 0 && writes.every((w) => w.decl === "const") ? { file: target.file, at: 0, name: lf.defaultExport } : NOT;
-    }
-    // `export const X = ...`, or `const Y = ...; export { Y as X }`.
-    const local = writesOf(target.file, target.name, 0).some((v) => v.exported) ? target.name : (lf.exportsLocal.find((x) => x.exported === target.name)?.local ?? null);
-    return local !== null && writesOf(target.file, local, 0).length > 0 ? { file: target.file, at: 0, name: local } : NOT;
+    return exportedBinding(file, name) ?? NOT;
   };
   // How many names a binding is from a string (1 when every write is
   // one), or NOT: a write that is no string, more than MAX_STRING_WRITES

@@ -60,10 +60,11 @@ export const ALL_TIMEOUT_SECONDS = 7200;
 
 // The line a review stopped at its cap prints and reports: the cap in whole
 // minutes (else in seconds), and the flag that raises it.
-function timedOutLine(timeoutMs: number): string {
+// A staged finder gets half of it.
+function timedOutLine(timeoutMs: number, part = ""): string {
   const seconds = Math.round(timeoutMs / 1000);
   const cap = seconds % 60 === 0 ? `${seconds / 60} minute` : `${seconds} second`;
-  return `${TIMED_OUT} at the ${cap} cap; pass --timeout <seconds> to allow more`;
+  return `${TIMED_OUT} at the ${part}${cap} cap; pass --timeout <seconds> to allow more`;
 }
 
 // --stages, or review.stages without it: the mode the core runs this review in.
@@ -1116,7 +1117,7 @@ export async function runReview(o: ReviewOptions): Promise<number> {
   let threw = false;
   try {
     await runReviewCore(
-      { repoRoot, config, scope: o.scope, all: o.all, target: o.target, overlay: o.overlay, only, skip, noGraph: o.noGraph, reviewer: choice, ...(seatSet ? { sideBySide: seatSet } : {}), web, timeoutMs: o.timeoutMs, timedOut: timedOutLine(o.timeoutMs), runtimeVersion: __OPENQODEX_VERSION__, mode: reviewMode(o.stages, config), sessionConcurrency: sessionConcurrencyForMemory(totalmem()), ...(checkpoint ? { checkpoint } : {}) },
+      { repoRoot, config, scope: o.scope, all: o.all, target: o.target, overlay: o.overlay, only, skip, noGraph: o.noGraph, reviewer: choice, ...(seatSet ? { sideBySide: seatSet } : {}), web, timeoutMs: o.timeoutMs, timedOut: timedOutLine(o.timeoutMs), findTimedOut: timedOutLine(o.timeoutMs, "finders' half of the "), runtimeVersion: __OPENQODEX_VERSION__, mode: reviewMode(o.stages, config), sessionConcurrency: sessionConcurrencyForMemory(totalmem()), ...(checkpoint ? { checkpoint } : {}) },
       {
         ...parts,
         unchangedUntracked: ({ change, instructionsHash }) => {

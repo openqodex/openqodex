@@ -106,14 +106,14 @@ export async function runBrakeman(args: {
             errors.push(`${where}parse: ${message.slice(0, 200)}`);
           }
         } catch (err) {
-          errors.push(`${where}${(err instanceof Error ? err.message : String(err)).slice(0, 300)}`);
+          errors.push(`${where}${err instanceof Error ? err.message : String(err)}`);
         }
       }
-      return { findings, error: errors.length > 0 ? errors.join("; ").slice(0, 300) : null };
+      return { findings, error: errors.length > 0 ? errors.join("; ") : null };
     });
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
-    return { findings: [], error: message.slice(0, 300) };
+    return { findings: [], error: message };
   }
 }
 

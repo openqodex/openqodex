@@ -90,7 +90,24 @@ export async function addTargetCheckout(
     }
     throw new OpenQodexError(`could not ${step} ${sha.slice(0, 12)} to review it: ${why}`);
   };
-  const added = await safeGit(repoRoot, ["worktree", "add", "--no-checkout", "--detach", "--quiet", work, sha]);
+  // Concurrent `git worktree add` runs in the same repository can hit a brief
+  // window where git created another worktree's admin `commondir` file before
+  // writing its line, making git fail with `...worktrees/<name>/commondir`.
+  // Retry only that transient race when our work folder was not created yet.
+  const WORKTREE_COMMONDIR_RACE = /worktrees[/\\][^/\\\s]+[/\\]commondir/;
+  const WORKTREE_RETRY_MS = 50;
+  const WORKTREE_RETRY_BUDGET_MS = 2_000;
+  const deadline = Date.now() + WORKTREE_RETRY_BUDGET_MS;
+  let added = await safeGit(repoRoot, ["worktree", "add", "--no-checkout", "--detach", "--quiet", work, sha]);
+  while (
+    added.code !== 0 &&
+    WORKTREE_COMMONDIR_RACE.test(added.stderr) &&
+    !existsSync(work) &&
+    Date.now() < deadline
+  ) {
+    await new Promise((r) => setTimeout(r, WORKTREE_RETRY_MS));
+    added = await safeGit(repoRoot, ["worktree", "add", "--no-checkout", "--detach", "--quiet", work, sha]);
+  }
   if (added.code !== 0) return fail("add a work tree for", added.stderr);
   // core.symlinks=false: a link in the target becomes a small file holding its
   // target text, so no tool that reads the checkout follows it out.

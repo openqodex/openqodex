@@ -371,6 +371,8 @@ export type StagedArgs = {
   // The line a session stopped at the review's time cap fails with, in place
   // of TIMED_OUT, and the first missing line when any stage ran out of time.
   timedOut?: string;
+  // The same for a finder stopped at the finders' half of the time.
+  findTimedOut?: string;
   confidenceFloor?: number;
   // The owners' instructions text the briefs quoted, if any.
   instructions?: string;
@@ -698,6 +700,32 @@ async function pool<T>(jobs: T[], limit: number, work: (job: T) => Promise<void>
   if (failed?.status === "rejected") throw failed.reason;
 }
 
+function candidateIdentity(c: FindAnswer["candidates"][number]): string {
+  const ev = (c.evidence ?? []).map((e) => `${e.file_path}:${e.line_number}:${e.quote}`).join("\0");
+  return `${c.file_path}\0${c.line_number}\0${c.line_end ?? c.line_number}\0${c.title}\0${ev}`;
+}
+
+function mergeFallbackAnswer(primary: FindAnswer, previous: FindAnswer): FindAnswer {
+  if (previous.candidates.length === 0) return primary;
+  const seen = new Set(primary.candidates.map(candidateIdentity));
+  const extra = previous.candidates.filter((c) => !seen.has(candidateIdentity(c)));
+  if (extra.length === 0) return primary;
+  return { ...primary, candidates: [...primary.candidates, ...extra] };
+}
+
+function mergeDroppedCandidates(
+  primary: NonNullable<Run["dropped"]>,
+  previous: NonNullable<Run["dropped"]>,
+  validCandidates: readonly FindAnswer["candidates"][number][],
+): NonNullable<Run["dropped"]> {
+  if (previous.length === 0) return primary;
+  const validAt = new Set(validCandidates.map((c) => `${c.file_path}\0${c.line_number}`));
+  const keyOf = (d: NonNullable<Run["dropped"]>[number]) => `${d.file_path}\0${d.line_number}\0${d.title}\0${d.reason}`;
+  const seen = new Set(primary.map(keyOf));
+  const extra = previous.filter((d) => !validAt.has(`${d.file_path}\0${d.line_number}`) && !seen.has(keyOf(d)));
+  return extra.length === 0 ? primary : [...primary, ...extra];
+}
+
 export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
   const { change, scan, config } = args;
   const citationChange = args.citationChange ?? change;
@@ -712,9 +740,12 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
   args.onUnits?.(units);
   const startedAt = args.now();
   const findDeadline = startedAt + (args.deadline - startedAt) / 2;
+  const fullTimedOut = args.timedOut ?? TIMED_OUT;
+  const findTimedOut = args.findTimedOut ?? fullTimedOut;
   const runs: Run[] = [];
   const missing: string[] = [];
   const causes: StagedCause[] = [];
+  const incompleteUnits = new Set<string>();
   // A fragment entry is named by its fragment label, never by a bare line.
   const noteLine = (h: HunkRef, note: string) => `${h.id} ${h.fragment ? hunkFragmentLabel({ ...h, fragment: h.fragment }, oldPathOf(change, h.path)) : `${h.path}:${h.start}-${h.end}`}: ${note}`;
   const notes = hunks.flatMap((h) => h.note ? [noteLine(h, h.note)] : []);
@@ -764,7 +795,7 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
   // a turn that failed for another reason can still have read outside the snapshot.
   const breached = (talk: Conversation) => talk.boundary === true ? (talk.failure ?? "the reviewer left its boundary") : args.traced && talk.trace.some(leftSnapshot) ? "the reviewer read outside the snapshot" : null;
   // The cause of what `failed` says, read from the same conversation.
-  const failedCause = (talk: Conversation): StagedCause["cause"] => breached(talk) !== null ? "boundary_breach" : talk.failure !== null ? failureCause(talk.failure, args.timedOut) : talk.errors.length > 0 ? "answer_rejected" : "reviewer_failed";
+  const failedCause = (talk: Conversation): StagedCause["cause"] => breached(talk) !== null ? "boundary_breach" : talk.failure !== null ? failureCause(talk.failure, talk.failure === findTimedOut ? findTimedOut : args.timedOut) : talk.errors.length > 0 ? "answer_rejected" : "reviewer_failed";
   // A session that could not start because the review stopped: the budget's
   // refusal, or the host's stop.
   const stoppedCause = (stage: "find" | "verify"): StagedCause["cause"] => (stage === "find" ? finderRefused() : verifierRefused()) ? "budget_refused" : "reviewer_failed";
@@ -800,7 +831,7 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
     if (earlier) return earlier;
     const pending = Promise.resolve().then(async () => {
       try {
-        if (run.talk.failure === TIMED_OUT || (args.timedOut !== undefined && run.talk.failure === args.timedOut)) { if (!isOptionalSessionRole(run.role)) timedOut = true; run.session.kill?.(); }
+        if (run.talk.failure === TIMED_OUT || run.talk.failure === fullTimedOut || run.talk.failure === findTimedOut) { if (!isOptionalSessionRole(run.role)) ranOut("", run.talk.failure === findTimedOut ? findTimedOut : fullTimedOut); run.session.kill?.(); }
         await run.session.close();
         // A breach its driver saw after the last answer, when no turn was
         // left to carry it, stops the review as one in a turn does.
@@ -824,9 +855,10 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
     return pending;
   };
   // Set when a session hit the cap or a stage ran out of time: the review
-  // then names the cap first in `missing`, as the single pass does.
-  let timedOut = false;
-  const ranOut = (text: string) => { timedOut = true; return text; };
+  // then names the cap first in `missing`, as the single pass does. A
+  // finders' time line gives way to the full cap's.
+  let timedOut: string | null = null;
+  const ranOut = (text: string, line = fullTimedOut) => { if (timedOut !== fullTimedOut) timedOut = line; return text; };
   const noteRefusal = (run: Run) => {
     if (isDeepFinderRole(run.role) || run.role === RECONCILE_ROLE) return;
     if (run.session.attempts?.some((c) => c.outcome === "refused")) {
@@ -841,10 +873,14 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
   // carried their lines and no earlier round delivered them. The same rule as
   // the single pass: coverage never rests on the finder's own `examined` list.
   const undelivered = (unit: ReviewUnit, briefCarried: HunkRef[], trace: TraceEntry[], delivered: Hunk[]): Hunk[] => {
-    if (unit.digest) return [];
+    const obligations = unit.digest
+      ? unit.hunks.filter((h) => !unit.digest!.processed.includes(h.id))
+      : unit.hunks;
+    if (unit.digest && obligations.length === 0) return [];
+    const carried = unit.digest ? [] : briefCarried;
     const coverage = args.model
-      ? modelCoverage({ change, obligations: unit.hunks, fragmentParts: true, briefSent: true, briefCarried, toolLog: (trace as ToolLogEntry[]).map(modelToolEntry), delivered, lineCount })
-      : readCoverage({ change, obligations: unit.hunks, fragmentParts: true, briefCarried, trace: args.traced ? trace : [], lineCount, delivered });
+      ? modelCoverage({ change, obligations, fragmentParts: true, briefSent: true, briefCarried: carried, toolLog: (trace as ToolLogEntry[]).map(modelToolEntry), delivered, lineCount })
+      : readCoverage({ change, obligations, fragmentParts: true, briefCarried: carried, trace: args.traced ? trace : [], lineCount, delivered });
     return coverage.unread;
   };
   const findings: { run: Run; answer: FindAnswer; passRole: string }[] = [];
@@ -1357,6 +1393,7 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
           }
         }
         let acceptedRun: Run | null = null;
+        let fallback: { run: Run; answer: FindAnswer; unsupported: ReturnType<typeof checkFindAnswer>["unsupported"]; dropped: NonNullable<Run["dropped"]> } | null = null;
         for (let attempt = 0; !resumedUnit && attempt < 2 && !stopped("find") && args.now() < findDeadline; attempt++) {
           let brief: ReturnType<StagedArgs["findBrief"]>;
           try {
@@ -1386,7 +1423,7 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
             began = true;
             let checked: ReturnType<typeof checkFindAnswer> | null = null;
             const allowedLenses = (brief.lenses ?? args.manifest.lenses).map((lens) => lens.name);
-            run.talk = await converse({ session: run.session, snapshotDir: args.snapshotDir, brief: brief.text, earlier: [...run.briefCarried, ...run.digestCarried], deadline: findDeadline, traced: args.traced, heartbeat: false, staged: true, sessionName: run.name, say, now: args.now, timedOut: args.timedOut, onRound: roundFor(run.role),
+            run.talk = await converse({ session: run.session, snapshotDir: args.snapshotDir, brief: brief.text, earlier: [...run.briefCarried, ...run.digestCarried], deadline: findDeadline, traced: args.traced, heartbeat: false, staged: true, sessionName: run.name, say, now: args.now, timedOut: findTimedOut, onRound: roundFor(run.role),
               check: (value, trace, delivered) => {
                 const result = checkFindAnswer(value, unit, citationChange, read, allowedLenses);
                 checked = result;
@@ -1406,12 +1443,22 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
             const result = checked as ReturnType<typeof checkFindAnswer> | null;
             if (result && result.answerErrors.length === 0 && run.talk.errors.every((error) => result.errors.includes(error)) && run.talk.failure === null && (!args.traced || !run.talk.trace.some(leftSnapshot))) {
               const rejected = new Set(result.rejected.map((r) => r.candidate));
-              answer = { ...result.answer, candidates: result.answer.candidates.filter((c) => !rejected.has(c)) };
-              run.dropped = result.rejected.map(({ candidate: c, reasons }) => ({ title: c.title, file_path: c.file_path, line_number: c.line_number, confidence: c.confidence, reason: reasons.length > 0 ? reasons.join("; ") : "evidence not found" }));
-              run.talk.errors = [];
-              findings.push({ run, answer, passRole });
-              acceptedRun = run;
-              break;
+              const cleaned: FindAnswer = { ...result.answer, candidates: result.answer.candidates.filter((c) => !rejected.has(c)) };
+              const dropped = result.rejected.map(({ candidate: c, reasons }) => ({ title: c.title, file_path: c.file_path, line_number: c.line_number, confidence: c.confidence, reason: reasons.length > 0 ? reasons.join("; ") : "evidence not found" }));
+              const mergedAnswer: FindAnswer = fallback === null ? cleaned : mergeFallbackAnswer(cleaned, fallback.answer);
+              const mergedDropped: NonNullable<Run["dropped"]> = fallback === null ? dropped : mergeDroppedCandidates(dropped, fallback.dropped, cleaned.candidates);
+              if (result.unsupported.length === 0) {
+                answer = mergedAnswer;
+                run.dropped = mergedDropped;
+                run.talk.errors = [];
+                findings.push({ run, answer, passRole });
+                acceptedRun = run;
+                break;
+              }
+              // Keep valid candidates across retries while letting the second session retry.
+              fallback = { run, answer: mergedAnswer, unsupported: result.unsupported, dropped: mergedDropped };
+              last = result.unsupported.map((u) => u.error).join("; ");
+              lastCause = "answer_rejected";
             }
           } catch (error) {
             if (hostFailure !== null) throw hostFailure;
@@ -1449,12 +1496,10 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
                 deliveredRefs.push(ref);
               }
             }
-            if (!unit.digest) {
-              for (const u of unit.hunks) {
-                if (u.exempt || coveredIds.has(u.id) || seenDelivered.has(u.id)) continue;
-                seenDelivered.add(u.id);
-                deliveredRefs.push(u);
-              }
+            for (const u of unit.hunks) {
+              if (u.exempt || coveredIds.has(u.id) || seenDelivered.has(u.id)) continue;
+              seenDelivered.add(u.id);
+              deliveredRefs.push(u);
             }
             savedFinders.set(`${unit.id}\0${passRole}`, {
               unitId: unit.id,
@@ -1469,9 +1514,33 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
             persistCheckpoint();
           }
         }
-        if (answer === null) {
+        if (answer === null && fallback !== null && breach === null) {
+          // Use the fallback's valid candidates and dropped list, but mark the unit
+          // and its unsupported hunks incomplete so nothing is silently passed.
+          answer = fallback.answer;
+          fallback.run.dropped = fallback.dropped;
+          const badIds = new Set(fallback.unsupported.flatMap((u) => u.hunks));
+          const badHunks = unit.hunks.filter((h) => unit.digest || badIds.has(h.id));
+          const isBadHunk = (h: Hunk) =>
+            badHunks.some((b) => b.path === h.path && b.start === h.start && b.end === h.end && JSON.stringify(b.deletion) === JSON.stringify(h.deletion));
+          fallback.run.talk.carried = fallback.run.talk.carried.map((round) => round.filter((h) => !isBadHunk(h)));
+          if (unit.digest) {
+            fallback.run.digestCarried = [];
+          } else {
+            fallback.run.briefCarried = fallback.run.briefCarried.filter((h) => !badIds.has(h.id));
+          }
+          findings.push({ run: fallback.run, answer, passRole });
+          incompleteUnits.add(unit.id);
+          causes.push({ cause: "answer_rejected", unit: unit.id });
+          missing.push(`unit ${unit.id} was not examined by ${pass}: ${fallback.unsupported.map((u) => u.error).join("; ")}`);
+          for (const h of unit.hunks) {
+            if (!h.exempt && (unit.digest || badIds.has(h.id))) {
+              missing.push(`hunk ${h.id} of ${h.path}:${h.start}-${h.end} was not examined by the ${pass} pass`);
+            }
+          }
+        } else if (answer === null) {
           causes.push({ cause: last !== null ? lastCause : !began && stopped("find") ? stoppedCause("find") : "deadline_timeout", unit: unit.id });
-          missing.push(!began ? `unit ${unit.id} was not started: ${last ?? (stopped("find") ? "the review stopped" : ranOut("the finders' time ran out"))}` : `unit ${unit.id} was not examined by ${pass}: ${last ?? ranOut("the finders' time ran out")}`);
+          missing.push(!began ? `unit ${unit.id} was not started: ${last ?? (stopped("find") ? "the review stopped" : ranOut("the finders' time ran out", findTimedOut))}` : `unit ${unit.id} was not examined by ${pass}: ${last ?? ranOut("the finders' time ran out", findTimedOut)}`);
           for (const h of unit.hunks) if (!h.exempt) missing.push(`hunk ${h.id} of ${h.path}:${h.start}-${h.end} was not examined by the ${pass} pass`);
         }
       } finally {
@@ -1644,7 +1713,7 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
                       sessionName: deepRun.name,
                       say,
                       now: args.now,
-                      timedOut: args.timedOut,
+                      timedOut: TIMED_OUT,
                       onRound: roundFor(deepRun.role),
                       check: (value) => {
                         const result = checkFindAnswer(value, unit, citationChange, read, deepAllowedLenses, { pass: "deep" });
@@ -1670,7 +1739,7 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
                       deepRun.dropped = result.rejected.map(({ candidate: c, reasons }) => ({ title: c.title, file_path: c.file_path, line_number: c.line_number, confidence: c.confidence, reason: reasons.length > 0 ? reasons.join("; ") : "evidence not found" }));
                       deepRun.talk.errors = [];
                       findings.push({ run: deepRun, answer: deepAnswer, passRole: deepRole });
-                      acceptedDeepRun = deepRun;
+                      if (result.unsupported.length === 0) acceptedDeepRun = deepRun;
                     } else if (crossed === null) {
                       say(`Deep finder for unit ${unit.id} skipped: ${failed(deepRun.talk) ?? "no valid answer"}`);
                     }
@@ -2408,6 +2477,27 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
     const answered = new Map(verified.flatMap((o) => o.answer.verdicts.map((v) => [v.id, { v, by: o.run.role }] as const)));
     const keysOf = (list: readonly ReportFinding[] | undefined) => new Set((list ?? []).map(findingKey));
     const [findingKeys, possibleKeys, observationShown] = [keysOf(report.findings), keysOf(report.possible), keysOf(report.observations)];
+    // Deduplication keeps one item per findingKey (highest severity, then first
+    // in built.items order). Track which candidate won each shown key so other
+    // confirmed candidates sharing it are recorded as "duplicate" with
+    // folded_into naming the kept candidate (issue 529).
+    const isDisabled = (source: string | null | undefined) => Boolean(source && config.disabledRules.some((glob) => matchesGlob(source, glob)));
+    const keepBest = (map: Map<string, typeof built.items[number]>, key: string, item: typeof built.items[number]) => {
+      const prev = map.get(key);
+      if (!prev || severityRank(item.finding.severity) > severityRank(prev.finding.severity)) map.set(key, item);
+    };
+    const findingKeeper = new Map<string, typeof built.items[number]>();
+    const observationKeeper = new Map<string, typeof built.items[number]>();
+    const possibleKeeper = new Map<string, typeof built.items[number]>();
+    for (const item of built.items) {
+      const key = keyOf(item);
+      if (duplicateKeys.has(key) || isDisabled(item.finding.source)) continue;
+      const low = lowConfidenceOf(item.finding);
+      if (findingKeys.has(key) && item.v.tier === "finding" && low === null) keepBest(findingKeeper, key, item);
+      else if (observationShown.has(key) && item.v.tier === "observation" && low === null) keepBest(observationKeeper, key, item);
+      else if (possibleKeys.has(key) && item.v.tier === "finding" && low !== null && item.finding.confidence >= FINDER_CONFIDENCE_FLOOR) keepBest(possibleKeeper, key, item);
+    }
+    const keeperIdOf = (key: string): string | null => findingKeeper.get(key)?.c.id ?? observationKeeper.get(key)?.c.id ?? possibleKeeper.get(key)?.c.id ?? null;
     const outcomeOf = (c: VerifyCandidate, v: VerifyVerdict | undefined): [VerdictOutcome, string | null] => {
       if (hiddenIsolatedScanners.has(c.id)) return ["below_threshold", null];
       if (!v || unverified.has(c.id)) return ["not_verified", null];
@@ -2416,13 +2506,30 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
       const item = byId.get(c.id);
       if (!item) return ["not_verified", null];
       const key = keyOf(item);
-      if (duplicateKeys.has(key)) return ["duplicate", foldedInto.get(key)?.c.id ?? null];
-      if (findingKeys.has(key)) return ["finding", null];
-      if (observationShown.has(key)) return ["observation", null];
-      if (possibleKeys.has(key)) return ["possible", null];
+      if (duplicateKeys.has(key)) {
+        let into = foldedInto.get(key);
+        const seenFold = new Set<string>([key]);
+        while (into && foldedInto.has(keyOf(into)) && !seenFold.has(keyOf(into))) {
+          seenFold.add(keyOf(into));
+          into = foldedInto.get(keyOf(into));
+        }
+        return ["duplicate", into ? (keeperIdOf(keyOf(into)) ?? into.c.id) : null];
+      }
+      if (findingKeys.has(key)) {
+        const keeper = findingKeeper.get(key)?.c.id ?? null;
+        return !keeper || keeper === c.id ? ["finding", null] : ["duplicate", keeper];
+      }
+      if (observationShown.has(key)) {
+        const keeper = observationKeeper.get(key)?.c.id ?? null;
+        return !keeper || keeper === c.id ? ["observation", null] : ["duplicate", keeper];
+      }
+      if (possibleKeys.has(key)) {
+        const keeper = possibleKeeper.get(key)?.c.id ?? null;
+        if (keeper) return keeper === c.id ? ["possible", null] : ["duplicate", keeper];
+      }
       const f = item.finding;
       if (report.low_confidence.some((low) => low.title === f.title && low.file_path === f.file_path && low.confidence === f.confidence)) return ["low_confidence", null];
-      if (f.source && config.disabledRules.some((glob) => matchesGlob(f.source!, glob))) return ["rule_disabled", null];
+      if (isDisabled(f.source)) return ["rule_disabled", null];
       if (observationKeys.has(key)) return [supersededKeys.has(key) ? "duplicate" : hiddenScannerObservationKeys.has(key) ? "below_threshold" : "observation_omitted", null];
       if (!listed(f.severity)) return ["below_threshold", null];
       // A shown finding with the same key, or one defect beside it, took its place.
@@ -2475,7 +2582,7 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
     rounds.sort((a, b) => runs.findIndex((r) => r.role === a.by) - runs.findIndex((r) => r.role === b.by) || a.round - b.round);
     const blocking = config.blockOnSeverity;
     const calls = runs.flatMap((r) => [...(r.session.calls?.() ?? r.session.attempts ?? [])]);
-    if (timedOut) { missing.unshift(args.timedOut ?? TIMED_OUT); causes.unshift({ cause: "deadline_timeout" }); }
+    if (timedOut !== null) { missing.unshift(timedOut); causes.unshift({ cause: "deadline_timeout" }); }
     if (breach !== null) { missing.unshift(breach); causes.unshift({ cause: "boundary_breach" }); }
     // The verdict reads `missing` after the timeout and the breach join it.
     report.verdict =
@@ -2501,9 +2608,9 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
     // Only finder runs whose unit completed an accepted pass credit coverage.
     // A finder that started and then timed out or failed never examined its
     // ranges, so crediting its briefCarried would undercount unread ranges.
-    const finished = new Set(units.filter((u) => isExemptUnit(u) || findings.some((f) => f.passRole === `finder:${u.id}:all`) || (["local", "contracts"] as const).every((pass) => findings.some((f) => f.passRole === `finder:${u.id}:${pass}`))).map((u) => u.id));
+    const finished = new Set(units.filter((u) => !incompleteUnits.has(u.id) && (isExemptUnit(u) || findings.some((f) => f.passRole === `finder:${u.id}:all`) || (["local", "contracts"] as const).every((pass) => findings.some((f) => f.passRole === `finder:${u.id}:${pass}`)))).map((u) => u.id));
     const accepted = new Set(findings.map((f) => f.run));
-    const sent = runs.filter((r) => accepted.has(r) && (r.unit === undefined || finished.has(r.unit)) && (r.session.sentRounds ?? r.talk.rounds) > 0);
+    const sent = runs.filter((r) => accepted.has(r) && (r.unit === undefined || finished.has(r.unit) || incompleteUnits.has(r.unit)) && (r.session.sentRounds ?? r.talk.rounds) > 0);
     const digested = new Set(sent.filter((r) => r.digestCarried.length).map((r) => r.unit));
     for (const unit of units) if (unit.digest && digested.has(unit.id)) {
       (report.notes ??= []).push(`structural summary coverage (${unit.digest.kind}): ${unit.hunks.filter((h) => unit.digest!.processed.includes(h.id)).map((h) => `${h.path}:${h.start}-${h.end}`).join(", ")}`);

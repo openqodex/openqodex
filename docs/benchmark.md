@@ -8,7 +8,7 @@ The published Martian tree proof and Greptile scoring regression tests need thei
 
 ## Published results
 
-[Benchmark results](benchmark-results.md) lists the current accepted run of each group in `benchmark/index/accepted.json`. The full page and the README's Benchmark section are generated from `benchmark/index` only. The script never reads a results folder.
+[Benchmark results](benchmark-results.md) lists the current accepted run of each group in `benchmark/index/accepted.json`, except the control groups. A control run is Claude Code without OpenQodex. Its results stay in `benchmark/index`. The full page and the README's Benchmark section are generated from `benchmark/index` only. The script never reads a results folder.
 
 Run `node scripts/benchmark-results.mjs` after an accepted index change, then commit both generated pages. Run `node scripts/benchmark-results.mjs --check` to check them without writing. The gate runs this check locally and in CI. A difference fails with exit 1 and the first differing line in each file. `--root <folder>` selects another repository root.
 
@@ -96,7 +96,7 @@ A test fails when a rule changes and the version does not, and two scores whose 
 | `flask-path-traversal` | Python, Flask | a download path built from a parameter (critical), the debug server on every interface (major); semgrep, bandit, reasoning |
 | `go-http-handler` | Go | SQL built with `Sprintf` (critical; semgrep, golangci-lint), a mutex left locked on an early return (major), a deferred close before the error check (major) |
 | `js-dynamic-dispatch-gap` | JavaScript | a handler made async while its caller, reached only through `table[action](id)`, uses the result as a string (major); the brief must say the graph could not bind that call |
-| `kubernetes-host-access` | Kubernetes YAML | the node's Docker socket mounted into a worker (critical), the pod put on the node's network (major); kube-linter, semgrep (trivy and Checkov place both on the manifest's unchanged first lines, so the changed-line filter drops them) |
+| `kubernetes-host-access` | Kubernetes YAML | the node's Docker socket mounted into a worker (critical), the pod put on the node's network (major); kube-linter, semgrep, trivy and Checkov (base comparison places new whole-resource manifest findings on the changed lines; the frozen case `guards` text predates base comparison) |
 | `nextjs-react-hooks` | TypeScript, Next.js | hooks after an early return (major), an effect with no dependency list (major), the query string put into the page as HTML (critical), list items without keys (minor) |
 | `postgres-migration-locks` | SQL, Postgres | a `NOT NULL` column with no default added to a live table (major), an index built without `CONCURRENTLY` (major); squawk |
 | `python-caller-break` | Python | a function that may now return `None`, with callers in another `src` package that add and divide its result (major; reasoning, graph) |

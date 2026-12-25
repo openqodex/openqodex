@@ -87,7 +87,7 @@ module "sg" {
 // The planted files, with only `changed` lines counted as changed (every
 // line of a file not named there), scanned by `scanner` and any `also` in
 // one scan. The tools must already be installed.
-async function scanLines(scanner: BuiltinScanner, files: Record<string, string>, changed: Record<string, number[]> = {}, also: BuiltinScanner[] = []) {
+async function scanLines(scanner: BuiltinScanner, files: Record<string, string>, changed: Record<string, number[]> = {}, also: BuiltinScanner[] = [], base?: Record<string, string>) {
   const repo = tempDir(`oq-iac-${scanner}-`);
   for (const [name, body] of Object.entries(files)) {
     mkdirSync(dirname(join(repo, name)), { recursive: true });
@@ -95,7 +95,15 @@ async function scanLines(scanner: BuiltinScanner, files: Record<string, string>,
   }
   const paths = Object.keys(files);
   const coverage = new Map(paths.map((p) => [p, makeLineSet(changed[p] ?? readFileSync(join(repo, p), "utf8").split("\n").map((_, i) => i + 1))]));
-  const result = await runScanners({ repoDir: repo, changedPaths: paths, coverage, config: parseConfig("").config, resolveTool: createToolResolver({ allowInstall: false, installBudgetMs: null }), only: [scanner, ...also] });
+  const result = await runScanners({
+    repoDir: repo,
+    changedPaths: paths,
+    coverage,
+    ...(base ? { baseText: async (p) => base[p] ?? null } : {}),
+    config: parseConfig("").config,
+    resolveTool: createToolResolver({ allowInstall: false, installBudgetMs: null }),
+    only: [scanner, ...also],
+  });
   const status = result.scan.scanners[0]!;
   return { repo, result, status };
 }
@@ -484,5 +492,72 @@ describe("tflint", () => {
     expect(status.reason).toMatch(/^the run's temporary folder is \d+ bytes long, and TFLint's plugin socket needs one of 80 or fewer; give a shorter scratch root$/);
     // Nothing was staged: TFLint never started.
     expect(readdirSync(join(scratchRoot, "tmp"))).toEqual([]);
+  }, 300_000);
+});
+
+describe("base comparison for whole-resource manifest findings (issue 74)", () => {
+  const BASE_DEPLOY = `apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: web
+spec:
+  selector:
+    matchLabels:
+      app: web
+  template:
+    metadata:
+      labels:
+        app: web
+    spec:
+      containers:
+        - name: web
+          image: nginx:1.27
+`;
+
+  it("reports newly added hostNetwork on the changed line for trivy and checkov, without bringing back pre-existing findings", async () => {
+    const head = BASE_DEPLOY.replace("      containers:\n", "      hostNetwork: true\n      containers:\n");
+    const changedLine = head.split("\n").findIndex((l) => l.includes("hostNetwork: true")) + 1;
+
+    const trivyRun = await scanLines("trivy", { "k8s/deploy.yaml": head }, { "k8s/deploy.yaml": [changedLine] }, [], { "k8s/deploy.yaml": BASE_DEPLOY });
+    expect(trivyRun.status.status, trivyRun.status.reason ?? "").toBe("ran");
+    const trivyRules = rules(trivyRun.result, "trivy");
+    expect(trivyRules).toContainEqual(["KSV-0009", "k8s/deploy.yaml", changedLine, changedLine]);
+    // Pre-existing CPU limit finding must NOT come back.
+    expect(trivyRules.some(([id]) => id === "KSV-0011")).toBe(false);
+
+    const checkovRun = await scanLines("checkov", { "k8s/deploy.yaml": head }, { "k8s/deploy.yaml": [changedLine] }, [], { "k8s/deploy.yaml": BASE_DEPLOY });
+    expect(checkovRun.status.status, checkovRun.status.reason ?? "").toBe("ran");
+    const checkovRules = rules(checkovRun.result, "checkov");
+    expect(checkovRules).toContainEqual(["CKV_K8S_19", "k8s/deploy.yaml", changedLine, changedLine]);
+    expect(checkovRules.some(([id]) => id === "CKV_K8S_11")).toBe(false);
+
+    // Together with kube-linter, all three merge into one host-network finding on that line.
+    const merged = await scanLines("trivy", { "k8s/deploy.yaml": head }, { "k8s/deploy.yaml": [changedLine] }, ["checkov", "kube-linter"], { "k8s/deploy.yaml": BASE_DEPLOY });
+    const hostNet = merged.result.scan.candidates.filter((c) => ["KSV-0009", "CKV_K8S_19", "host-network"].includes(c.ruleId));
+    expect(hostNet).toHaveLength(1);
+    expect(hostNet[0]!.lineStart).toBe(changedLine);
+  }, 300_000);
+
+  it("reports nothing when only an annotation changes on an existing manifest", async () => {
+    const head = BASE_DEPLOY.replace("  name: web\n", "  name: web\n  annotations:\n    note: v2\n");
+    const changedLine = head.split("\n").findIndex((l) => l.includes("note: v2")) + 1;
+
+    const trivyRun = await scanLines("trivy", { "k8s/deploy.yaml": head }, { "k8s/deploy.yaml": [changedLine] }, [], { "k8s/deploy.yaml": BASE_DEPLOY });
+    expect(trivyRun.status.status).toBe("ran");
+    expect(rules(trivyRun.result, "trivy")).toEqual([]);
+
+    const checkovRun = await scanLines("checkov", { "k8s/deploy.yaml": head }, { "k8s/deploy.yaml": [changedLine] }, [], { "k8s/deploy.yaml": BASE_DEPLOY });
+    expect(checkovRun.status.status).toBe("ran");
+    expect(rules(checkovRun.result, "checkov")).toEqual([]);
+  }, 300_000);
+
+  it("reports newly added privileged: true on an existing container for trivy", async () => {
+    const head = `${BASE_DEPLOY}          securityContext:\n            privileged: true\n`;
+    const startLine = head.split("\n").findIndex((l) => l.includes("securityContext:")) + 1;
+    const privLine = startLine + 1;
+
+    const trivyRun = await scanLines("trivy", { "k8s/deploy.yaml": head }, { "k8s/deploy.yaml": [startLine, privLine] }, [], { "k8s/deploy.yaml": BASE_DEPLOY });
+    expect(trivyRun.status.status).toBe("ran");
+    expect(rules(trivyRun.result, "trivy")).toContainEqual(["KSV-0017", "k8s/deploy.yaml", privLine, privLine]);
   }, 300_000);
 });

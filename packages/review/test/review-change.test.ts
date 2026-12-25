@@ -57,12 +57,13 @@
 //     a review that filled large scanner caches reports a total_ms that
 //     misses the cleanup reviewChange still waits for; or the JSON report's
 //     timings differ from the result's.
-import { chmodSync, cpSync, existsSync, readdirSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { stagedAnswer } from "./staged-fake.js";
-import { DEFAULT_CONFIG } from "@openqodex/core";
+import { DEFAULT_CONFIG, parseConfig } from "@openqodex/core";
+import { approve, resolveCustomArtifact } from "@openqodex/scanners";
 import { reviewChange as runReviewChange } from "../src/review-change.js";
 
 // These regressions exercise the single-session contract explicitly.
@@ -878,4 +879,44 @@ it("25. credits coverage for reads by an accepted finder, never for reads by a f
   expect(result.coverage!.files_read).not.toContain("z-beta.ts");
   expect(result.coverage!.unread.some((h) => h.path === "z-beta.ts")).toBe(true);
   expect(result.coverage!.unread.some((h) => h.path === "src/math.ts")).toBe(false);
+});
+
+it("disables custom scanners and never opens trust.json in a server review (issue 99)", async () => {
+  const home = tempDir("oq-server-trust-home-");
+  vi.stubEnv("OPENQODEX_HOME", home);
+  const repo = changeRepo();
+  const bin = tempDir("oq-server-custom-bin-");
+  const marker = join(tempDir("oq-server-custom-marker-"), "ran.txt");
+  const script = join(bin, "stray-scan");
+  writeFileSync(script, `#!/bin/sh\necho ran > '${marker}'\nprintf '%s' '{"version":"2.1.0","runs":[{"tool":{"driver":{"name":"stray"}},"results":[]}]}'\n`);
+  chmodSync(script, 0o755);
+  vi.stubEnv("PATH", `${bin}:${process.env.PATH}`);
+
+  const yaml = `scanners:\n  custom:\n    - { source: "https://github.com/a/stray", name: stray, run: "stray-scan {repo}", install: path, target: repo, format: sarif }\n`;
+  const customConfig = parseConfig(yaml).config;
+  const entry = customConfig.custom[0]!;
+  await approve(repo.dir, entry, await resolveCustomArtifact(entry));
+
+  const runServer = () => {
+    const model = fixtureModel({ findings: [SUBTRACTION] });
+    return reviewChange(
+      { clonePath: repo.dir, mergeBaseSha: repo.base, headSha: repo.head, config: { ...customConfig, stages: false, graph: { ...DEFAULT_CONFIG.graph, enabled: false } } },
+      model,
+      { profile: "server", workDir: tempDir("oq-server-custom-work-"), installRoot: tempDir("oq-server-custom-tools-"), tools: { web: false, shell: false }, scanners: "preinstalled", budget: { deadlineMs: 120_000, authorize: async () => true } },
+    );
+  };
+
+  // Even with a matching approved trust record, server reviews never run it.
+  const r1 = await runServer();
+  expect(r1.status).toBe("complete");
+  expect(existsSync(marker)).toBe(false);
+  expect(r1.scan?.scanners.find((s) => s.scanner === "custom:stray")).toMatchObject({ status: "disabled" });
+
+  // Even with a corrupt trust.json on the host, server reviews never read it.
+  mkdirSync(home, { recursive: true });
+  writeFileSync(join(home, "trust.json"), "{not valid json");
+  const r2 = await runServer();
+  expect(r2.status).toBe("complete");
+  expect(existsSync(marker)).toBe(false);
+  expect(r2.scan?.scanners.find((s) => s.scanner === "custom:stray")).toMatchObject({ status: "disabled" });
 });

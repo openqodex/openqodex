@@ -9,7 +9,7 @@ import { loadLensCatalog, safeGit, selectLensesForDiff } from "@openqodex/core";
 import type { Change, Config, HotSpot, ImpactSummary, ResolveTool, RuleCoverage, ScanResult, ScannerSource, SelectedLens, WholeRepo } from "@openqodex/core";
 import { buildGraph, detectImpact, emptyImpact, hotSymbols, isManifest, langOf } from "@openqodex/graph";
 import type { Graph, GraphStore, Lease, ListedFile } from "@openqodex/graph";
-import { customAdapters, repoInventory, runScanners } from "@openqodex/scanners";
+import { customAdapters, disabledCustomAdapters, isSettingsFilePath, repoInventory, runScanners } from "@openqodex/scanners";
 import { redactStored } from "./redact.js";
 
 export type PipelineResult = {
@@ -87,6 +87,7 @@ export type ScanHost = {
   onScan?: (scan: ScanResult) => void;
   scratchRoot?: string;
   concurrency?: number;
+  customScanners: "approved" | "off";
 };
 
 // The most of a base version a scanner is given through a base reader.
@@ -107,31 +108,44 @@ export async function scanChange<C extends Change>(args: {
   // server review's scope-checking reader over its private clone).
   readBase?: (path: string, maxBytes: number) => Promise<Buffer | null>;
   inventory?: string[] | (() => Promise<string[]>);
+  deadlineAt?: number;
 }): Promise<PipelineResult & { change: C }> {
   const { repoRoot, config, change, host } = args;
   const workDir = args.workDir ?? repoRoot;
   if (change.files.length === 0) return { repoRoot, workDir, config, change, scan: null, secrets: [], checked: new Map() };
 
+  const oldPaths = new Map<string, string>();
+  for (const f of change.files) {
+    if (f.oldPath) oldPaths.set(f.path, f.oldPath);
+  }
   const { scan, secrets, checked } = await runScanners({
     repoDir: workDir,
     changedPaths: change.changedPaths,
     coverage: args.wholeRepo ? undefined : change.coverage,
     ...(args.wholeRepo ? {} : { inventory: args.inventory ?? (() => repoInventory(workDir, config)) }),
     baseText: async (path) => {
-      if (args.readBase) return (await args.readBase(path, BASE_TEXT_BYTES))?.toString("utf8") ?? null;
-      const r = await safeGit(repoRoot, ["show", "--no-textconv", `${change.baseSha}:${path}`]);
+      const basePath = isSettingsFilePath(path) ? path : (oldPaths.get(path) ?? path);
+      if (args.readBase) return (await args.readBase(basePath, BASE_TEXT_BYTES))?.toString("utf8") ?? null;
+      const r = await safeGit(repoRoot, ["show", "--no-textconv", `${change.baseSha}:${basePath}`]);
       return r.code === 0 ? r.stdout.toString("utf8") : null;
     },
     config,
     resolveTool: host.resolveTool,
     // Approvals and the scanner list belong to the developer's repository and
     // its config; an approved scanner runs in workDir, where the files are.
-    custom: config.custom.length > 0 ? customAdapters(repoRoot, config) : [],
+    // Server reviews pass customScanners: "off" and never read trust.json.
+    custom:
+      config.custom.length > 0
+        ? host.customScanners === "approved"
+          ? customAdapters(repoRoot, config)
+          : disabledCustomAdapters(config)
+        : [],
     only: args.only,
     skip: args.skip,
     onProgress: host.onProgress,
     ...(host.scratchRoot !== undefined ? { scratchRoot: host.scratchRoot } : {}),
     ...(host.concurrency !== undefined ? { concurrency: host.concurrency } : {}),
+    ...(args.deadlineAt !== undefined ? { deadlineAt: args.deadlineAt } : {}),
   });
   host.onScan?.(scan);
   return { repoRoot, workDir, config, change, scan: redactStored(scan, secrets), secrets, checked };

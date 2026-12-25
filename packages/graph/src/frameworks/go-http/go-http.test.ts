@@ -605,3 +605,14 @@ describe("the net/http plugin on lists grown past every cap", () => {
     for (const what of ["applications", "roles", "edges", "unknowns"]) expect(caps.filter((u) => u.note.includes(`stopped listing ${what} after`)).length).toBe(1);
   });
 });
+
+describe("net/http sibling package path constants (issue 395)", () => {
+  it("resolves path constants declared in sibling files of the same package", async () => {
+    const g = await graphOf({
+      "paths.go": 'package main\n\nconst itemsPath = "/items"\nconst secretWord = "hunter2-open-sesame"\n',
+      "main.go": `${GO_HEAD}func h(w http.ResponseWriter, r *http.Request) {}\n\nfunc main() {\n\tmux := http.NewServeMux()\n\tmux.HandleFunc(itemsPath, h)\n\thttp.ListenAndServe(":8080", mux)\n}\n`,
+    });
+    expect(goRegs(g).map((r) => r.pattern)).toEqual(["/items"]);
+    expect(JSON.stringify(g.frameworks ?? null)).not.toContain("hunter2-open-sesame");
+  });
+});

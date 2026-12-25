@@ -340,11 +340,13 @@ export function planInstall(t: Target, ctx: Ctx): Action {
       };
     }
     case "md-section": {
-      const rec = record.sections.find((s) => s.path === t.path);
+      const rec = record.sections.find((s) => sameSectionEntry(s, t));
+      const createdBefore = record.sections.some((s) => s.path === t.path && s.createdFile);
       const section = t.section;
       const remember = (createdFile: boolean): void => {
-        record.sections = record.sections.filter((s) => s.path !== t.path);
-        record.sections.push({ path: t.path, text: section, createdFile });
+        const keepCreated = createdFile || record.sections.some((s) => s.path === t.path && s.createdFile);
+        record.sections = record.sections.filter((s) => !sameSectionEntry(s, t));
+        record.sections.push({ path: t.path, text: section, createdFile: keepCreated });
       };
       if (before === null) {
         return {
@@ -372,8 +374,14 @@ export function planInstall(t: Target, ctx: Ctx): Action {
       }
       const existing = before.slice(at.start, at.end);
       if (existing === section) {
-        if (!rec) remember(false);
+        if (!rec || (createdBefore && !rec.createdFile)) remember(createdBefore);
         return { ...base, verb: "skip", note: `${t.label} section already present` };
+      }
+      // Team section wins on disk when both user-scope team instructions and a
+      // project-scope agent section share the same file (AGENTS.md / CLAUDE.md).
+      if (!isTeamSection(section) && isTeamSection(existing)) {
+        if (!rec || rec.text !== section || (createdBefore && !rec.createdFile)) remember(createdBefore);
+        return { ...base, verb: "skip", note: "the team review section is already there" };
       }
       if ((rec && existing === rec.text) || t.replaces?.some((r) => sameSection(existing, r))) {
         const replaced = before.slice(0, at.start) + section + before.slice(at.end);
@@ -383,7 +391,10 @@ export function planInstall(t: Target, ctx: Ctx): Action {
           note: `${t.label} section`,
           apply: () => {
             writeMarkdown(t, ctx, replaced);
-            remember(rec?.createdFile ?? false);
+            if (isTeamSection(section) && !isTeamSection(existing) && !record.sections.some((s) => s.path === t.path && !isTeamSection(s.text))) {
+              record.sections.push({ path: t.path, text: existing, createdFile: false });
+            }
+            remember(rec?.createdFile ?? createdBefore);
           },
         };
       }
@@ -637,6 +648,7 @@ export function planUninstall(t: Target, ctx: Ctx): Action | null {
     }
     case "md-section": {
       const rec = record.sections.find((s) => sameSectionEntry(s, t));
+      const other = record.sections.find((s) => s.path === t.path && !sameSectionEntry(s, t));
       const forget = (): void => {
         record.sections = record.sections.filter((s) => !sameSectionEntry(s, t));
       };
@@ -646,6 +658,12 @@ export function planUninstall(t: Target, ctx: Ctx): Action | null {
         return null;
       }
       const existing = before.slice(at.start, at.end);
+      // If the other owner's section is on disk (for example the team section
+      // stays while a project-scope agent uninstalls), forget our entry only.
+      if (isTeamSection(existing) !== isTeamSection(t.section)) {
+        forget();
+        return null;
+      }
       const ours = rec
         ? existing === rec.text
         : scope === "project"
@@ -654,6 +672,18 @@ export function planUninstall(t: Target, ctx: Ctx): Action | null {
       if (!ours) {
         forget();
         return rec ? { ...base, verb: "keep", note: `${t.label} section was edited; left in place` } : null;
+      }
+      if (other !== undefined) {
+        const swapped = before.slice(0, at.start) + other.text + before.slice(at.end);
+        return {
+          ...base,
+          verb: "update",
+          note: `${t.label} section replaced with remaining setup`,
+          apply: () => {
+            writeMarkdown(t, ctx, swapped);
+            forget();
+          },
+        };
       }
       let head = before.slice(0, at.start);
       let tail = before.slice(at.end);

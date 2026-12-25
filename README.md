@@ -10,7 +10,7 @@
 [![CI](https://github.com/openqodex/openqodex/actions/workflows/ci.yml/badge.svg)](https://github.com/openqodex/openqodex/actions/workflows/ci.yml)
 [![Discussions](https://img.shields.io/github/discussions/openqodex/openqodex)](https://github.com/openqodex/openqodex/discussions)
 
-[OpenQodex](https://openqodex.com) is open source AI code review, under Apache 2.0. A separate reviewer checks every change your agent writes, before you push. It also reviews pull requests in your own CI, through the GitHub Action. `~/.openqodex/bin/openqodex review '#42'` reviews one from your laptop. It has no server of its own. It runs on your machine, your CI runners or your own server. A code graph gives your agent a map of your codebase. Works in Claude Code, Codex, Cursor, Cline and Goose.
+[OpenQodex](https://openqodex.com) is open source AI code review, an alternative to CodeRabbit and Greptile under Apache 2.0. Choose your review model or use your existing ChatGPT subscription through Codex, or Claude Code. A separate reviewer checks every change your agent writes, before you push to GitHub, GitLab, Bitbucket or any other Git host. It also reviews pull requests in your own CI, through the GitHub Action. `~/.openqodex/bin/openqodex review '#42'` reviews one from your laptop. It has no server of its own. It runs on your machine, your CI runners or your own server. A code graph gives your agent a map of your codebase. Works in Claude Code, Codex, Cursor, Cline and Goose.
 
 ## Install
 
@@ -129,7 +129,7 @@ Neither file overrides the other. Run `~/.openqodex/bin/openqodex config` to pri
   <img alt="Planted bugs: Claude Code review with claude-opus-5-5. Issue recall 150/153 (98.0%), Location recall 153/153 (100.0%), Precision 254/302 (84.1%) to 301/302 (99.7%), Clean rate 5/6 (83.3%)." src="https://raw.githubusercontent.com/openqodex/openqodex/main/.github/assets/benchmark-light.svg" width="960">
 </picture>
 
-The chart shows one accepted run: Claude Code with claude-opus-5-5 on openqodex 0.15.0, run on 2026-10-27. Each number adds up 3 repeats of every case, and repeats of one case can give different results. The table shows selected accepted runs. [The full results](https://github.com/openqodex/openqodex/blob/main/docs/benchmark-results.md) list every accepted run.
+The chart shows one accepted run: Claude Code with claude-opus-5-5 on openqodex 0.15.0, run on 2026-10-27. Each number adds up 3 repeats of every case, and repeats of one case can give different results. The table shows selected accepted runs. [The full results](https://github.com/openqodex/openqodex/blob/main/docs/benchmark-results.md) list every accepted OpenQodex run. Runs of Claude Code without OpenQodex are a control. They are not on that page and stay in [`benchmark/index`](https://github.com/openqodex/openqodex/tree/main/benchmark/index).
 
 | Reviewer | Model | Cases | Issue recall | Precision | Clean rate | Cost per review | openqodex | Run date |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |

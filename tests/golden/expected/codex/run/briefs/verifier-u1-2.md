@@ -366,7 +366,7 @@ used at scripts/deploy.sh:2 (by name, unverified: the same name may be another t
 
 ## Candidates to verify
 
-### c22 (scanner)
+### c20 (scanner)
 
 - Token: hadolint:DL3015
 - Message: Avoid additional packages by specifying `--no-install-recommends`
@@ -508,7 +508,7 @@ The example's code and claims are illustrations. Use the candidates and code fro
   "change_id": "597352237e51",
   "verdicts": [
     {
-      "id": "c22",
+      "id": "c20",
       "reason": "Dockerfile:3 builds SQL from request input without a bound parameter.",
       "verdict": "confirmed",
       "duplicate_of": null,

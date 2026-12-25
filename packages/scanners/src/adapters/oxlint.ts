@@ -125,7 +125,7 @@ export async function runOxlint(args: {
     });
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
-    return { findings: [], error: message.slice(0, 300) };
+    return { findings: [], error: message };
   }
 }
 

@@ -127,6 +127,7 @@ A long summary continues on further pages, and each page goes to its own unit.
 A JSON page never splits an entry or an unusual record.
 A store's file list continues across pages, and each page repeats the store summary.
 Each summary page credits only its own changed ranges.
+A store file whose text cannot be read is not credited as reviewed unless it was deleted or the reviewer opens it.
 When a JSON summary cannot be split into pages that fit, the file is cut into parts instead.
 A summary page whose brief still exceeds the 256 KB brief bound stays unread.
 The record names each changed range on that page.

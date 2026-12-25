@@ -7,9 +7,11 @@
 // verifier's confirmed verdict there is refused, so it must re-anchor.
 // The grouped finder answer (find-2): a hunk listed twice or left out of
 // `examined`, an entry with no hunk, an outcome of candidate that no candidate
-// backs (a bug written in the analysis and never raised), a ruled-out entry
-// with no reason, and a backing candidate missed because it sits on a context
-// row, cites a removed line, or names a digest unit's file.
+// backs after evidence checks, a valid match lost alongside a bad one, a
+// ruled-out entry with no reason, and a candidate missed because it sits on a context
+// row, cites a removed line, or names a digest unit's file. A deep answer
+// must not keep a note backed only by a dropped candidate or excuse a
+// separate note that never had a candidate.
 // Declared design verdicts (`declared design:`): a verdict with tier finding or
 // verdict refuted/unresolved passes; a security candidate (even reclassified to
 // bug, wrapped in markdown emphasis like `**Declared design:**`, omitting the
@@ -272,14 +274,52 @@ describe("grouped finder answer", () => {
   it("refuses an entry that says candidate when no candidate names its hunks", () => {
     const g = grouped();
     const out = g.check(g.answer({ analysis: [entry(["h1", "h2"], "candidate")], candidates: [at(25)] }));
-    expect(out.answerErrors).toContain("analysis for h1, h2 says candidate, and no candidate names those hunks");
+    expect(out.answerErrors).toContain("analysis for h1, h2 says candidate, and no valid candidate names those hunks");
+  });
+
+  it("flags only the analysis group whose last matching candidate failed its evidence check as unsupported", () => {
+    const g = grouped();
+    const bad = at(5);
+    bad.evidence[0]!.quote = "invented quote";
+    const out = g.check(g.answer({ analysis: [entry(["h1"], "candidate"), entry(["h2"], "candidate")], candidates: [bad, at(15)] }));
+    expect(out.rejected.map((r) => r.reasons)).toEqual([["evidence not found"]]);
+    expect(out.answerErrors).toEqual([]);
+    expect(out.unsupported).toEqual([{ hunks: ["h1"], error: expect.stringContaining("analysis for h1 says candidate") }]);
+    expect(out.errors).toContainEqual(expect.stringContaining("analysis for h1 says candidate"));
+    expect(out.answer.analysis).toEqual([entry(["h2"], "candidate")]);
+  });
+
+  it("keeps a grouped analysis when another matching candidate has valid evidence", () => {
+    const g = grouped();
+    const bad = at(5);
+    bad.evidence[0]!.quote = "invented quote";
+    const out = g.check(g.answer({ analysis: [entry(["h1", "h2"], "candidate")], candidates: [bad, at(15)] }));
+    expect(out.rejected).toHaveLength(1);
+    expect(out.answerErrors).toEqual([]);
+    expect(out.unsupported).toEqual([]);
+  });
+
+  it("drops only the deep note that lost its candidate, while still asking for a correction", () => {
+    const g = grouped();
+    const bad = at(5);
+    bad.evidence[0]!.quote = "invented quote";
+    const check = (...ids: string[]) => {
+      const analysis = ids.map((id) => entry([id], "candidate"));
+      return checkFindAnswer(g.answer({ analysis, candidates: [bad, at(15)] }), g.unit, g.change, snapshotText(g.dir), [], { pass: "deep" });
+    };
+    const out = check("h1", "h2");
+    expect(out.errors).toContainEqual(expect.stringContaining("analysis for h1 says candidate"));
+    expect(out.answerErrors).toEqual([]);
+    expect(out.unsupported).toEqual([{ hunks: ["h1"], error: expect.stringContaining("analysis for h1 says candidate") }]);
+    expect(out.answer.analysis).toEqual([entry(["h2"], "candidate")]);
+    expect(check("h1", "h2", "h3").answerErrors).toEqual([expect.stringContaining("analysis for h3 says candidate")]);
   });
 
   it("matches a candidate by its evidence or a context row, and not four rows away", () => {
     const g = grouped();
     expect(g.check(g.answer({ analysis: [entry(["h2"], "candidate")], candidates: [at(10, 15)] })).errors).toEqual([]);
     expect(g.check(g.answer({ analysis: [entry(["h2"], "candidate")], candidates: [at(18)] })).errors).toEqual([]);
-    expect(g.check(g.answer({ analysis: [entry(["h2"], "candidate")], candidates: [at(19)] })).answerErrors).toContain("analysis for h2 says candidate, and no candidate names those hunks");
+    expect(g.check(g.answer({ analysis: [entry(["h2"], "candidate")], candidates: [at(19)] })).answerErrors).toContain("analysis for h2 says candidate, and no valid candidate names those hunks");
   });
 
   it("needs a reason for a ruled out entry and at least one hunk per entry", () => {
@@ -314,7 +354,7 @@ describe("grouped finder answer", () => {
     unit.digest = { id: "d1", kind: "json", text: "array length 300", processed: unit.hunks.map((h) => h.id), omitted: [] };
     const value = { version: "find-2", change_id: change.id, unit: unit.id, examined: ["d1"], analysis: [entry(["d1"], "candidate")], candidates: [candidate("a.txt")] };
     expect(checkFindAnswer(value, unit, change, () => "unsafe operation").errors).toEqual([]);
-    expect(checkFindAnswer({ ...value, candidates: [] }, unit, change, () => "unsafe operation").answerErrors).toContain("analysis for d1 says candidate, and no candidate names those hunks");
+    expect(checkFindAnswer({ ...value, candidates: [] }, unit, change, () => "unsafe operation").answerErrors).toContain("analysis for d1 says candidate, and no valid candidate names those hunks");
   });
 });
 

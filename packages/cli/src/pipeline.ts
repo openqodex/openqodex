@@ -106,6 +106,7 @@ export function scanHost(flags: GlobalFlags, repoRoot: string, installBudgetMs?:
     }),
     onProgress,
     onScan: (scan) => noteScan(repoRoot, scan),
+    customScanners: "approved",
   };
 }
 

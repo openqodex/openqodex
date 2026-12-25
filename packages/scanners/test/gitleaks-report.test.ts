@@ -33,12 +33,12 @@ function tool(body: string) {
   return { path: bin, version: "0.0.0", env: {} };
 }
 
-function run(t: ReturnType<typeof tool>, link = false) {
+function run(t: ReturnType<typeof tool>, link = false, timeoutMs?: number) {
   const repo = tempDir("oq-gitleaks-repo-");
   // A link is never staged: gitleaks would scan whatever it points at.
   if (link) symlinkSync(join(repo, "elsewhere.txt"), join(repo, "intent.txt"));
   else writeFileSync(join(repo, "intent.txt"), "Fix the count\n");
-  return runGitleaks({ repoDir: repo, changedPaths: ["intent.txt"], tool: t, scratch: scratchAt(tempDir("oq-gitleaks-scratch-")) });
+  return runGitleaks({ repoDir: repo, changedPaths: ["intent.txt"], tool: t, scratch: scratchAt(tempDir("oq-gitleaks-scratch-")), ...(timeoutMs !== undefined ? { timeoutMs } : {}) });
 }
 
 const root = typeof process.getuid === "function" && process.getuid() === 0;
@@ -60,5 +60,24 @@ describe("gitleaks's answer when it scanned nothing or cannot look at its report
   it("carries no secret list when it staged no file (3)", async () => {
     const result = await run(tool(":"), true);
     expect(result).toEqual({ findings: [], error: null });
+  });
+
+  it("stops without running gitleaks when timeoutMs is zero or negative", async () => {
+    const ran = join(tempDir("oq-gitleaks-ran-"), "marker");
+    const t = tool(`touch '${ran}'`);
+    for (const ms of [0, -50]) {
+      const result = await run(t, false, ms);
+      expect(result.error).toBe("gitleaks timed out after 0s");
+      expect(result.secrets).toBeUndefined();
+      expect(existsSync(ran)).toBe(false);
+    }
+  });
+
+  it("caps a slow run at timeoutMs and leaves secrets undefined", async () => {
+    const started = Date.now();
+    const result = await run(tool("exec sleep 10"), false, 250);
+    expect(Date.now() - started).toBeLessThan(5_000);
+    expect(result.error ?? "").toMatch(/^gitleaks timed out after /);
+    expect(result.secrets).toBeUndefined();
   });
 });

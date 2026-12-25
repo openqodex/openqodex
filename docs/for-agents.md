@@ -2,7 +2,7 @@
 
 This page is for an AI coding agent that installs or configures OpenQodex for a developer. A person reads the README instead.
 
-This page describes `openqodex@0.31.0`. The same page ships in the package. After the install, `~/.openqodex/bin/openqodex guide for-agents` prints the copy for the installed version.
+This page describes `openqodex@0.31.1`. The same page ships in the package. After the install, `~/.openqodex/bin/openqodex guide for-agents` prints the copy for the installed version.
 
 The review procedure is not on this page. The openqodex skill holds it. `init` installs that skill. Run `guide skill` to read it (see "Review a change").
 

@@ -590,7 +590,7 @@ FROM python:latest
 - Severity: minor
 - Category: maintainability
 
-### c21 (scanner)
+### c19 (scanner)
 
 - Token: hadolint:DL3009
 - Message: Delete the apt lists (/var/lib/apt/lists) after installing something

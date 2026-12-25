@@ -149,7 +149,13 @@ import type { TreeVisitor } from "./walk.js";
 // `send` and its kin are calls of the name they are given, or computed
 // callees when it is not a plain string or is shaped like a key, each
 // marked `byName`.
-// 57: Java `@interface` declarations are marked with `annotation: true`.
+// 57: key-shaped runs in facts from files with unread syntax regions are
+// scrubbed before caching, and key-shaped Ruby symbols in send/block args are
+// treated as computed names (#453); JS/TS local classes/interfaces/aliases/enums
+// carry their declaration position and scoped type bindings (#261); computed-name
+// class methods prove `this` and set instanceInit (#360); Go type assertions
+// resolve receiver and local value types (#406).
+// 58: Java `@interface` declarations are marked with `annotation: true`.
 export const EXTRACTOR_VERSION = 58;
 
 type Frame = {
@@ -157,6 +163,7 @@ type Frame = {
   cls: string | null; // set on a class or module frame: its qualified name
   locals: Map<string, TypeRef | null> | null; // null: no scope of its own
   fns?: Map<string, number>; // definitions declared in this scope, by name
+  localTypes?: Map<string, number>; // JS/TS local class/interface/alias/enum definitions in this scope
   imports?: Map<string, BoundImport>; // names an import made in this scope binds
   // A JavaScript block (`{ }`, a loop, a catch clause): `let`, `const` and
   // a nested function land here; `var` and parameters skip it.
@@ -734,6 +741,13 @@ class Ctx {
     at.fns.set(name, def);
   }
 
+  declareType(name: string, def: number): void {
+    const at = this.top.decl;
+    if (at.depth === 0) return;
+    at.localTypes ??= new Map();
+    at.localTypes.set(name, def);
+  }
+
   // The enclosing definition, as an owner for a nested one.
   ownerName(): string | null {
     const def = this.caller();
@@ -748,6 +762,7 @@ class Ctx {
     // class get a body hash: hashing every nested one would read deep code
     // once per level.
     const hash = this.top.depth <= 2 ? bodyHash(this.lang, spanNode, nameNode) : undefined;
+    const clsLocal = kind === "method" && fields.local === undefined ? this.cls() && this.defs[this.cls()!.def]?.local : undefined;
     this.defs.push({
       name: nameNode.text,
       kind,
@@ -759,6 +774,7 @@ class Ctx {
       topLevel: false,
       bases: [],
       fields: {},
+      ...(clsLocal ? { local: clsLocal } : {}),
       ...fields,
       ...(hash ? { bodyHash: hash } : {}),
     });
@@ -1185,6 +1201,16 @@ class Ctx {
       delete s[READ_IN];
       delete s[READ_AS];
       const head = s.qualifier ? (s.qualifier.split(".")[0] as string) : s.name;
+      if (!s.qualifier && s.result === undefined) {
+        for (let cur: Scope | null = at, steps = 0; cur && cur.depth > 0 && steps <= MAX_SCOPE_DEPTH; cur = cur.parent, steps++) {
+          const lt = cur.localTypes?.get(head);
+          if (lt !== undefined) {
+            s.localType = lt;
+            break;
+          }
+          if (cur.imports?.has(head)) break;
+        }
+      }
       const found = this.lookup(at, head);
       let bound = found && !found.fns?.has(head) ? found.imports?.get(head) : undefined;
       if (!bound && readAs && found === readAs.at) bound = readAs.bound;
@@ -2435,7 +2461,8 @@ function callType(ctx: Ctx, value: Node | null, depth = 0): TypeRef | null {
     if (object.type === "call_expression" || object.type === "await_expression") return methodResultType(prop, callType(ctx, object, depth + 1));
     if (object.type === "new_expression") return methodResultType(prop, newType(object));
     const cls = ctx.cls();
-    if (!cls || ctx.defs[ctx.caller()]?.static || ctx.top.thisKnown === false) return null;
+    const callerDef = ctx.defs[ctx.caller()];
+    if (!cls || callerDef?.static || (callerDef?.kind === "class" && ctx.instanceInit !== cls.def) || ctx.top.thisKnown === false) return null;
     if (object.type === "this" && cls.cls) {
       return ctx.defs[cls.def]?.topLevel ? methodResultType(prop, typeRef({ name: cls.cls, qualifier: null, ...pos(object) })) : null;
     }
@@ -2924,7 +2951,7 @@ function jsResults(fn: Node): TypeRef[] | undefined {
 function extractJs(tree: Tree, lang: Lang, readers: readonly TreeVisitor[]): FileFacts {
   const ctx = new Ctx(lang);
   ctx.source = () => tree.rootNode.text;
-  const fnFrame = (node: Node, def: number): Leave => {
+  const fnFrame = (node: Node, def: number, knownThis = false): Leave => {
     const locals = new Map<string, TypeRef | null>();
     const typeParams = jsTypeParams(node);
     enteringTypeParams = typeParams;
@@ -2948,7 +2975,7 @@ function extractJs(tree: Tree, lang: Lang, readers: readonly TreeVisitor[]): Fil
     }
     // Only an arrow keeps the `this` around it; a method's own is its class's,
     // and so is that of a function a class field holds.
-    const ownThis = (def >= 0 && ctx.defs[def]?.kind === "method") || node.parent?.type === "public_field_definition" || node.parent?.type === "field_definition";
+    const ownThis = knownThis || (def >= 0 && ctx.defs[def]?.kind === "method") || node.parent?.type === "public_field_definition" || node.parent?.type === "field_definition";
     // A method of a class body, a class expression's too: `this` is the
     // instance (or the class, for a static one). In an object literal, or in
     // a function a field holds, it is whatever the caller binds.
@@ -3143,7 +3170,9 @@ function extractJs(tree: Tree, lang: Lang, readers: readonly TreeVisitor[]): Fil
         // A class declared inside a function is a name of that scope, as a
         // `const` would be: a read of it is no free name.
         if (!topLevel && name.type !== "computed_property_name") ctx.setLocal(name.text, null, true);
-        const def = ctx.addDef(node, name, "class", { topLevel, exported: isExportedDecl(node) && !isDefaultExport(node), bases, ...(dynamicBases.length > 0 ? { dynamicBases } : {}) });
+        const local = !topLevel ? `${node.startPosition.row + 1}:${pos(name).column}` : undefined;
+        const def = ctx.addDef(node, name, "class", { topLevel, exported: isExportedDecl(node) && !isDefaultExport(node), bases, ...(local ? { local } : {}), ...(dynamicBases.length > 0 ? { dynamicBases } : {}) });
+        if (!topLevel && name.type !== "computed_property_name") ctx.declareType(name.text, def);
         for (const t of argUses) ctx.addTypeUse(t, def);
         const leave = ctx.push({ def, cls: name.text, locals: null, ...(typeParams ? { typeParams } : {}) });
         (ctx.defs[def] as DefFact).fields = jsFields(node, typeParams ?? undefined);
@@ -3156,6 +3185,21 @@ function extractJs(tree: Tree, lang: Lang, readers: readonly TreeVisitor[]): Fil
         if (name && name.type === "property_identifier" && node.parent?.type === "object" && ctx.top.objectAt === node.parent.startIndex && cls) {
           const def = ctx.addDef(node, name, "method", { owner: cls.cls, exported: true, results: jsResults(node), static: true });
           return fnFrame(node, def);
+        }
+        if (
+          name?.type === "computed_property_name" &&
+          node.parent?.type === "class_body" &&
+          cls &&
+          (node.parent.parent?.type === "class_declaration" || node.parent.parent?.type === "abstract_class_declaration") &&
+          !containsThisOrSuper(name)
+        ) {
+          const outer = ctx.instanceInit;
+          ctx.instanceInit = isStatic(node) ? -1 : cls.def;
+          const leave = fnFrame(node, -1, true);
+          return () => {
+            leave();
+            ctx.instanceInit = outer;
+          };
         }
         if (!name || name.type === "computed_property_name" || node.parent?.type !== "class_body" || !cls) {
           return fnFrame(node, -1);
@@ -3311,7 +3355,10 @@ function extractJs(tree: Tree, lang: Lang, readers: readonly TreeVisitor[]): Fil
         const block = (node.parent?.type === "export_statement" ? node.parent : node).parent;
         const holder = block?.type === "statement_block" ? block.parent : null;
         const augments = holder?.type === "ambient_declaration" || (holder?.type === "module" && holder.childForFieldName("name")?.type === "string" && holder.parent?.type === "ambient_declaration");
-        const def = ctx.addDef(node, name, "type", { topLevel: ctx.atModuleLevel(), exported: isExportedDecl(node), bases, iface: true, ...(augments ? { augments: true } : {}) });
+        const topLevel = ctx.atModuleLevel();
+        const local = !topLevel ? `${node.startPosition.row + 1}:${pos(name).column}` : undefined;
+        const def = ctx.addDef(node, name, "type", { topLevel, exported: isExportedDecl(node), bases, iface: true, ...(local ? { local } : {}), ...(augments ? { augments: true } : {}) });
+        if (!topLevel) ctx.declareType(name.text, def);
         for (const t of argUses) ctx.addTypeUse(t, def);
         return ctx.push({ def, cls: name.text, locals: null, ...(typeParams ? { typeParams } : {}) });
       }
@@ -3369,7 +3416,10 @@ function extractJs(tree: Tree, lang: Lang, readers: readonly TreeVisitor[]): Fil
         const uses = [...jsTypeParamNames(node), ...jsTypeNames(value)];
         enteringTypeParams = null;
         if (name) {
-          const def = ctx.addDef(node, name, "type", { topLevel: ctx.atModuleLevel(), exported: isExportedDecl(node), ...(alias ? { alias } : {}), ...(alias?.fields ? { fields: { ...alias.fields } } : {}), ...(result !== undefined ? { results: [result] } : {}) });
+          const topLevel = ctx.atModuleLevel();
+          const local = !topLevel ? `${node.startPosition.row + 1}:${pos(name).column}` : undefined;
+          const def = ctx.addDef(node, name, "type", { topLevel, exported: isExportedDecl(node), ...(local ? { local } : {}), ...(alias ? { alias } : {}), ...(alias?.fields ? { fields: { ...alias.fields } } : {}), ...(result !== undefined ? { results: [result] } : {}) });
+          if (!topLevel) ctx.declareType(name.text, def);
           for (const t of uses) ctx.addTypeUse(t, def);
         }
         return false;
@@ -4297,9 +4347,28 @@ function goCallType(ctx: Ctx, call: Node, index: number, depth = 0): TypeRef | n
   return null;
 }
 
+function containsThisOrSuper(node: Node): boolean {
+  const stack: Node[] = [node];
+  while (stack.length > 0) {
+    const cur = stack.pop()!;
+    if (cur.type === "this" || cur.type === "super") return true;
+    for (let i = 0; i < cur.childCount; i++) {
+      const child = cur.child(i);
+      if (child) stack.push(child);
+    }
+  }
+  return false;
+}
+
 function goValueType(ctx: Ctx, value: Node | undefined, index = 0): TypeRef | null {
   let v = value;
+  while (v?.type === "parenthesized_expression") v = v.firstNamedChild ?? undefined;
   if (v?.type === "unary_expression") v = v.childForFieldName("operand") ?? undefined;
+  if (v?.type === "type_assertion_expression") {
+    if (index > 0) return null;
+    const t = goTypeRef(v.childForFieldName("type"));
+    return t && !t.elem ? { ...t, declared: true } : null;
+  }
   if (v?.type === "composite_literal") return goTypeRef(v.childForFieldName("type"));
   if (v?.type === "call_expression") return goCallType(ctx, v, index);
   return null;
@@ -4313,6 +4382,11 @@ function goReceiver(ctx: Ctx, operand: Node, depth = 0): Receiver {
     if (!field) return { kind: "other" };
     path.unshift(field.text);
     base = base.childForFieldName("operand");
+  }
+  while (base?.type === "parenthesized_expression") base = base.firstNamedChild;
+  if (base?.type === "type_assertion_expression") {
+    const type = goTypeRef(base.childForFieldName("type"));
+    return type && !type.elem ? { kind: "type", type: { ...type, declared: true }, path } : { kind: "other" };
   }
   if (base?.type === "index_expression") {
     // clients[0].Get(): an element of a typed slice or map.
@@ -5565,14 +5639,23 @@ function rbNamedCalls(ctx: Ctx, node: Node, method: Node): void {
   };
   for (const a of args) {
     const sym = a.type === "block_argument" ? a.firstNamedChild : null;
-    if (sym?.type === "simple_symbol") named(sym, sym.text.slice(1));
+    if (sym?.type === "simple_symbol") {
+      const name = sym.text.slice(1);
+      if (keyShaped(name)) ctx.addNameBuiltCall(sym, undefined);
+      else named(sym, name);
+    }
   }
   if (!RB_SENDS.has(method.text)) return;
   const first = args.find((a) => a.type !== "comment");
   if (!first) return;
   if (first.type === "simple_symbol") {
-    named(first, first.text.slice(1));
-    (ctx.calls[ctx.calls.length - 1] as CallFact).byName = true;
+    const name = first.text.slice(1);
+    if (keyShaped(name)) {
+      ctx.addNameBuiltCall(node, first);
+    } else {
+      named(first, name);
+      (ctx.calls[ctx.calls.length - 1] as CallFact).byName = true;
+    }
   }
   // A string names the method only when it reads as a name, never a key.
   else ctx.addNameBuiltCall(node, first);
