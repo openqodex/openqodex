@@ -225,9 +225,14 @@ export function reader(root: Node): FactReader<ExpressFact> {
     }
     switch (type) {
       case "import_statement":
-      case "export_statement":
+      case "export_statement": {
         if (!namesModule && MODULES.has(specifier(node.childForFieldName("source")) ?? "")) namesModule = true;
+        // `export default "/z"` is kept as the exported constant `default`, a name no binding can have.
+        const given = type === "export_statement" && node.children.some((c) => c.type === "default") ? node.childForFieldName("value") : null;
+        const value = given && !hasError(node) ? readExpr(given) : null;
+        if (value?.t === "str" || value?.t === "dyn") out.push({ kind: "value", ...pos(node), name: "default", value, scope: 0, top: true, exported: true, decl: "const" });
         return;
+      }
       case "call_expression": {
         // A call the parser had to repair (a missing parenthesis) is no fact.
         if (hasError(node)) return;
@@ -364,7 +369,8 @@ export function reader(root: Node): FactReader<ExpressFact> {
 // binding the path reads. Every other literal, in a handler, an option, a
 // header, a value, an object's key or an export, is kept as `other`, and a
 // test block keeps no title. A top-level exported path-shaped `const` also
-// keeps its text so importing files can resolve its mount or route prefix.
+// keeps its text so importing files can resolve its mount or route prefix, and
+// so does a path-shaped string a CommonJS export or `export default` gives.
 // A computed string in such a path, or given to a name, and any other string
 // given to a name no path reads, are kept as a computed string with no text.
 const unread = (e: Expr): Expr => ({ t: "other", line: e.line, column: e.column });
@@ -454,6 +460,8 @@ function keepRead(facts: ExpressFact[]): ExpressFact[] {
         return names(e);
     }
   };
+  // What a CommonJS file exports: a path-shaped string keeps its text, as an exported constant does.
+  const shared = (e: Expr): Expr => (e.t === "str" ? (sharedPathText(e.v) === null ? computed(e) : e) : e.t === "dyn" ? computed(e) : names(e));
   // An expression read only for its names and calls: no literal in it,
   // except the path a `route(...)` call in a chain is given; an object
   // keeps no key.
@@ -491,7 +499,7 @@ function keepRead(facts: ExpressFact[]): ExpressFact[] {
         return f.value.t === "str" ? f : f.value.t === "dyn" ? { ...f, value: computed(f.value) } : { ...f, value: names(f.value) };
       case "cjs-export":
         // An object keeps the names it exports (`module.exports = { users }`), by the rule that keeps a path piece.
-        return { ...f, value: f.value.t === "object" ? { ...f.value, props: f.value.props.map((p) => ({ key: eitherSegmentText(p.key) === p.key ? p.key : "", value: names(p.value) })) } : names(f.value) };
+        return { ...f, value: f.value.t === "object" ? { ...f.value, props: f.value.props.map((p) => ({ key: eitherSegmentText(p.key) === p.key ? p.key : "", value: shared(p.value) })) } : shared(f.value) };
       case "test-block":
         return { ...f, name: null };
       default:

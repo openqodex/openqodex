@@ -1,0 +1,64 @@
+// Issue 652: a mount prefix another file exports as its default, or as a
+// member of module.exports, was taken for middleware, so the route was listed
+// without its prefix and with no unknown. Ways it could fail, written before
+// the code: the prefix is dropped for `export default`, for a member of
+// `module.exports = { n }` read with a destructured require, or for
+// `module.exports` itself; the named export stops working; a prefix the graph
+// cannot read (computed, or not a path) lists the bare route as certain, or
+// keeps the text of the string.
+import { afterAll, describe, expect, it } from "vitest";
+import { buildGraph } from "../src/index.js";
+import type { Registration } from "../src/index.js";
+import { commitAll, makeRepo } from "./helpers.js";
+import { removeTempDirs } from "../../../tests/temp-dirs.mjs";
+
+afterAll(removeTempDirs);
+
+const PKG = JSON.stringify({ name: "app", private: true, dependencies: { express: "^4.21.2" } });
+const esRouter = `import { Router } from "express";\nexport const router = Router();\nrouter.get("/a", (_req, res) => res.end());\n`;
+const cjsRouter = `const { Router } = require("express");\nconst router = Router();\nrouter.get("/a", (_req, res) => res.end());\nmodule.exports = { router };\n`;
+const esApp = (read: string) => `import express from "express";\n${read}\nimport { router } from "./r";\nconst app = express();\napp.use(prefix, router);\n`;
+const cjsApp = (read: string) => `const express = require("express");\n${read}\nconst { router } = require("./r");\nconst app = express();\napp.use(prefix, router);\n`;
+
+const es = (config: string, read: string) => ({ "package.json": PKG, "config.ts": config, "r.ts": esRouter, "app.ts": esApp(read) });
+const cjs = (config: string, read: string) => ({ "package.json": PKG, "config.js": config, "r.js": cjsRouter, "app.js": cjsApp(read) });
+
+async function read(files: Record<string, string>) {
+  const root = makeRepo(files);
+  commitAll(root);
+  const graph = await buildGraph({ repoRoot: root, store: null });
+  return {
+    patterns: (graph.frameworks?.entities ?? [])
+      .filter((e): e is Registration => e.kind === "registration" && e.plugin === "express")
+      .map((r) => r.pattern),
+    gaps: (graph.frameworks?.unknowns ?? []).filter((u) => u.plugin === "express"),
+    text: JSON.stringify(graph.frameworks ?? null),
+  };
+}
+
+describe("a mount prefix exported by another file (issue 652)", () => {
+  const followed: [string, Record<string, string>][] = [
+    ["export default of a path", es(`export default "/z";\n`, `import prefix from "./config";`)],
+    ["a member of module.exports read with a destructured require", cjs(`module.exports = { prefix: "/z" };\n`, `const { prefix } = require("./config");`)],
+    ["module.exports of a path", cjs(`module.exports = "/z";\n`, `const prefix = require("./config");`)],
+    ["control: a named export of a path", es(`export const prefix = "/z";\n`, `import { prefix } from "./config";`)],
+  ];
+  it.each(followed)("puts the route under the prefix: %s", async (_name, files) => {
+    const a = await read(files);
+    expect(a.patterns).toEqual(["/z/a"]);
+    expect(a.gaps).toEqual([]);
+  });
+
+  const unreadable: [string, Record<string, string>][] = [
+    ["export default of a computed string", es("export default `/${process.env.TENANT}`;\n", `import prefix from "./config";`)],
+    ["export default of a string that is not a path", es(`export default "hunter2-open-sesame";\n`, `import prefix from "./config";`)],
+    ["a computed member of module.exports", cjs("module.exports = { prefix: `/${process.env.TENANT}` };\n", `const { prefix } = require("./config");`)],
+    ["a computed module.exports", cjs("module.exports = `/${process.env.TENANT}`;\n", `const prefix = require("./config");`)],
+  ];
+  it.each(unreadable)("says the mount path is not known: %s", async (_name, files) => {
+    const a = await read(files);
+    expect(a.patterns).toEqual([null]);
+    expect(a.gaps.map((g) => g.cause)).toContain("dynamic");
+    expect(a.text).not.toContain("hunter2-open-sesame");
+  });
+});

@@ -409,6 +409,20 @@ function run(index: PluginIndex<ExpressFact>): Analysis {
     const member = members[0];
     return member ? { value: member.value, line: whole.line, column: whole.column } : null;
   };
+  // The string another CommonJS file exports, when the name is bound to its
+  // require once: `const n = require("./m")` or `const { n } = require("./m")`.
+  const requiredText = (file: string, name: string, at: number): Expr | null => {
+    const writes = writesOf(file, name, at);
+    const decl = writes.length === 1 ? (writes[0] as Fact<"value">) : null;
+    if (!decl || decl.decl !== "const" || !requireBound(file, decl)) return null;
+    const imp = index.languageFacts(file)?.imports.find((i) => i.line === decl.line && i.column === decl.column);
+    const imported = imp?.namespace === name ? "default" : imp?.names.find((n) => n.local === name)?.imported;
+    if (!imp || imported === undefined || !take("lookups")) return null;
+    const mod = index.module(file, imp.spec);
+    if (mod.kind !== "module") return null;
+    const entry = cjsEntry(mod.file, imported);
+    return entry && entry !== "competing" && entry !== "replaced" && (entry.value.t === "str" || entry.value.t === "dyn") ? entry.value : null;
+  };
   // An export that is a function: middleware or a handler, never a router.
   const notRouter = (file: string, e: Expr): boolean => {
     if (e.t === "fn") return true;
@@ -496,6 +510,8 @@ function run(index: PluginIndex<ExpressFact>): Analysis {
     if (path.length !== 1) return null;
     const name = path[0] as string;
     const at = bindingScope(file, scope, name);
+    const required = requiredText(file, name, at);
+    if (required) return required.t === "str" ? required.v : null;
     const writes = writesOf(file, name, at);
     if (writes.length > 0) {
       const only = writes.length === 1 ? (writes[0] as Fact<"value">) : null;
@@ -633,6 +649,7 @@ function run(index: PluginIndex<ExpressFact>): Analysis {
     if (e.path.length === 3 && name === "process" && e.path[1] === "env") return isGlobal(file, scope, "process") ? 0 : NOT;
     if (e.path.length !== 1) return NOT;
     const at = bindingScope(file, scope, name);
+    if (requiredText(file, name, at)) return 0;
     if (writesOf(file, name, at).length > 0) return { file, at, name };
     if (at !== 0) return NOT;
     return exportedBinding(file, name) ?? NOT;
