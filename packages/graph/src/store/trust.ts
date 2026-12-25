@@ -46,9 +46,18 @@
 // and the next build parses it again. Every write drops the builds whose
 // folder is gone; a collection also drops the facts whose file it did not
 // find, so the record holds no more than the folder does.
+//
+// Those writes stop when the repository is deleted, so the daily cleanup
+// after a review removes whole records (pruneGraphRecords): one whose
+// repository is not at its path any more, or whose path holds another
+// folder, and that no build wrote for 30 days. Losing a record never adds
+// trust: the next build there parses every file again. A repository can be
+// away and come back (an unplugged drive, a share that is not mounted, a
+// container's own folders, a folder moved for a while) and nothing on this
+// machine tells that from a deleted one, so the 30 days are for those.
 import { createHash } from "node:crypto";
 import { lstatSync, realpathSync, statSync, type BigIntStats } from "node:fs";
-import { join, resolve } from "node:path";
+import { isAbsolute, join, resolve } from "node:path";
 import { FolderReader, homeGuard, writableByMeAlone, type Guard } from "@openqodex/core";
 import { BUILD_ID_PATTERN, FACTS_KEY_PATTERN, type BuildId } from "./types.js";
 
@@ -56,6 +65,14 @@ const FOLDER = "graph";
 // About 110 bytes a facts entry: room for some 600,000 facts files.
 const RECORD_MAX_BYTES = 64 * 1024 * 1024;
 const SHA256 = /^[0-9a-f]{64}$/;
+const RECORD_NAME = /^[0-9a-f]{64}\.json$/;
+// A record of a repository that is gone is kept this long after its last
+// write, as the other records of the home are.
+const GONE_KEEP_MS = 30 * 24 * 60 * 60 * 1000;
+// `repo` is written first: room for the longest path, every character escaped.
+const HEAD_BYTES = 32 * 1024;
+// A sweep stops here; the next day's takes what is left.
+const SWEEP_MAX_MS = 1_000;
 
 // The repository a record is for: the real path of its root folder and
 // that folder's inode (a decimal string).
@@ -70,6 +87,11 @@ export function notMineAlone(st: { uid: number | bigint; mode: number | bigint }
   return `can be written by other users (mode 0${(Number(st.mode) & 0o777).toString(8)})`;
 }
 
+// The name of the record of the repository whose real root path is `path`.
+function recordName(path: string): string {
+  return `${createHash("sha256").update(path).digest("hex")}.json`;
+}
+
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 
 function sameRepo(v: unknown, repo: RepoIdentity): boolean {
@@ -80,6 +102,66 @@ function sameRepo(v: unknown, repo: RepoIdentity): boolean {
 // file renamed into place) changes it.
 function stampOf(st: BigIntStats): string {
   return `${st.size}:${st.mtimeNs}:${st.ctimeNs}:${st.ino}`;
+}
+
+// The repository a record names, from the start of its text as `write` puts
+// it; null for any other text. A quote inside a path is escaped, so the end
+// mark is never part of one.
+function repoOf(head: string): RepoIdentity | null {
+  const end = head.indexOf('"},"builds":');
+  if (end === -1) return null;
+  try {
+    const { repo } = JSON.parse(`${head.slice(0, end)}"}}`) as { repo?: unknown };
+    return isObj(repo) && typeof repo.path === "string" && isAbsolute(repo.path) && typeof repo.ino === "string" ? { path: repo.path, ino: repo.ino } : null;
+  } catch {
+    return null;
+  }
+}
+
+// True only when it is certain that `repo` is not at its path: nothing is
+// there, or something else is. A path that could not be looked at (a closed
+// folder, a share that does not answer) is not certain.
+function isGone(repo: RepoIdentity): boolean {
+  try {
+    return lstatSync(repo.path, { bigint: true }).ino.toString() !== repo.ino;
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    return code === "ENOENT" || code === "ENOTDIR";
+  }
+}
+
+// Removes the records under OpenQodex's home `homePath` whose repository is
+// gone and that were not written for 30 days. Reads the start of each such
+// file only. Anything else stays: a file that is not a record under its own
+// repository's name, a link, one that is not the developer's alone, one that
+// cannot be read or removed. Never throws.
+export function pruneGraphRecords(homePath: string, now = Date.now()): void {
+  const until = performance.now() + SWEEP_MAX_MS;
+  try {
+    const home = resolve(homePath);
+    const guard = homeGuard(home, true);
+    const reader = new FolderReader(home, (s) => writableByMeAlone(s));
+    for (const name of reader.list([FOLDER])?.names ?? []) {
+      if (performance.now() > until) return;
+      if (!RECORD_NAME.test(name)) continue;
+      const entry = reader.entry([FOLDER, name]);
+      if (!entry.ok || now - Number(entry.stat.mtimeMs) <= GONE_KEEP_MS) continue;
+      const head = reader.read([FOLDER, name], HEAD_BYTES, true);
+      const repo = head.ok ? repoOf(head.data.toString("utf8")) : null;
+      if (repo === null || recordName(repo.path) !== name || !isGone(repo)) continue;
+      // A build in a folder made anew at this path may have written its own
+      // record meanwhile: only the file judged above is removed.
+      const still = reader.entry([FOLDER, name]);
+      if (!still.ok || stampOf(still.stat) !== stampOf(entry.stat)) continue;
+      try {
+        guard.remove(join(home, FOLDER, name));
+      } catch {
+        // refused, or tried again the next day
+      }
+    }
+  } catch {
+    // no home folder yet, or one that cannot be read
+  }
 }
 
 export class TrustRecord {
@@ -126,7 +208,7 @@ export class TrustRecord {
       // keyed as given
     }
     const repo: RepoIdentity = { path: real, ino: statSync(real, { bigint: true }).ino.toString() };
-    const name = `${createHash("sha256").update(real).digest("hex")}.json`;
+    const name = recordName(real);
     const record = new TrustRecord(guard, new FolderReader(home, (s) => writableByMeAlone(s)), name, join(folder, name), repo);
     record.load();
     return record;
