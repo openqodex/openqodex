@@ -338,7 +338,8 @@ const WEB_PAGE = /^webfetch-\d{1,16}-[a-z0-9]{0,6}\.[a-z0-9]{1,11}$/;
 // as `%` and its code (`functions.Grep:0` as `functions.Grep%3A0`).
 export function savedBy(calls: CallIds, name: string): number | undefined {
   if (WEB_PAGE.test(name)) return calls.get(WEB_PAGES);
-  if (!/^[A-Za-z0-9_.%-]+$/.test(name)) return undefined;
+  // An encoded NUL would read as the WEB_PAGES entry, which names no file.
+  if (!/^[A-Za-z0-9_.%-]+$/.test(name) || name.includes("%00")) return undefined;
   try {
     return calls.get(decodeURIComponent(name)) ?? calls.get(decodeURIComponent(name.replace(/\.[A-Za-z0-9]+$/, "")));
   } catch {

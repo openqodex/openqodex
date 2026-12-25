@@ -526,6 +526,7 @@ describe("the output Claude Code 2.1.323 and later save under a folder id of the
     const encoded = file(join(saved, "functions.Grep%3A0.txt"));
     file(join(saved, "functions.Grep%3A1.txt"));
     file(join(saved, "%E0%A4%A.txt"));
+    file(join(saved, "%00WebFetch"));
     const reads: [string, boolean][] = [
       [page, false],
       [page, true],
@@ -534,6 +535,7 @@ describe("the output Claude Code 2.1.323 and later save under a folder id of the
       [join(saved, "%E0%A4%A.txt"), false],
       [join(saved, "webfetch-1798179741508-3iuxdc.pdf.bak"), false],
       [join(saved, "webfetch-notes.txt"), false],
+      [join(saved, "%00WebFetch"), false],
       [join(project, "webfetch-1798179741508-3iuxdc.pdf"), false],
     ];
     const read = (i: number) => [asks(`toolu_01Read${i}`, "Read", { file_path: reads[i]![0] }), gets(`toolu_01Read${i}`)];
