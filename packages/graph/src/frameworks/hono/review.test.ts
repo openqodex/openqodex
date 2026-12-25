@@ -207,6 +207,11 @@ const files: Record<string, string> = {
     'export function e(r: Lost) { r.get("/e", health); }',
     'export function f(r: Either | Web) { r.get("/f", health); }',
     'export function g(r: Omit<App, "fire">) { r.get("/g", health); }',
+    "type Loose = any;",
+    "type Opaque = unknown;",
+    'export function h(r: Loose) { r.get("/h", health); }',
+    'export function i(r: Opaque) { r.get("/i", health); }',
+    'export function j(r: any) { r.get("/j", health); }',
   ].join("\n"),
   // Ordinary functions with a `get`, a `put` or a `use`: no Hono value, so no unknown.
   "src/ordinary.ts": [
@@ -410,7 +415,7 @@ describe("the Hono plugin on types that stand for Hono (issue 359)", () => {
 
   it("names a route as unknown when the parameter's type may be Hono's and cannot be followed, instead of dropping it", () => {
     expect(regs("src/may-stand.ts")).toEqual([]);
-    expect(lines("src/may-stand.ts", "handles")).toEqual([8, 9, 10, 11, 12, 13, 14]);
+    expect(lines("src/may-stand.ts", "handles")).toEqual([8, 9, 10, 11, 12, 13, 14, 17, 18, 19]);
   });
 
   it("stays quiet on ordinary functions whose parameter has a get, a put or a use and is no Hono value", () => {

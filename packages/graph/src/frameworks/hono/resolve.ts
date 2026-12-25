@@ -411,7 +411,7 @@ function run(index: PluginIndex<HonoFact>): Analysis {
         continue;
       }
       const found = lookup(t.file, t.path);
-      if (found.kind === "none" ? UTILITY_TYPES.has(head) : found.kind === "miss" || (found.kind === "gap" && !fromOther(t.file, head))) is = "unread";
+      if (found.kind === "none" ? UTILITY_TYPES.has(head) || head === "any" || head === "unknown" : found.kind === "miss" || (found.kind === "gap" && !fromOther(t.file, head))) is = "unread";
       for (const id of found.kind === "symbol" ? found.ids : []) {
         const node = index.node(id);
         const i = node ? typesIn(node.file).at.get(`${node.name}:${node.startLine}`) : undefined;

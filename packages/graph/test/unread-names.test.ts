@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import { readFileSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
@@ -404,7 +405,7 @@ describe("per-symbol unread-file name search", () => {
   });
 
   it("redacts a secret-shaped unread path in the review packet (17)", async () => {
-    const secret = "sk_live_secretTokenValue123456";
+    const secret = `sk_live_${randomBytes(12).toString("hex")}`;
     const secretPath = `src/${secret}.ts`;
     const { root, change, graph, impact } = await buildChanged(
       {
