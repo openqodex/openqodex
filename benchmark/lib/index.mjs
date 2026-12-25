@@ -64,7 +64,7 @@
 //    flag, and binds those fields into scoreHash and accepted.json.
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { benchRoot } from "./cases.mjs";
 import { ISSUE_METRICS } from "./interval.mjs";
 import { NPM_PACKAGE_LABEL, PACKAGE_NAME, SHA512_SRI, VERSION, npmPackageLabel } from "./package.mjs";
@@ -154,11 +154,33 @@ export function listEntries(runs = runsRoot) {
     .map((f) => ({ file: f, entry: JSON.parse(readFileSync(join(runs, f), "utf8")) }));
 }
 
+const entryText = (entry) => `${JSON.stringify(entry, null, 2)}\n`;
+
+// Why writing this entry would break a comparison record beside the runs
+// folder (comparisons/<release>.json): a record pins each attached entry by
+// the sha256 of its file, so any other bytes stop it validating, signed or
+// not. One line per record; empty when none pins the run to other bytes.
+export function pinProblems(entry, runs = runsRoot) {
+  const folder = join(dirname(runs), "comparisons");
+  if (!existsSync(folder)) return [];
+  const out = [];
+  for (const file of readdirSync(folder).filter((f) => f.endsWith(".json")).sort(byBytes)) {
+    const { runs: pins = [], acceptance } = JSON.parse(readFileSync(join(folder, file), "utf8"));
+    const pin = pins.find((r) => r.runId === entry.runId);
+    if (!pin || pin.sha256 === sha256(entryText(entry))) continue;
+    const signed = acceptance?.person ? `signed by ${acceptance.person} on ${acceptance.date}` : "not signed yet";
+    out.push(`the comparison record ${join(folder, file)} (${signed}) pins ${entry.runId}'s entry as it stands, and this would change the entry. Accept a run and refresh its boards before you attach it. To change it now, take the run out of the record's runs, change the entry, commit it, attach the run again and have the record signed`);
+  }
+  return out;
+}
+
 export function writeEntry(entry, runs = runsRoot) {
   const problems = entryProblems(entry);
   if (problems.length > 0) throw new Error(`the index entry for ${entry.runId} is not sound:\n${problems.join("\n")}`);
+  const pinned = pinProblems(entry, runs);
+  if (pinned.length > 0) throw new Error(`refused: ${pinned.join("\n")}`);
   mkdirSync(runs, { recursive: true });
-  writeFileSync(entryPath(entry.runId, runs), `${JSON.stringify(entry, null, 2)}\n`);
+  writeFileSync(entryPath(entry.runId, runs), entryText(entry));
   return entryPath(entry.runId, runs);
 }
 
