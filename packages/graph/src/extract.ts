@@ -155,7 +155,11 @@ import type { TreeVisitor } from "./walk.js";
 // carry their declaration position and scoped type bindings (#261); computed-name
 // class methods prove `this` and set instanceInit (#360); Go type assertions
 // resolve receiver and local value types (#406).
-// 58: Java `@interface` declarations are marked with `annotation: true`.
+// 58: Java `@interface` declarations are marked with `annotation: true`; a
+// TypeScript interface with a call signature keeps what a call of it returns
+// (`results`, #382); an imported name the file only exports again says so
+// (`exportedOnly`, #383); a definition inside a route handler written in place
+// has the owner of the code around the handler, never the route's label (#393).
 export const EXTRACTOR_VERSION = 58;
 
 type Frame = {
@@ -748,9 +752,12 @@ class Ctx {
     at.localTypes.set(name, def);
   }
 
-  // The enclosing definition, as an owner for a nested one.
+  // The enclosing definition, as an owner for a nested one. A route handler
+  // written in place is named after its path, which names no code: what it
+  // holds takes the owner of the code around it.
   ownerName(): string | null {
-    const def = this.caller();
+    let def = this.caller();
+    while (def >= 0 && this.defs[def]?.inlineIn !== undefined) def = this.defs[def]?.inlineIn as number;
     if (def < 0) return null;
     const d = this.defs[def] as DefFact;
     return d.owner ? `${d.owner}.${d.name}` : d.name;
@@ -1341,6 +1348,20 @@ function jsTypeParams(node: Node): Map<string, TypeRef | null> | null {
     if (name) out.set(name.text, declared(jsTypeRef(constraint?.namedChildren[0] ?? null)));
   }
   return out.size > 0 ? out : null;
+}
+
+// What a call of a value of an interface returns, when the interface has a
+// call signature (`interface Fn { (x: string): Store }`): null for a result
+// that cannot be read or that overloads give apart. Null when it has none.
+function jsCallSignature(node: Node, typeParams: Map<string, TypeRef | null> | null): (TypeRef | null)[] | null {
+  const signatures = (node.childForFieldName("body")?.namedChildren ?? []).filter((c) => c.type === "call_signature");
+  if (signatures.length !== 1) return signatures.length > 0 ? [null] : null;
+  const signature = signatures[0] as Node;
+  // The signature's own type parameters (`<T>(x: T): T`) name no type of the file.
+  enteringTypeParams = new Map([...(typeParams ?? []), ...(jsTypeParams(signature) ?? [])]);
+  const result = declared(jsTypeRef(signature.childForFieldName("return_type")));
+  enteringTypeParams = typeParams;
+  return [result];
 }
 
 // Every named type in an annotation (`Map<string, Repo[]>` names Repo);
@@ -1982,6 +2003,19 @@ function jsExport(ctx: Ctx, node: Node): void {
     if (named) ctx.defaultExport = named.text;
     else if (value?.type === "identifier") ctx.defaultExport = value.text;
   }
+}
+
+// Marks each imported name the file writes nowhere but where it imports it
+// and exports it again (`import type { T }`, then `export type { T }`).
+const NAMES = ["identifier", "type_identifier", "shorthand_property_identifier", "shorthand_property_identifier_pattern"];
+const PASSED_ON = new Set(["import_clause", "import_specifier", "export_specifier", "export_statement"]);
+function markExportedOnly(ctx: Ctx, root: Node): void {
+  const exported = new Set([ctx.defaultExport, ...ctx.exportsLocal.map((e) => e.local)]);
+  const names = ctx.imports.filter((i) => !i.reexport).flatMap((i) => i.names.filter((n) => exported.has(n.local)));
+  if (names.length === 0) return;
+  const only = new Set(names.map((n) => n.local));
+  for (const n of root.descendantsOfType(NAMES)) if (n && only.has(n.text) && !PASSED_ON.has(n.parent?.type ?? "")) only.delete(n.text);
+  for (const n of names) if (only.has(n.local)) n.exportedOnly = true;
 }
 
 function isDefaultExport(node: Node): boolean {
@@ -3350,6 +3384,7 @@ function extractJs(tree: Tree, lang: Lang, readers: readonly TreeVisitor[]): Fil
           if (ref) bases.push(ref);
           argUses.push(...jsBaseArgNames(t));
         }
+        const results = jsCallSignature(node, typeParams);
         enteringTypeParams = null;
         // `declare module "x" { interface T { ... } }` and `declare global`: members added to a type of a package or of the runtime.
         const block = (node.parent?.type === "export_statement" ? node.parent : node).parent;
@@ -3357,7 +3392,7 @@ function extractJs(tree: Tree, lang: Lang, readers: readonly TreeVisitor[]): Fil
         const augments = holder?.type === "ambient_declaration" || (holder?.type === "module" && holder.childForFieldName("name")?.type === "string" && holder.parent?.type === "ambient_declaration");
         const topLevel = ctx.atModuleLevel();
         const local = !topLevel ? `${node.startPosition.row + 1}:${pos(name).column}` : undefined;
-        const def = ctx.addDef(node, name, "type", { topLevel, exported: isExportedDecl(node), bases, iface: true, ...(local ? { local } : {}), ...(augments ? { augments: true } : {}) });
+        const def = ctx.addDef(node, name, "type", { topLevel, exported: isExportedDecl(node), bases, iface: true, ...(results ? { results } : {}), ...(local ? { local } : {}), ...(augments ? { augments: true } : {}) });
         if (!topLevel) ctx.declareType(name.text, def);
         for (const t of argUses) ctx.addTypeUse(t, def);
         return ctx.push({ def, cls: name.text, locals: null, ...(typeParams ? { typeParams } : {}) });
@@ -3758,6 +3793,7 @@ function extractJs(tree: Tree, lang: Lang, readers: readonly TreeVisitor[]): Fil
   // under another name, which the resolver reads from the export table.
   const exported = new Set(ctx.exportsLocal.filter((e) => e.local === e.exported).map((e) => e.local));
   for (const d of ctx.defs) if (d.topLevel && exported.has(d.name)) d.exported = true;
+  markExportedOnly(ctx, tree.rootNode);
   settleReturns();
   return ctx.facts();
 }

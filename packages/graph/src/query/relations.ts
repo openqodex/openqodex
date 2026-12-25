@@ -348,7 +348,11 @@ export function references(s: Session, req: Request, tiers: ReadonlySet<Tier>): 
     }
     const w = walk as Walk;
     const target = candidate(g, n, 1);
-    if (!w.run(budget)) return stoppedAt({ ...base, target }, w.items, w.pending(), w.pending().length);
+    const whole = w.run(budget);
+    // A Go type or a Python class matched by its methods alone never names
+    // the type: `implementers` lists it.
+    const items = w.items.filter((i) => i.site.evidence !== "method-set");
+    if (!whole) return stoppedAt({ ...base, target }, items, w.pending(), w.pending().length);
     const reasons: string[] = [];
     const causes: Record<string, number | null> = {};
     const skipped = notReadIn(g, g.projectOf(n.file));
@@ -365,7 +369,7 @@ export function references(s: Session, req: Request, tiers: ReadonlySet<Tier>): 
     }
     const unknown = withFloor(base, reasons, causes);
     if (unread.length > 0) unknown.examples = unread.slice(0, 5).map(toImpactUnknown);
-    return listing({ ...base, target, counts: counts(w.items), unknown }, w.items);
+    return listing({ ...base, target, counts: counts(items), unknown }, items);
   };
 }
 
