@@ -22,7 +22,7 @@ import type {
   ScannerSeverity as StaticFindingSeverity,
   StaticFinding,
 } from "@openqodex/core";
-import { describeFailure, execTool, runInChunks, stderrTail } from "../exec.js";
+import { execTool, runInChunks, stderrTail, throwIfFailed } from "../exec.js";
 import type { RepoFacts } from "../detect.js";
 import type { Adapter } from "./index.js";
 import { withOwnedConfig } from "./owned-config.js";
@@ -132,8 +132,7 @@ async function execRubocop(tool: ResolvedTool, cliArgs: string[], cwd: string, t
   });
   // RuboCop exit codes: 0 = clean, 1 = offenses found, 2 = error
   // (bad config / args). We want stdout for both 0 and 1.
-  const failed = describeFailure("rubocop", result, RUBOCOP_TIMEOUT_MS);
-  if (failed) throw new Error(failed);
+  throwIfFailed("rubocop", result, RUBOCOP_TIMEOUT_MS);
   if (result.exitCode !== null && result.exitCode >= 2) {
     throw new Error(`rubocop exit ${result.exitCode}: ${stderrTail(result)}`);
   }

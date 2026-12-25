@@ -32,7 +32,7 @@ import fs from "node:fs";
 import path from "node:path";
 import type { AdapterResult, ResolvedTool, ScannerSeverity, StaticFinding } from "@openqodex/core";
 import type { RepoFacts } from "../detect.js";
-import { describeFailure, execTool, runInChunks, stderrTail } from "../exec.js";
+import { execTool, runInChunks, stderrTail, throwIfFailed } from "../exec.js";
 import { safeFileArgs } from "../safe-args.js";
 import type { Adapter } from "./index.js";
 import { anchorLine, findDocument, kubeDocuments, type Anchor, type KubeDoc } from "./kube-yaml.js";
@@ -172,8 +172,7 @@ export async function runKubeLinter(args: {
           maxBytes: KUBE_LINTER_OUTPUT_MAX_BYTES,
           env: tool.env,
         });
-        const failed = describeFailure("kube-linter", run, KUBE_LINTER_TIMEOUT_MS);
-        if (failed) throw new Error(failed);
+        throwIfFailed("kube-linter", run, KUBE_LINTER_TIMEOUT_MS);
         // Exit 1 with a report: findings. Exit 0 with nothing printed: no
         // object it could read (a warning on stderr). Anything else failed.
         if (!run.stdout.trim()) {

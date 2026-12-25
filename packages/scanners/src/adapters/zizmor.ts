@@ -45,7 +45,7 @@ import type {
 } from "@openqodex/core";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { describeFailure, execTool, runInChunks, stderrTail } from "../exec.js";
+import { execTool, runInChunks, stderrTail, throwIfFailed } from "../exec.js";
 import { safeFileArgs } from "../safe-args.js";
 import type { Adapter } from "./index.js";
 import { repoFileOrReason } from "./read.js";
@@ -149,8 +149,7 @@ async function execZizmor(tool: ResolvedTool, cliArgs: string[], cwd: string, ti
     maxBytes: ZIZMOR_OUTPUT_MAX_BYTES,
     env: tool.env,
   });
-  const failed = describeFailure("zizmor", result, ZIZMOR_TIMEOUT_MS);
-  if (failed) throw new Error(failed);
+  throwIfFailed("zizmor", result, ZIZMOR_TIMEOUT_MS);
   if (result.exitCode === 3) throw new Error(`zizmor could not parse any of the files: ${stderrTail(result)}`);
   if (result.exitCode !== 0) throw new Error(`zizmor exit ${result.exitCode}: ${stderrTail(result)}`);
   return result.stdout;

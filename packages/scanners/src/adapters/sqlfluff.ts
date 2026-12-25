@@ -56,7 +56,7 @@ import type {
 } from "@openqodex/core";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { describeFailure, execTool, runInChunks, stderrTail } from "../exec.js";
+import { execTool, runInChunks, stderrTail, throwIfFailed } from "../exec.js";
 import { safeFileArgs } from "../safe-args.js";
 import { withStage } from "./iac.js";
 import type { Scratch } from "../scratch.js";
@@ -155,8 +155,7 @@ async function execSqlfluff(tool: ResolvedTool, cliArgs: string[], cwd: string, 
     maxBytes: SQLFLUFF_OUTPUT_MAX_BYTES,
     env: { ...tool.env, HOME: home },
   });
-  const failed = describeFailure("sqlfluff", result, SQLFLUFF_TIMEOUT_MS);
-  if (failed) throw new Error(failed);
+  throwIfFailed("sqlfluff", result, SQLFLUFF_TIMEOUT_MS);
   const printed = result.stdout.trim().startsWith("[");
   if ((result.exitCode === 0 || result.exitCode === 1) && printed) return result.stdout;
   // Every file was left out by a .sqlfluffignore: nothing to check.

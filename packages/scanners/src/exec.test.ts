@@ -25,11 +25,15 @@
 //      PRIORITY_BELOW_NORMAL.
 //  13. An os.setPriority error (EPERM on restricted containers or ESRCH on
 //      a fast-exiting process) fails or rejects execTool.
+//  14. Files that pass the output limit only together lose their results.
+//  15. A file that passes the limit alone stops the files after it from being
+//      scanned, or is not named; or only the first of several is named.
+//  16. A crash after such a file hides that file's name, or the run goes on.
 
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ARG_BUDGET_BYTES, describeFailure, execTool, runInChunks, scanBudgetMs, scannerEnv, stderrTail } from "./exec.js";
+import { ARG_BUDGET_BYTES, describeFailure, execTool, runInChunks, scanBudgetMs, scannerEnv, stderrTail, throwIfFailed } from "./exec.js";
 import { semgrepBudgetMs } from "./adapters/semgrep.js";
 
 const NODE = process.execPath;
@@ -164,6 +168,52 @@ describe("runInChunks", () => {
     expect(sizes.length).toBeGreaterThan(1);
     expect(Math.max(...sizes)).toBeLessThanOrEqual(ARG_BUDGET_BYTES);
     expect(merged).toEqual(files);
+  });
+});
+
+describe("runInChunks past the output limit (issue 649)", () => {
+  // Each file is named `<bytes it prints>-<label>`; `crash` ends the process.
+  // Six files of 400 bytes pass the limit together, one of 2000 passes it alone.
+  const small = ["400-a", "400-b", "400-c", "400-d", "400-e", "400-f"];
+  const print = "for (const f of process.argv.slice(1)) { if (f === 'crash') process.kill(process.pid, 'SIGSEGV'); console.log(f.padEnd(parseInt(f) - 1)); }";
+  const scan = async (files: string[]) => {
+    const completed: string[] = [];
+    const started: string[][] = [];
+    const error = await runInChunks(
+      "tool",
+      files,
+      60_000,
+      async (chunk, left) => {
+        started.push(chunk);
+        const r = await execTool(NODE, ["-e", print, "--", ...chunk], opts({ timeoutMs: left, maxBytes: 1000 }));
+        throwIfFailed("tool", r, 60_000);
+        return r.stdout.split("\n").map((line) => line.trim()).filter(Boolean);
+      },
+      completed,
+    ).then(() => null, (err: Error) => err.message);
+    return { completed, error, started };
+  };
+
+  it("reports every file of a group that passes the limit only together (14)", async () => {
+    expect(await scan(small)).toMatchObject({ completed: small, error: null });
+  });
+
+  it.each([
+    ["first", ["2000-x", ...small], "2000-x"],
+    ["in the middle", [...small.slice(0, 3), "2000-x", ...small.slice(3)], "2000-x"],
+    ["last", [...small, "2000-x"], "2000-x"],
+    ["twice", ["2000-x", ...small.slice(0, 2), "2000-y", ...small.slice(2)], "2000-x, 2000-y"],
+  ])("scans every other file, in order, when one passes the limit alone: %s (15)", async (_where, files, named) => {
+    const { completed, error } = await scan(files);
+    expect(completed).toEqual(small);
+    expect(error).toBe(`tool printed more output than the limit allows for ${named}`);
+  });
+
+  it("stops at a crash, keeps what finished and still names the file over the limit (16)", async () => {
+    const { completed, error, started } = await scan(["2000-x", "400-a", "crash", "400-b"]);
+    expect(completed).toEqual(["400-a"]);
+    expect(error).toMatch(/^tool was killed by SIGSEGV.*; tool printed more output than the limit allows for 2000-x$/s);
+    expect(started.at(-1)).toContain("crash");
   });
 });
 

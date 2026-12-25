@@ -30,7 +30,7 @@ import type {
   ScannerSeverity as StaticFindingSeverity,
   StaticFinding,
 } from "@openqodex/core";
-import { describeFailure, execTool, runInChunks, stderrTail } from "../exec.js";
+import { execTool, runInChunks, stderrTail, throwIfFailed } from "../exec.js";
 import { safeFileArgs } from "../safe-args.js";
 import type { RepoFacts } from "../detect.js";
 import type { Adapter } from "./index.js";
@@ -143,8 +143,7 @@ async function execRuff(tool: ResolvedTool, cliArgs: string[], cwd: string, time
   });
   // Ruff exit codes: 0 = no violations, 1 = violations found, 2 =
   // error (bad config / args). We want stdout for both 0 and 1.
-  const failed = describeFailure("ruff", result, RUFF_TIMEOUT_MS);
-  if (failed) throw new Error(failed);
+  throwIfFailed("ruff", result, RUFF_TIMEOUT_MS);
   if (result.exitCode !== null && result.exitCode >= 2) {
     throw new Error(`ruff exit ${result.exitCode}: ${stderrTail(result)}`);
   }

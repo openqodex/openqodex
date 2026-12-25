@@ -157,6 +157,16 @@ export function describeFailure(name: string, result: ExecResult, timeoutMs: num
   }
 }
 
+// Thrown when a process printed more than its limit, so its report was cut.
+export class OutputLimitError extends Error {}
+
+// Throws when a run left nothing to read. Output past the limit gets an error
+// of its own, which `runInChunks` answers with smaller groups.
+export function throwIfFailed(name: string, result: ExecResult, timeoutMs: number): void {
+  const failed = describeFailure(name, result, timeoutMs);
+  if (failed) throw result.failure === "overflow" ? new OutputLimitError(failed) : new Error(failed);
+}
+
 // Trimmed stderr, uncut: process output is already bounded by maxBytes, and
 // the runner hides checkout paths and redacts secrets before clipping once.
 export function stderrTail(result: ExecResult): string {
@@ -222,6 +232,10 @@ export function splitArgs(files: string[], budgetBytes: number): string[][] {
 // scanner's one timeout: each step gets the milliseconds still left. The
 // findings of every chunk are merged in order; a failed step fails the run.
 // `completed`, when given, retains completed chunks even when a later one fails.
+// How much a scanner prints is known only once it has run, so a chunk that
+// fails with OutputLimitError is halved and rerun, down to one file. A file
+// that passes the limit alone does not stop the files after it: the run
+// scans them, then fails naming every such file.
 export async function runInChunks<T>(
   name: string,
   files: string[],
@@ -231,10 +245,29 @@ export async function runInChunks<T>(
 ): Promise<T[]> {
   const deadline = Date.now() + timeoutMs;
   const out: T[] = completed ?? [];
-  for (const chunk of splitArgs(files, ARG_BUDGET_BYTES)) {
-    const left = deadline - Date.now();
-    if (left <= 0) throw new Error(`${name} timed out after ${Math.round(timeoutMs / 1000)}s`);
-    for (const item of await step(chunk, left)) out.push(item);
+  const chunks = splitArgs(files, ARG_BUDGET_BYTES);
+  const tooLong: string[] = [];
+  let limitReason = "";
+  const named = (): string => `${limitReason} for ${tooLong.join(", ")}`;
+  for (let chunk = chunks.shift(); chunk; chunk = chunks.shift()) {
+    try {
+      const left = deadline - Date.now();
+      if (left <= 0) throw new Error(`${name} timed out after ${Math.round(timeoutMs / 1000)}s`);
+      for (const item of await step(chunk, left)) out.push(item);
+    } catch (err) {
+      if (!(err instanceof OutputLimitError)) {
+        if (tooLong.length === 0) throw err;
+        throw new Error(`${err instanceof Error ? err.message : String(err)}; ${named()}`);
+      }
+      limitReason = err.message;
+      if (chunk.length === 1) {
+        tooLong.push(chunk[0]!);
+      } else {
+        const half = Math.ceil(chunk.length / 2);
+        chunks.unshift(chunk.slice(0, half), chunk.slice(half));
+      }
+    }
   }
+  if (tooLong.length > 0) throw new OutputLimitError(named());
   return out;
 }
