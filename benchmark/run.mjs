@@ -579,7 +579,7 @@ function realCases(o, { build, packageRecord, out, registryAnswer } = {}) {
   };
   let picked = [];
   try {
-    picked = selectCases({ suite: o.suite, split: o.split, subset: o.subset, refs: o.realRefs, release: o.release ?? null, build, packageRecord, runId: out ? basename(out) : null, by: gitUserName(), purpose: o.purpose, change: o.change, registryAnswer, seenDiagnostic: o.seenDiagnostic, ...(o.purpose !== null ? { accessLog: heldOutAccessPath() } : {}) });
+    picked = selectCases({ suite: o.suite, split: o.split, subset: o.subset, refs: o.realRefs, release: o.release ?? null, build, packageRecord, runId: out ? basename(out) : null, by: gitUserName(), purpose: o.purpose, change: o.change, registryAnswer, seenDiagnostic: o.seenDiagnostic });
   } catch (error) {
     refuse(error.message.split("\n"));
   }
