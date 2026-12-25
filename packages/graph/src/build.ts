@@ -33,7 +33,7 @@ import type { ChangedFile } from "./changes/exports.js";
 import { goModule, LOCKFILE_BYTES, MANIFEST_BYTES } from "./discovery/manifests.js";
 import { discoverProjects } from "./discovery/projects.js";
 import { traceReads } from "./discovery/trace.js";
-import { keptName } from "./frameworks/shared/kept.js";
+import { keptName, keysOnlyAt } from "./frameworks/shared/kept.js";
 import type { ProjectModel } from "./discovery/projects.js";
 import { EXTRACTOR_VERSION, extract } from "./extract.js";
 import { ambientOf } from "./types.js";
@@ -304,9 +304,7 @@ class Parsers {
       if (frameworks) facts.frameworks = frameworks;
       if (facts.unread && facts.unread.length > 0) {
         const spans = errorLineSpans(tree);
-        const scrubbed = scrubUnreadFacts(facts, spans, false) as FileFacts;
-        if (typeof scrubbed.defaultExport === "string") scrubbed.defaultExport = keptName(scrubbed.defaultExport);
-        return scrubbed;
+        return scrubUnreadFacts(facts, spans, keysOnlyAt(content, (line) => lineInSpans(line, spans)), false) as FileFacts;
       }
       return facts;
     } finally {
@@ -348,17 +346,19 @@ function lineInSpans(line: number, spans: readonly [number, number][]): boolean 
 // Replace key-shaped runs in strings and object keys of facts created inside
 // unread syntax regions (e.g. an unclosed string containing an API key), while
 // keeping clean identifiers outside those error spans intact and leaving
-// bodyHash untouched because 16 hex digits look key-shaped.
-function scrubUnreadFacts(value: unknown, spans: readonly [number, number][], inError: boolean): unknown {
-  if (typeof value === "string") return inError ? keptName(value) : value;
-  if (Array.isArray(value)) return value.map((item) => scrubUnreadFacts(item, spans, inError));
+// bodyHash untouched because 16 hex digits look key-shaped. A run written only
+// inside those regions (`only`) goes from every fact: a file's list of names
+// has no line, and a definition's field or parameter has the line it starts on.
+function scrubUnreadFacts(value: unknown, spans: readonly [number, number][], only: ReadonlySet<string>, inError: boolean): unknown {
+  if (typeof value === "string") return keptName(value, inError ? undefined : only);
+  if (Array.isArray(value)) return value.map((item) => scrubUnreadFacts(item, spans, only, inError));
   if (value !== null && typeof value === "object") {
     const rec = value as Record<string, unknown>;
     const nextInError = inError || (typeof rec.line === "number" && lineInSpans(rec.line, spans));
     const out: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(rec)) {
-      const nextKey = !nextInError || k === "bodyHash" ? k : keptName(k);
-      out[nextKey] = k === "bodyHash" ? v : scrubUnreadFacts(v, spans, nextInError);
+      if (k === "bodyHash") out[k] = v;
+      else out[keptName(k, nextInError ? undefined : only)] = scrubUnreadFacts(v, spans, only, nextInError);
     }
     return out;
   }
@@ -1204,7 +1204,7 @@ function removedSymbols(files: ChangedFile[], baseDefs: Map<string, { file: stri
       }
       if (!to && d.bodyHash) {
         // The same body under another name: one definition in one file only.
-        const same = (gainedBody.get(d.bodyHash) ?? []).filter((n) => n.kind === d.kind && n.name !== d.name);
+        const same = (gainedBody.get(d.bodyHash) ?? []).filter((n) => n.kind === d.kind && n.name !== d.name && standsIn(d, n));
         if (same.length === 1) {
           to = same[0];
           byBody = true;

@@ -140,7 +140,7 @@ export type DefFact = {
   // marked @abstractmethod. Calls bind to it as the declared member; it is
   // never a dispatch target.
   abstract?: boolean;
-  iface?: boolean; // a TypeScript interface or a Go interface type
+  iface?: boolean; // a TypeScript interface, a Go interface type, or a Java interface or annotation
   // A TypeScript interface member marked `?` (`close?(): void`): a value of
   // the interface need not have it, so a class matched by shape need not either.
   optional?: boolean;

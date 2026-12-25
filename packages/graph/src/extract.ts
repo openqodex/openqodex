@@ -2463,6 +2463,13 @@ function methodResultType(name: Node, on: TypeRef | null | undefined, result = 0
   return typeRef({ name: name.text, qualifier: null, ...pos(name), result, on });
 }
 
+// Whether `this` here is the class `cls`, not an instance of it: in a static
+// method, a static block or a static field, a computed name included.
+function thisIsClass(ctx: Ctx, cls: number): boolean {
+  const caller = ctx.defs[ctx.caller()];
+  return caller?.static === true || (caller?.kind === "class" && ctx.instanceInit !== cls);
+}
+
 // Calls carry the function name or the declared type of their receiver.
 function callType(ctx: Ctx, value: Node | null, depth = 0): TypeRef | null {
   if (depth > MAX_TYPE_DEPTH) return null;
@@ -2494,8 +2501,7 @@ function callType(ctx: Ctx, value: Node | null, depth = 0): TypeRef | null {
     if (object.type === "call_expression" || object.type === "await_expression") return methodResultType(prop, callType(ctx, object, depth + 1));
     if (object.type === "new_expression") return methodResultType(prop, newType(object));
     const cls = ctx.cls();
-    const callerDef = ctx.defs[ctx.caller()];
-    if (!cls || callerDef?.static || (callerDef?.kind === "class" && ctx.instanceInit !== cls.def) || ctx.top.thisKnown === false) return null;
+    if (!cls || thisIsClass(ctx, cls.def) || ctx.top.thisKnown === false) return null;
     if (object.type === "this" && cls.cls) {
       return ctx.defs[cls.def]?.topLevel ? methodResultType(prop, typeRef({ name: cls.cls, qualifier: null, ...pos(object) })) : null;
     }
@@ -2555,7 +2561,7 @@ function collectionType(ctx: Ctx, node: Node | null): TypeRef | null {
   if (n.type === "member_expression" && n.childForFieldName("object")?.type === "this") {
     const cls = ctx.cls();
     const field = n.childForFieldName("property");
-    if (!cls?.cls || !field || ctx.defs[ctx.caller()]?.static || ctx.top.thisKnown === false) return null;
+    if (!cls?.cls || !field || thisIsClass(ctx, cls.def) || ctx.top.thisKnown === false) return null;
     return ctx.defs[cls.def]?.fields[field.text] ?? null;
   }
   const fn = n.type === "call_expression" ? n.childForFieldName("function") : null;
@@ -2644,7 +2650,7 @@ function jsValueType(ctx: Ctx, value: Node | null): TypeRef | null {
   } else if (recv.kind === "self" && recv.path.length > 0) {
     // `this.field`, as a call on it reads it: in a method of a top-level class.
     const cls = ctx.cls();
-    if (!cls || ctx.defs[ctx.caller()]?.static || !ctx.defs[cls.def]?.topLevel) return null;
+    if (!cls || thisIsClass(ctx, cls.def) || !ctx.defs[cls.def]?.topLevel) return null;
     type = ctx.defs[cls.def]?.fields[recv.path[0] as string] ?? null;
     rest = recv.path.slice(1);
   }

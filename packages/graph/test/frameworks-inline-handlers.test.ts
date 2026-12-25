@@ -27,6 +27,8 @@
 //     (issue #393).
 // 11. A function deleted from the top of the file is hidden by a helper of
 //     the same name inside a handler, so its broken callers are not told.
+// 12. A function deleted from the top of the file is said to be renamed to a
+//     helper inside a handler that has the same body.
 import { afterAll, describe, expect, it } from "vitest";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -289,5 +291,24 @@ describe("helpers defined inside an inline handler", () => {
     files["src/use.ts"] = 'import { load } from "./app";\nexport const n = load();\n';
     const { removed } = await removedBy(files, "src/app.ts", (t) => t.replace("export function load() {\n  return 1;\n}\n", "").replace("  res.send(", "  const load = () => 1;\n  res.send("));
     expect(removed).toEqual(["load"]);
+  }, 60_000);
+
+  it("does not say a deleted function was renamed to a handler's helper with the same body (12)", async () => {
+    const body = "{\n  const rows = [1, 2, 3].map((n) => n * 2);\n  return rows.filter((n) => n > 2).length;\n}";
+    const files = { ...express(['app.get("/items", (req, res) => {', "  res.send(String(1));", "});"]), "src/load.ts": `function load() ${body}\nexport const total = load();\n` };
+    const root = makeRepo(files);
+    commitAll(root);
+    const movedTo = async (app: string) => {
+      writeFileSync(join(root, "src/load.ts"), "export const total = 2;\n");
+      writeFileSync(join(root, "src/app.ts"), app);
+      const change = await getChange({ repoRoot: root, scope: { uncommitted: true }, exclude: [] });
+      const g = await buildGraph({ repoRoot: root, store: null, files: change.changedPaths, base: { sha: change.baseSha, files: change.files } });
+      const load = [...g.removed.values()].flat().find((n) => n.name === "load");
+      expect(load).toBeDefined();
+      return load?.movedTo?.file ?? null;
+    };
+    const app = files["src/app.ts"] as string;
+    expect(await movedTo(`${app}function count() ${body}\n`)).toBe("src/app.ts");
+    expect(await movedTo(app.replace("  res.send(String(1))", `  function count() ${body}\n  res.send(String(count()))`))).toBeNull();
   }, 60_000);
 });
