@@ -24,8 +24,10 @@ import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { homeEnv } from "./home-env.mjs";
 
-// A name and an email, so a commit works on a machine where Git has none.
-const SETTINGS = "[user]\n\tname = Test\n\temail = test@example.com\n";
+// A name and an email, so a commit works on a machine where Git has none. No
+// upkeep in the background: after a commit, Git starts one that writes to .git
+// while the test compares it.
+const SETTINGS = "[user]\n\tname = Test\n\temail = test@example.com\n[maintenance]\n\tauto = false\n";
 
 function link(from: string, to: string, without: string[]): void {
   mkdirSync(to, { recursive: true });

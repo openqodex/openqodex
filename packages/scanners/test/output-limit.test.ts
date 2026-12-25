@@ -79,6 +79,11 @@ process.stdout.write(given.length > 1 ? "x".repeat(33 * 1024 * 1024) : ${JSON.st
 const FOUND: Partial<Record<BuiltinScanner, unknown>> = {
   ruff: [{ code: "F821", message: "Undefined name", filename: "a.py", location: { row: 1, column: 1 }, end_location: { row: 1, column: 2 } }],
   shellcheck: [{ file: "a.sh", line: 1, endLine: 1, column: 1, endColumn: 2, level: "error", code: 2086, message: "Double quote" }],
+  oxlint: { diagnostics: [{ message: "Undefined", code: "eslint(no-undef)", severity: "error", filename: "a.ts", labels: [{ span: { offset: 0, length: 1, line: 1, column: 1 } }] }] },
+  bandit: { results: [{ filename: "a.py", line_number: 1, issue_severity: "HIGH", issue_text: "Use of eval", test_id: "B307" }] },
+  rubocop: { files: [{ path: "a.rb", offenses: [{ cop_name: "Security/Eval", message: "Eval", severity: "warning", location: { start_line: 1, last_line: 1, line: 1 } }] }] },
+  squawk: [{ file: "a.sql", line: 0, line_end: 0, message: "Locks the table", rule_name: "require-concurrent-index-creation" }],
+  actionlint: [{ message: "undefined variable", filepath: ".github/workflows/a.yml", line: 1, column: 1, kind: "expression" }],
   hadolint: [{ file: "a/Dockerfile", line: 1, column: 1, level: "error", code: "DL3006", message: "Always tag the version" }],
 };
 

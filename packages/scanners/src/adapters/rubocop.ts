@@ -86,8 +86,8 @@ export async function runRubocop(args: {
     const files = rubyFiles.filter((p) => inRails(p, args.facts) === rails);
     if (files.length === 0) continue;
     const result = await runRubocopOn(tool, args.repoDir, files, ownedConfig(rails), args.scratch.temp);
-    if (result.error !== null) return { findings: [], error: result.error };
     findings.push(...result.findings);
+    if (result.error !== null) return { findings, error: result.error, failed: true };
   }
   return { findings, error: null };
 }
