@@ -155,7 +155,11 @@ import type { TreeVisitor } from "./walk.js";
 // carry their declaration position and scoped type bindings (#261); computed-name
 // class methods prove `this` and set instanceInit (#360); Go type assertions
 // resolve receiver and local value types (#406).
-// 58: Java `@interface` declarations are marked with `annotation: true`.
+// 58: Java `@interface` declarations are marked with `annotation: true`; a
+// TypeScript interface with a call signature keeps what a call of it returns
+// (`results`, #382); an imported name the file only exports again says so
+// (`exportedOnly`, #383); a definition inside a route handler written in place
+// has the owner of the code around the handler, never the route's label (#393).
 export const EXTRACTOR_VERSION = 58;
 
 type Frame = {

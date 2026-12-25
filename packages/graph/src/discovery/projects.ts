@@ -60,10 +60,14 @@ export type TsConfig = {
   files: string[] | null; // as resolved from the repo root
   include: string[] | null;
   exclude: string[] | null;
-  references: string[]; // folders of referenced projects, from the repo root
+  references: string[]; // the config files of referenced projects, from the repo root
   customConditions: string[];
   rootDir: string | null;
   outDir: string | null;
+  // The configs of its own folder it references that say where their built
+  // files go (`tsconfig.build.json`), in order, each with an outDir and a
+  // rootDir. Kept apart from its own outDir, which leaves files out of it.
+  builds: TsConfig[];
 };
 
 export type ProjectModel = {
@@ -293,6 +297,7 @@ function readTsconfig(reader: RepoReader, file: string, known: { has(path: strin
     customConditions: [],
     rootDir: null,
     outDir: null,
+    builds: [],
   };
   let at = file;
   let pathsSet = false;
@@ -340,10 +345,9 @@ function readTsconfig(reader: RepoReader, file: string, known: { has(path: strin
     if (at === file && Array.isArray(config.references)) {
       for (const r of config.references) {
         if (!isObj(r) || typeof r.path !== "string") continue;
-        // A reference names a folder or a tsconfig file in it.
+        // A reference names a config file, or a folder whose tsconfig.json it is.
         const ref = join(here, r.path);
-        const last = posix.basename(ref);
-        out.references.push(last.startsWith("tsconfig") && last.endsWith(".json") ? dirOf(ref) : ref);
+        out.references.push(ref.endsWith(".json") ? ref : join(ref, "tsconfig.json"));
       }
     }
     const ext = config.extends;
@@ -373,6 +377,23 @@ function readTsconfig(reader: RepoReader, file: string, known: { has(path: strin
     seen.add(target);
     at = target;
     reached = step;
+  }
+  return out;
+}
+
+// The configs `config` references inside its own folder that have an outDir.
+// One that sets no rootDir has its own folder as one, as TypeScript gives a
+// referenced project. A config that cannot be read or followed is left out:
+// an import only it could map keeps a gap of its own.
+function referencedBuilds(reader: RepoReader, config: TsConfig, known: { has(path: string): boolean }): TsConfig[] {
+  const out: TsConfig[] = [];
+  for (const file of config.references) {
+    if (file === config.file || (config.dir !== "" && !file.startsWith(`${config.dir}/`)) || !known.has(file)) continue;
+    let whole = true;
+    const build = readTsconfig(reader, file, known, () => (whole = false));
+    if (!build || build.outDir === null) continue;
+    if (whole) build.rootDir ??= build.dir;
+    if (build.rootDir !== null) out.push(build);
   }
   return out;
 }
@@ -504,7 +525,10 @@ export function discoverProjects(all: readonly string[], reader: RepoReader, loo
     } else if (base === "tsconfig.json" || (base === "jsconfig.json" && !known.has(join(dir, "tsconfig.json")))) {
       // tsconfig.json wins over jsconfig.json in one folder: that jsconfig.json is never read.
       const config = readTsconfig(reader, path, known, (clause) => gap(path, dir, "tsconfig", clause));
-      if (config) model.tsconfigs.set(config.dir, config);
+      if (config) {
+        config.builds = referencedBuilds(reader, config, known);
+        model.tsconfigs.set(config.dir, config);
+      }
     } else if (base === "pyproject.toml" || base === "setup.cfg" || base === "setup.py") {
       pyRoots.add(dir);
       if (base === "pyproject.toml") for (const n of pyprojectDeps(read(path, MANIFEST_BYTES, dir, "python-manifest"))) model.pyDeclared.add(n);
