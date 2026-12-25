@@ -165,7 +165,14 @@ export function pinProblems(entry, runs = runsRoot) {
   if (!existsSync(folder)) return [];
   const out = [];
   for (const file of readdirSync(folder).filter((f) => f.endsWith(".json")).sort(byBytes)) {
-    const { runs: pins = [], acceptance } = JSON.parse(readFileSync(join(folder, file), "utf8"));
+    let record;
+    try {
+      record = JSON.parse(readFileSync(join(folder, file), "utf8"));
+    } catch (error) {
+      out.push(`the comparison record ${join(folder, file)} is not JSON (${error.message}), so what it pins cannot be read`);
+      continue;
+    }
+    const { runs: pins = [], acceptance } = record;
     const pin = pins.find((r) => r.runId === entry.runId);
     if (!pin || pin.sha256 === sha256(entryText(entry))) continue;
     const signed = acceptance?.person ? `signed by ${acceptance.person} on ${acceptance.date}` : "not signed yet";

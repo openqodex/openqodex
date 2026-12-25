@@ -149,6 +149,7 @@ it("an edit to the harness, or to a committed access line, is still a dirty chec
     ["a new file beside the access log", ({ root }) => writeFileSync(join(root, "index/scratch.json"), "{}\n")],
     ["a file in the wave folder that is no journal", ({ root }) => { mkdirSync(join(root, "index/waves")); writeFileSync(join(root, "index/waves/patch.mjs"), "\n"); }],
     ["a committed access line changed", ({ log }) => writeFileSync(log, readFileSync(log, "utf8").replace("an-earlier-run", "another-run"))],
+    ["a line put before a committed access line", ({ log }) => writeFileSync(log, `{"runId":"put-in"}\n${readFileSync(log, "utf8")}`)],
     ["the access log emptied", ({ log }) => writeFileSync(log, "")],
     ["the access log removed", ({ log }) => rmSync(log)],
   ]) {
@@ -159,18 +160,28 @@ it("an edit to the harness, or to a committed access line, is still a dirty chec
   }
 });
 
-it("a run is not resumed on another harness commit than the one its manifest names", () => {
+it("a run is resumed only on the harness commit and the package its manifest names, and a folder that holds a run takes no new one", () => {
   const cache = cacheWithPackage();
-  const resume = (harness) => {
+  const head = git(benchRoot, "rev-parse", "HEAD").trim();
+  const start = (build, ...flags) => {
     const out = tempDir("oq-release-package-resume-");
-    writeFileSync(join(out, "manifest.json"), JSON.stringify({ build: { harness } }));
-    const r = spawnSync(process.execPath, [join(benchRoot, "run.mjs"), "--package", "npm:9.9.9", "--cases", "ts-removed-export", "--reviewers", "claude", "--max-usd", "1", "--max-minutes", "60", "--dry-run", "--resume", "--out", out], { encoding: "utf8", env: { ...process.env, OPENQODEX_BENCH_CACHE: cache } });
+    writeFileSync(join(out, "manifest.json"), JSON.stringify({ build }));
+    const r = spawnSync(process.execPath, [join(benchRoot, "run.mjs"), "--package", "npm:9.9.9", "--cases", "ts-removed-export", "--reviewers", "claude", "--max-usd", "1", "--max-minutes", "60", "--dry-run", ...flags, "--out", out], { encoding: "utf8", env: { ...process.env, OPENQODEX_BENCH_CACHE: cache } });
     return { status: r.status, said: `${r.stdout}${r.stderr}` };
   };
-  const other = resume("0".repeat(40));
+  const other = start({ harness: "0".repeat(40), package: "npm:9.9.9" }, "--resume");
   expect(other.status).toBe(2);
   expect(other.said, "a resume on another harness commit was not refused").toContain(`was started by the harness commit ${"0".repeat(40)}`);
-  expect(resume(git(benchRoot, "rev-parse", "HEAD").trim()).said, "a resume on the run's own harness commit was refused").not.toContain("harness commit");
+  const release = start({ harness: head, package: "npm:9.9.8" }, "--resume");
+  expect(release.status).toBe(2);
+  expect(release.said, "a resume with another package was not refused").toContain("was started with npm:9.9.8, not npm:9.9.9");
+  const occupied = start({ harness: head, package: "npm:9.9.9" });
+  expect(occupied.status).toBe(2);
+  expect(occupied.said, "a new run was admitted to a folder that holds one").toContain("already holds a run");
+  // Case selection, which logs the access line, prints nothing before it is refused.
+  expect(occupied.said).not.toContain("Package openqodex");
+  const same = start({ harness: head, package: "npm:9.9.9" }, "--resume");
+  expect(same.said, "a resume on the run's own harness commit was refused").not.toMatch(/was started (by|with)|already holds a run/);
 });
 
 it("a future package run's build record carries harness (HEAD) and harnessDirty", async () => {

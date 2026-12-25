@@ -702,10 +702,13 @@ async function prepareRunBuild(o, date) {
   if (problems.length > 0) throw new Error(problems.join("\n"));
   const packageRecord = pkgRecord ?? { spec: "local", commit: build.commit, dirty: build.dirty };
   const out = o.out ?? join(benchRoot, "results", o.mode === "scan" ? `${date}-${build.short}-${o.suite}-scan-laptop` : o.control ? `${date}-${build.short}-control` : o.path === "server" ? `${date}-${build.short}-${o.suite}-review-server` : `${date}-${build.short}`);
-  // A resume adds reviews to a run whose manifest names one harness commit.
-  // Refused here, before case selection logs an access line that names a
-  // second one, which publish-run.mjs would then refuse for good.
-  const started = o.resume || o.addRepeats !== null ? readJson(join(out, "manifest.json"))?.build?.harness ?? null : null;
+  // One folder holds one run: of one harness commit and one package. Refused
+  // here, before case selection logs an access line under the run's id that
+  // names a second one, which publish-run.mjs would then refuse for good.
+  const resumes = o.resume || o.addRepeats !== null;
+  if (!resumes && ["samples", "manifest.json"].some((f) => existsSync(join(out, f)))) throw new Error(`${out} already holds a run (a manifest or samples); pass --resume to finish it, or --out for a new folder`);
+  const { harness: started = null, package: startedWith = null } = (resumes ? readJson(join(out, "manifest.json"))?.build : null) ?? {};
+  if (startedWith !== null && startedWith !== packageRecord.spec) throw new Error(`${out} was started with ${startedWith}, not ${packageRecord.spec}; name the same --package to resume it`);
   if (started !== null && started !== build.harness) throw new Error(`${out} was started by the harness commit ${started}; check out that commit, and name the same --package, to resume it`);
   return { pkg, build, packageRecord, out, registryAnswer };
 }

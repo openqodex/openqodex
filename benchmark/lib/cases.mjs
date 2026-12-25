@@ -211,7 +211,11 @@ export const RUN_RECORDS = ["benchmark/index/heldout-access.jsonl", "benchmark/i
 // 478); a committed line of them that changed or went is an edit like any other.
 export function checkoutDirty(repo) {
   if (git(repo, "status", "--porcelain", "-uall", "--", ".", ...RUN_RECORDS.map((p) => `:(exclude)${p}`)).trim() !== "") return true;
-  return git(repo, "diff", "--numstat", "--no-renames", "HEAD", "--", ...RUN_RECORDS).split("\n").some((l) => l !== "" && l.split("\t")[1] !== "0");
+  return git(repo, "diff", "--name-only", "--no-renames", "-z", "HEAD", "--", ...RUN_RECORDS).split("\0").filter(Boolean).some((path) => {
+    if (git(repo, "ls-tree", "--name-only", "HEAD", "--", path) === "") return false; // a new journal, added to the index
+    const file = join(repo, path);
+    return !existsSync(file) || !readFileSync(file, "utf8").startsWith(git(repo, "show", `HEAD:${path}`));
+  });
 }
 
 // Every plain file under dir. A symbolic link is refused: the build would
