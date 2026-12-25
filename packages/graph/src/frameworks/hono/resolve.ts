@@ -39,10 +39,11 @@ import type { Detection, Entity, FrameworkEdge, FrameworkEvidence, FrameworkEvid
 import { appId, entityId } from "../plugin.js";
 import { inlineHandler } from "../shared/inline.js";
 import type { Tier } from "../../model/records.js";
+import type { TypeRef } from "../../types.js";
 import type { Expr } from "../express/js.js";
-import { evaluate, MAX_ITEMS, MAX_SOURCE_BYTES, show } from "../express/js.js";
+import { evaluate, MAX_ITEMS, MAX_SOURCE_BYTES, propOf, show } from "../express/js.js";
 import type { HExpr, HonoFact } from "./facts.js";
-import { HTTP_METHODS, MAX_SCOPE_CHAIN } from "./facts.js";
+import { honoModule, HTTP_METHODS, MAX_SCOPE_CHAIN } from "./facts.js";
 
 export const PLUGIN = "hono";
 export const RULE_VERSION = 1;
@@ -82,8 +83,21 @@ type Where = { file: string; scope: number; ctx: Ctx | null };
 // basePath paths of the chain it was reached through, outermost last.
 type Inst = { key: string; file: string; line: number; column: number; ctx: Ctx | null; bases: { e: Expr; w: Where }[] };
 type Gap = { k: "gap"; cause: FrameworkUnknown["cause"]; note: string; name: string | null; viaCall?: boolean };
-type Res = { k: "inst"; inst: Inst } | { k: "param"; name: string; type: string | null; named: boolean } | Gap | { k: "none" };
-type Deref = { k: "expr"; w: Where; e: HExpr } | { k: "param"; name: string; type: string | null; named: boolean } | Gap | { k: "none" };
+// A parameter. `type`: its type as written, when that is Hono's. `doubt`:
+// why it may be a Hono value the plugin cannot tell; null when its type
+// settles it, as Hono's or as another.
+type Param = { k: "param"; name: string; type: string | null; doubt: string | null };
+type Res = { k: "inst"; inst: Inst } | Param | Gap | { k: "none" };
+type Deref = { k: "expr"; w: Where; e: HExpr } | Param | Gap | { k: "none" };
+
+// What a type a file names is: "hono" for Hono's own class and for a type
+// of the repository that stands for one, through any number of names and
+// imports: an alias of it, an intersection with it, an interface or a class
+// that extends it. "unread" for a type that may be Hono's and that the
+// plugin cannot follow: a union or `typeof app` under an alias, what a
+// function returns, a type of the repository that is not found. "other" for
+// any other: an Express Router, a class with a `get` of its own.
+type TypeIs = "hono" | "unread" | "other";
 
 type Identity = {
   ctors: Map<string, string>; // local name to the class it is: Hono, OpenAPIHono
@@ -111,6 +125,9 @@ const ROUTE_METHODS = new Set(["GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", 
 const HONO_MODULES = new Set(["hono", "hono/tiny", "hono/quick"]);
 const OPENAPI_MODULE = "@hono/zod-openapi";
 const FACTORY_MODULE = "hono/factory";
+// The language's own types that stand for another type or a value's
+// (`ReturnType<typeof createApp>`, `Omit<Hono, "fire">`). Whose is not read.
+const UTILITY_TYPES = new Set(["ReturnType", "InstanceType", "Awaited", "Pick", "Omit", "Partial", "Required", "Readonly", "NonNullable", "Extract", "Exclude"]);
 
 export type Analysis = { apps: Detection[]; output: PluginOutput };
 const memo = new WeakMap<object, Analysis>();
@@ -348,6 +365,86 @@ function run(index: PluginIndex<HonoFact>): Analysis {
     return path.length === 2 && id.spaces.get(head) === spec && path[1] === set;
   };
 
+  // ---------- which types are Hono's ----------
+  // A file's definitions by name and line, and the types each one names.
+  type TypeIndex = { at: Map<string, number>; uses: Map<number, TypeRef[]> };
+  const typeIndexes = new Map<string, TypeIndex>();
+  const typesIn = (file: string): TypeIndex => {
+    let t = typeIndexes.get(file);
+    if (t) return t;
+    t = { at: new Map(), uses: new Map() };
+    typeIndexes.set(file, t);
+    const lf = index.languageFacts(file);
+    for (const [i, d] of (lf?.defs ?? []).entries()) t.at.set(`${d.name}:${d.line}`, i);
+    for (const u of lf?.types ?? []) push(t.uses, u.caller, u.ref);
+    return t;
+  };
+  // Whether the import that binds a name is, by its spelling, of a package
+  // other than Hono's: `express`, `@scope/pkg`, never `./types`, `@/types`,
+  // `~/types` or `#types`.
+  const fromOther = (file: string, name: string): boolean => {
+    const spec = index.languageFacts(file)?.imports.find((i) => i.namespace === name || i.names.some((n) => n.local === name))?.spec ?? "";
+    return spec !== "" && !honoModule(spec) && !spec.startsWith("@/") && ![".", "/", "~", "#"].includes(spec[0] as string);
+  };
+  const typeKinds = new Map<string, TypeIs>();
+  const typeIs = (file: string, path: readonly string[]): TypeIs => {
+    const key = `${file}\0${path.join(".")}`;
+    const kept = typeKinds.get(key);
+    if (kept) return kept;
+    let is: TypeIs = "other";
+    // `whole`: the type is this one, not one that only names it.
+    const work: { file: string; path: readonly string[]; whole: boolean }[] = [{ file, path, whole: true }];
+    const seen = new Set<string>();
+    while (work.length > 0 && is !== "hono") {
+      const t = work.pop() as { file: string; path: readonly string[]; whole: boolean };
+      const at = `${t.file}\0${t.path.join(".")}\0${t.whole}`;
+      if (seen.has(at)) continue;
+      seen.add(at);
+      if (!take("steps")) {
+        is = "unread";
+        break;
+      }
+      const ids = identity(t.file);
+      const [head, name] = t.path as [string, string | undefined];
+      if (t.path.length === 1 ? ids.types.has(head) : t.path.length === 2 && ids.spaces.has(head) && (name === "Hono" || name === "OpenAPIHono")) {
+        is = t.whole ? "hono" : "unread";
+        continue;
+      }
+      const found = lookup(t.file, t.path);
+      if (found.kind === "none" ? UTILITY_TYPES.has(head) || head === "any" || head === "unknown" : found.kind === "miss" || (found.kind === "gap" && !fromOther(t.file, head))) is = "unread";
+      for (const id of found.kind === "symbol" ? found.ids : []) {
+        const node = index.node(id);
+        const i = node ? typesIn(node.file).at.get(`${node.name}:${node.startLine}`) : undefined;
+        const def = node && i !== undefined ? index.languageFacts(node.file)?.defs[i] : undefined;
+        if (!node || i === undefined || !def) continue;
+        const follow = (r: TypeRef, whole: boolean): void => {
+          if (r.elem || r.promise || r.path || r.result !== undefined) return;
+          if (r.parts) for (const p of r.parts) follow(p, whole);
+          else if (r.bound) is = "unread"; // `import("./app").App`
+          else work.push({ file: node.file, path: [...(r.qualifier?.split(".") ?? []), r.name], whole });
+        };
+        if (def.alias) follow(def.alias, t.whole);
+        else if (def.kind === "type" && !def.iface) {
+          // An alias the core does not read whole: the types it names, or none (`typeof app`).
+          const uses = typesIn(node.file).uses.get(i) ?? [];
+          if (uses.length === 0) is = "unread";
+          for (const u of uses) follow(u, false);
+        }
+        for (const b of def.bases) if (!b.rel) follow(b, t.whole);
+      }
+    }
+    typeKinds.set(key, is);
+    return is;
+  };
+  // A parameter by its type: every member of a union is Hono's, none is, or it is not known.
+  const param = (file: string, name: string, typed: Fact<"param"> | undefined): Param => {
+    if (!typed) return { k: "param", name, type: null, doubt: "which has no type the plugin reads" };
+    const written = typed.types.map((t) => t.join(".")).join(" | ");
+    const are = typed.types.map((t) => typeIs(file, t));
+    if (are.every((x) => x === "hono")) return { k: "param", name, type: written, doubt: null };
+    return { k: "param", name, type: null, doubt: are.every((x) => x === "other") ? null : `whose type ${written} may be a Hono type the plugin cannot follow` };
+  };
+
   // ---------- following a value ----------
   const gap = (cause: FrameworkUnknown["cause"], note: string, name: string | null = null): Gap => ({ k: "gap", cause, note, name });
   const outOfSteps = (): Gap => gap("budget", `the Hono plugin follows at most ${MAX_STEPS} values in one build`);
@@ -419,14 +516,9 @@ function run(index: PluginIndex<HonoFact>): Analysis {
         if (arg) return deref(arg.w, arg.e, depth + 1);
         return { k: "none" };
       }
-      const fn = fx(w.file).fnAt.get(at);
-      if (fn && fn.params.includes(name)) {
-        const typed = (fx(w.file).params.get(name) ?? []).find((p) => p.scope === at);
-        const ids = identity(w.file);
-        const honoTyped = typed && ((typed.type.length === 1 && ids.types.has(typed.type[0] as string)) || (typed.type.length === 2 && ids.spaces.has(typed.type[0] as string) && (typed.type[1] === "Hono" || typed.type[1] === "OpenAPIHono")));
-        return { k: "param", name, type: honoTyped && typed ? typed.type.join(".") : null, named: typed !== undefined };
-      }
-      return { k: "none" };
+      // A method and a function with no name have no "fn" fact: there only a typed parameter is known to be one.
+      const typed = (fx(w.file).params.get(name) ?? []).find((p) => p.scope === at);
+      return typed || fx(w.file).fnAt.get(at)?.params.includes(name) ? param(w.file, name, typed) : { k: "none" };
     }
     if (writes.length > 0) return { k: "none" };
     const out = fromImport(w.file, e.path);
@@ -542,12 +634,16 @@ function run(index: PluginIndex<HonoFact>): Analysis {
     if (e.t !== "call" || e.fn.t !== "ref" || !importedFn(w.file, w.scope, e.fn.path, "createRoute", OPENAPI_MODULE)) return null;
     const obj = e.args[0];
     if (!obj || obj.t !== "object") return gap("dynamic", "the route definition is not an object written in place", null);
-    const m = obj.props.find((p) => p.key === "method")?.value;
-    const path = obj.props.find((p) => p.key === "path")?.value;
+    const m = propOf(obj, "method");
+    const path = propOf(obj, "path");
+    if (m === "unread" || path === "unread") return gap("dynamic", "the route definition's method or path may come from an entry the plugin does not read, such as a spread", null);
     const method = m ? evaluate(m, constant(w.file, w.scope)) : null;
     if (!method || !ROUTE_METHODS.has(method.toUpperCase()) || !path) return gap("dynamic", "the route definition's method is computed or missing", null);
     return { method: method.toUpperCase(), path, w };
   };
+
+  // Whether an argument may be a handler: a literal never is (`client.get("/x", { timeout: 5 })`).
+  const mayHandle = (e: HExpr | undefined): boolean => e !== undefined && e.t !== "object" && e.t !== "array" && e.t !== "str" && e.t !== "dyn";
 
   // A path argument: a literal, a constant, or a computed string.
   const pathLike = (w: Where, e: HExpr | undefined): boolean => e !== undefined && (e.t === "str" || e.t === "dyn" || (e.t === "ref" && evaluate(e, constant(w.file, w.scope)) !== null));
@@ -598,22 +694,23 @@ function run(index: PluginIndex<HonoFact>): Analysis {
         push(events, r.inst.key, { type, file, site, scope: f.scope, f, bases: r.inst.bases });
         continue;
       }
-      // A use on a parameter (typed or not), or on the router a call is proved
-      // to return: which router it changes is decided where the value comes
-      // from, which the plugin does not follow from here. The middleware is
-      // applied to no route, and the chains it may change are unknown.
-      if (type === "use" && (r.k === "param" || (r.k === "gap" && r.viaCall === true && value(w, f.recv, true, null).k === "inst"))) {
+      // A use on a parameter, unless its type is read and is not Hono's, or
+      // on the router a call is proved to return: which router it changes is
+      // decided where the value comes from, which the plugin does not follow
+      // from here. The middleware is applied to no route, and the chains it
+      // may change are unknown.
+      if (type === "use" && ((r.k === "param" && (r.type !== null || r.doubt !== null)) || (r.k === "gap" && r.viaCall === true && value(w, f.recv, true, null).k === "inst"))) {
         const on = r.k === "param" ? `the parameter ${r.name}` : `the router ${showH(f.recv)} returns`;
         addUnknown({ plugin: PLUGIN, site, scope: { file }, affects: ["applies_middleware"], cause: r.k === "param" ? "dynamic" : "unsupported-rule", name: showH(f.recv), note: `use is called on ${on}, which the plugin does not follow to a router, so the middleware it adds is applied to no route; the middleware chains of the routes it may cover are not known whole`, count: null, exact: false });
         continue;
       }
       // A route on a parameter with no type written as a name (none, `any`,
-      // `unknown`): the caller decides which router it lands on, which the
-      // plugin does not follow from here, so the route is not listed and is
-      // an unknown. A call no route could be (`c.get("user")`, one
-      // argument) is no route.
-      if (r.k === "param" && !r.named && ((type === "route" && f.args.length >= (f.prop === "on" ? 3 : 2) && pathLike(w, f.args[f.prop === "on" ? 1 : 0])) || (type === "openapi" && f.args.length >= 2))) {
-        addUnknown({ plugin: PLUGIN, site, scope: { file }, affects: ["handles", "mounts"], cause: "dynamic", name: showH(f.recv), note: `a route is registered on the parameter ${r.name}, which has no type the plugin reads, so which router it lands on, and under which prefix, is decided by the caller; it is not listed as a route`, count: null, exact: false });
+      // `unknown`), or with one that may stand for Hono: the caller decides
+      // which router it lands on, which the plugin does not follow from
+      // here, so the route is not listed and is an unknown. A call no route
+      // could be (`c.get("user")`, one argument) is no route.
+      if (r.k === "param" && r.doubt !== null && ((type === "route" && f.args.length >= (f.prop === "on" ? 3 : 2) && pathLike(w, f.args[f.prop === "on" ? 1 : 0]) && mayHandle(f.args[f.args.length - 1])) || (type === "openapi" && f.args.length >= 2))) {
+        addUnknown({ plugin: PLUGIN, site, scope: { file }, affects: ["handles", "mounts"], cause: "dynamic", name: showH(f.recv), note: `a route is registered on the parameter ${r.name}, ${r.doubt}, so which router it lands on, and under which prefix, is decided by the caller; it is not listed as a route`, count: null, exact: false });
         continue;
       }
       // A mount on a parameter typed as a Hono value falls through: the

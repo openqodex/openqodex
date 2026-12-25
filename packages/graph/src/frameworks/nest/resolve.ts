@@ -444,7 +444,16 @@ function run(index: PluginIndex<NestFact>): Analysis {
     if (v && "v" in v && v.v === "") return undefined;
     return v ? [v] : COMPUTED;
   };
-  const prop = (a: Arg | undefined, key: string): Arg | undefined => (a?.t === "obj" ? a.props.find((p) => p.key === key)?.value : undefined);
+  // The value an object gives a key, as the language evaluates it: the last
+  // entry that writes the key. UNREAD when an entry the reader did not read
+  // (a spread, a computed key) may write it after that one, or may be the
+  // only one that does.
+  const UNREAD: Arg = { t: "other", line: 0, column: 0 };
+  const prop = (a: Arg | undefined, key: string): Arg | undefined => {
+    if (a?.t !== "obj") return undefined;
+    const at = a.props.map((p) => p.key).lastIndexOf(key);
+    return at < (a.open ?? -1) ? UNREAD : a.props[at]?.value;
+  };
 
   // ---------- controllers ----------
   type Route = { owner: Cls; member: Member; deco: Deco; methods: string[]; paths: string[]; version: Versions };
@@ -483,24 +492,28 @@ function run(index: PluginIndex<NestFact>): Analysis {
     if (!deco || !name) return null;
     const site: Site = { file: owner.file, line: deco.line, column: deco.column };
     const handler = `${owner.fact.name ?? "(class)"}.${member.name ?? "(computed)"}`;
+    const computed = "is computed at run time";
+    const unread = "may come from an entry the plugin does not read, such as a spread";
+    let why = computed;
     let methods: string[] | null = name === "RequestMapping" ? null : [ROUTE_DECORATORS[name] as string];
     let pathArg: Arg | undefined = deco.args[0];
     if (name === "RequestMapping") {
       const opts = deco.args[0];
       pathArg = prop(opts, "path");
       const m = prop(opts, "method");
+      if (m === UNREAD) why = unread;
       if (opts !== undefined && opts.t !== "obj") methods = null;
       else if (m === undefined) methods = ["GET"];
       else if (m.t === "ref" && m.path.length === 2 && nestName(owner.file, [m.path[0] as string], "common") === "RequestMethod") methods = [m.path[1] === "ALL" ? "*" : (m.path[1] as string)];
       else if (m.t === "ref" && m.path.length === 3 && identity(owner.file).commonNs.has(m.path[0] as string) && m.path[1] === "RequestMethod") methods = [m.path[2] === "ALL" ? "*" : (m.path[2] as string)];
     }
     if (methods === null) {
-      gap(site, "dynamic", ["handles"], handler, `the route's method is computed at run time, so ${handler} is not listed as a route`);
+      gap(site, "dynamic", ["handles"], handler, `the route's method ${why}, so ${handler} is not listed as a route`);
       return null;
     }
     const written = deco.more > 0 ? null : stringsOf(owner.file, pathArg);
     if (written === null) {
-      gap(site, "dynamic", ["handles"], handler, `the route path ${show(pathArg)} of ${handler} is computed at run time, so it is not listed as a route`);
+      gap(site, "dynamic", ["handles"], handler, `the route path ${pathArg === UNREAD ? `of ${handler} ${unread}` : `${show(pathArg)} of ${handler} ${computed}`}, so it is not listed as a route`);
       return null;
     }
     // Nest's RequestMapping: an empty or missing path is "/".
@@ -527,8 +540,7 @@ function run(index: PluginIndex<NestFact>): Analysis {
       const p = prop(arg, "path");
       const s = p === undefined ? ["/"] : stringsOf(cls.file, p);
       paths = s === UNDEF ? ["/"] : s === null ? null : s.map((x) => x || "/");
-      version = arg.more > 0 ? COMPUTED : versionsOf(cls.file, prop(arg, "version"));
-      if (arg.more > 0) paths = null;
+      version = versionsOf(cls.file, prop(arg, "version"));
     } else {
       const s = stringsOf(cls.file, arg);
       paths = s === UNDEF ? ["/"] : s;
@@ -809,9 +821,10 @@ function run(index: PluginIndex<NestFact>): Analysis {
       const meta = deco.args[0];
       if (meta === undefined) continue;
       const mname = cls.fact.name ?? "a module";
-      if (meta.t !== "obj" || meta.more > 0 || deco.more > 0) gap(dsite, "dynamic", ["handles", "mounts"], mname, `the metadata of ${mname} is computed in part, so some of its controllers and imports may not be listed`);
       const ctl = prop(meta, "controllers");
-      if (ctl !== undefined) {
+      const imports = prop(meta, "imports");
+      if (meta.t !== "obj" || ctl === UNREAD || imports === UNREAD || deco.more > 0) gap(dsite, "dynamic", ["handles", "mounts"], mname, `the metadata of ${mname} is computed in part, so some of its controllers and imports may not be listed`);
+      if (ctl !== undefined && ctl !== UNREAD) {
         if (ctl.t !== "arr" || ctl.more > 0) gap({ file: cls.file, line: ctl.line, column: ctl.column }, "dynamic", ["handles", "mounts"], mname, `the controllers of ${mname} are computed in part, so some may not be listed`);
         for (const item of ctl.t === "arr" ? ctl.items : []) {
           const isite = { file: cls.file, line: item.line, column: item.column };
@@ -825,8 +838,7 @@ function run(index: PluginIndex<NestFact>): Analysis {
           else gap(isite, r.kind === "none" ? r.cause : "unsupported-rule", ["handles", "mounts"], item.path.join("."), `${item.path.join(".")} is not a controller the plugin can read, so its routes are not listed`);
         }
       }
-      const imports = prop(meta, "imports");
-      if (imports === undefined) continue;
+      if (imports === undefined || imports === UNREAD) continue;
       if (imports.t !== "arr" || imports.more > 0) gap({ file: cls.file, line: imports.line, column: imports.column }, "dynamic", ["handles", "mounts"], mname, `the imports of ${mname} are computed in part, so the controllers of some modules may not be listed`);
       const enqueue = (c: Cls, at: Site) => {
         if (visited.has(c.key)) return;

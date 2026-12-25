@@ -20,8 +20,8 @@
 // for every call, so resolution stays linear in the number of call sites.
 import { dirname, posix } from "node:path";
 import type { ImpactKind } from "@openqodex/core";
-import type { ProjectModel } from "./discovery/projects.js";
-import { governingTsconfig, isGoStdlib, isNodeBuiltin, isPyStdlib, isRubyStdlib, linkageOf, metadataUnknown, nodeProjectOf, normalisePy, packageName, pathLinkOff } from "./discovery/projects.js";
+import type { ProjectModel, TsConfig } from "./discovery/projects.js";
+import { governingTsconfig, isGoStdlib, isNodeBuiltin, isPyStdlib, isRubyStdlib, linkageOf, metadataUnknown, nodeProjectOf, normalisePy, packageName, pathLinkOff, tsAdmits } from "./discovery/projects.js";
 import type { Cause, Cut, EvidenceKind, Shape, Tier, Via } from "./model/records.js";
 import { weakest } from "./model/records.js";
 import { NEXT, gap } from "./gap.js";
@@ -100,7 +100,11 @@ export const SHAPE_CAP = 20;
 // unknown when the repo adds a member of that name to a package type (#376);
 // local JS/TS classes/interfaces/aliases/enums use a position-qualified class
 // key and scoped type lookups (#261).
-export const RESOLVER_VERSION = 38;
+// 39: a workspace package's built entry is mapped to its source by the build
+// configs its tsconfig.json references (TsConfig.builds, #252); a property
+// typed by an interface with a call signature holds a function (#382); a type
+// imported only to be exported again leaves no unknown (#383).
+export const RESOLVER_VERSION = 39;
 
 // How a base written as an expression stands in a lookup order.
 const DYNAMIC_BASE = "\u0000a base written as an expression";
@@ -605,14 +609,16 @@ export function createWorld(input: ResolveInput): World {
     return undefined;
   };
 
-  // A built file of a member mapped back to its source: through the member
-  // tsconfig's outDir and rootDir when both are set, else `dist/` (or
-  // `build/`, `lib/`) to `src/`.
+  // A built file of a member mapped back to its source: through the outDir
+  // and rootDir of the member's tsconfig, or of a build config it references,
+  // else `dist/` (or `build/`, `lib/`) to `src/`.
   const builtToSource = (memberDir: string, built: string): string | null => {
     const config = model.tsconfigs.get(memberDir);
     const strip = built.replace(/\.d\.[cm]?ts$/, ".js");
-    if (config?.outDir && config.rootDir && strip.startsWith(`${config.outDir}/`)) {
-      const hit = jsCandidates(join(config.rootDir, strip.slice(config.outDir.length + 1)).replace(/\.[cm]?js$/, ""));
+    for (const c of config ? [config, ...config.builds] : []) {
+      if (c.outDir === null || c.rootDir === null || (c.outDir !== "" && !strip.startsWith(`${c.outDir}/`))) continue;
+      const inside = c.outDir === "" ? strip : strip.slice(c.outDir.length + 1);
+      const hit = jsCandidates(join(c.rootDir, inside).replace(/\.[cm]?js$/, ""));
       if (hit) return hit;
     }
     const rel = strip.slice(memberDir === "" ? 0 : memberDir.length + 1);
@@ -642,7 +648,6 @@ export function createWorld(input: ResolveInput): World {
     const capped = (ev: Ev): Ev => (linkNote ? { ...ev, tier: weakest(ev.tier, "likely"), note: [ev.note, linkNote].filter(Boolean).join(" ") } : ev);
     const sub = spec.length > name.length ? `.${spec.slice(name.length)}` : ".";
     const gov = governingTsconfig(model, from);
-    const referenced = gov?.config.references.some((r) => r === member.dir) ?? false;
     const active = new Set(["import", "node", "default", "module", ...(gov?.config.customConditions ?? [])]);
     const missing = `no tsconfig paths, project reference or active source condition maps ${name} to its source`;
     // The entry the package declares, through `exports`, then `module` and `main`.
@@ -676,6 +681,9 @@ export function createWorld(input: ResolveInput): World {
       }
       const source = builtToSource(member.dir, entry);
       if (source) {
+        // The importer's tsconfig references the package, or a build config it references does and lists the importer.
+        const references = (c: TsConfig) => c.references.some((r) => dirOf(r) === member.dir);
+        const referenced = gov !== null && (references(gov.config) || gov.config.builds.some((b) => references(b) && tsAdmits(b, from)));
         if (referenced) return { file: source, ev: capped({ kind: "workspace-package", tier: "certain", via, note: null, rule: "workspace-references" }) };
         return {
           file: source,
@@ -1619,24 +1627,33 @@ export function createWorld(input: ResolveInput): World {
     }
     return null;
   };
-  // Whether a definition a value names holds a function: true for one
-  // that is not a property typed by a name, and for a property whose named
-  // type leads to a function type; false when it leads to a class, an
-  // interface or an object type; null when the graph cannot tell.
+  // Whether a value of a named type can be called: true when the name leads
+  // to a function type or to an interface with a call signature, its own or
+  // one it extends; false when it leads to a class, another interface or an
+  // object type; null when the graph cannot tell. Each type is judged once.
+  const callableMemo = new Map<string, boolean | null>();
+  const canBeCalled = (file: string, t: TypeRef, depth = 0): boolean | null => {
+    const v = typeValue(file, t);
+    const target = v?.v === "sym" && v.ids.length === 1 ? defById.get(v.ids[0] as string) : undefined;
+    if (!target || depth >= MAX_DEPTH) return null;
+    if (target.kind !== "type") return false;
+    if (target.results) return true;
+    const kept = callableMemo.get(target.id);
+    if (kept !== undefined) return kept;
+    callableMemo.set(target.id, null); // a type that names itself
+    let out: boolean | null = null;
+    if (target.iface) {
+      const bases = target.bases.map((b) => canBeCalled(target.file, b, depth + 1));
+      out = bases.includes(true) || (bases.includes(null) ? null : false);
+    } else if (target.alias && !target.alias.parts) out = target.alias.fields ? false : canBeCalled(target.file, target.alias, depth + 1);
+    callableMemo.set(target.id, out);
+    return out;
+  };
+  // Whether a definition a value names holds a function: any but a property
+  // typed by a name that leads to no function.
   const holdsFunction = (id: string): boolean | null => {
     const def = defById.get(id);
-    if (!def?.signature) return true;
-    let v = typeValue(def.file, def.signature);
-    for (let hops = 0; hops < MAX_DEPTH; hops++) {
-      const target = v?.v === "sym" && v.ids.length === 1 ? defById.get(v.ids[0] as string) : undefined;
-      if (!target) return null;
-      if (target.kind !== "type" || target.iface) return false;
-      if (target.results) return true;
-      if (!target.alias || target.alias.parts) return null;
-      if (target.alias.fields) return false;
-      v = typeValue(target.file, target.alias);
-    }
-    return null;
+    return def?.signature ? canBeCalled(def.file, def.signature) : true;
   };
   // What `t` reads on a called definition: its declared result, or with
   // `callback` the declared type of a parameter of a function it takes.
@@ -3992,7 +4009,8 @@ export function createWorld(input: ResolveInput): World {
     // of the graph, and has no edge to it nor to a member of it: it may name
     // the type where no rule reads it. One unknown per such import, its
     // candidates the type's definitions, so `references` of the type says
-    // its list may be short and names the file. A re-export is no use.
+    // its list may be short and names the file. A re-export is no use, by one
+    // statement or by two (`import type { T }`, then `export type { T }`).
     const unread = new Map<string, Map<string, UnknownSite>>(); // file to class key to its unknown
     const unresolved = new Set(budgetFiles); // already an unknown of its own
     for (const { path, facts: f } of input.files) {
@@ -4000,6 +4018,7 @@ export function createWorld(input: ResolveInput): World {
       for (const imp of f.imports) {
         if (imp.reexport || imp.scoped || imp.star) continue;
         for (const n of imp.names) {
+          if (n.exportedOnly) continue;
           const k = typeKey(path, "js", { name: n.local, qualifier: null, line: imp.line, column: imp.column }, 0, true);
           if (k === null || k === "ext") continue;
           const ids = (classes.get(k.key)?.ids ?? []).filter((id) => {

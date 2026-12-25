@@ -446,6 +446,8 @@ export function runDifferences(a, b) {
   same("stated intent (the case's title and body given to the reviewer)", intentOf(a), intentOf(b));
   // None: each case's review.stages decided, as before the flag.
   same("review mode (--stages)", a.review?.stages ?? null, b.review?.stages ?? null);
+  // None: the reviewer's default effort applied, as before the flag.
+  same("reviewer effort (--reviewer-effort)", a.review?.effort ?? null, b.review?.effort ?? null);
   same("review timeout in seconds", a.review?.timeoutSeconds, b.review?.timeoutSeconds);
   same("cases", [...(a.cases ?? [])].sort(), [...(b.cases ?? [])].sort());
   same("repeats", a.repeat, b.repeat);

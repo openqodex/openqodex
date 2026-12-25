@@ -348,7 +348,11 @@ export function references(s: Session, req: Request, tiers: ReadonlySet<Tier>): 
     }
     const w = walk as Walk;
     const target = candidate(g, n, 1);
-    if (!w.run(budget)) return stoppedAt({ ...base, target }, w.items, w.pending(), w.pending().length);
+    const whole = w.run(budget);
+    // A Go type or a Python class matched by its methods alone never names
+    // the type: `implementers` lists it.
+    const items = w.items.filter((i) => i.site.evidence !== "method-set");
+    if (!whole) return stoppedAt({ ...base, target }, items, w.pending(), w.pending().length);
     const reasons: string[] = [];
     const causes: Record<string, number | null> = {};
     const skipped = notReadIn(g, g.projectOf(n.file));
@@ -365,7 +369,7 @@ export function references(s: Session, req: Request, tiers: ReadonlySet<Tier>): 
     }
     const unknown = withFloor(base, reasons, causes);
     if (unread.length > 0) unknown.examples = unread.slice(0, 5).map(toImpactUnknown);
-    return listing({ ...base, target, counts: counts(w.items), unknown }, w.items);
+    return listing({ ...base, target, counts: counts(items), unknown }, items);
   };
 }
 
@@ -492,7 +496,14 @@ function heldBy(g: Graph, sum: ReturnType<typeof detectImpact>, hop: (e: HopEdge
     if (!w) {
       w = detectImpact(g, { files: [{ path: holder.file, status: "modified", oldPath: null, binary: false }], coverage: new Map([[holder.file, new LineSet().add(holder.startLine)]]) }, frameworkCallerGaps);
       walks.set(holder.id, w);
-      for (const x of w.unknown.seeds) if (x.seed === holder.id) for (const r of x.reasons) reasons.push(`callers of ${holder.name}, which holds the changed code: ${r}`);
+      const holderGen = w.unknown.general ?? [];
+      for (const x of w.unknown.seeds) if (x.seed === holder.id) {
+        for (const r of x.reasons) reasons.push(`callers of ${holder.name}, which holds the changed code: ${r}`);
+        for (const idx of x.general ?? []) {
+          const text = holderGen[idx];
+          if (text !== undefined) reasons.push(`callers of ${holder.name}, which holds the changed code: ${text}`);
+        }
+      }
       for (const c of w.cuts) if (LISTED_CUTS.has(c.by)) reasons.push(`callers of ${holder.name}, which holds the changed code: ${c.note}`);
       gaps.push(...impactGaps(g, { ...w, unknown: { ...w.unknown, seeds: w.unknown.seeds.filter((x) => x.seed === holder.id) } }));
     }
@@ -556,7 +567,7 @@ export function impact(s: Session, req: Request, extra: Extra): Job | Answer {
         counts: counts(lastSites.map((site) => ({ site }))),
         unknown: {
           floor: sum.unknown.floor || cutNotes.length > 0 || held.reasons.length > 0,
-          reasons: [...new Set([...sum.unknown.seeds.flatMap((x) => x.reasons), ...cutNotes, ...held.reasons, ...(sum.status === "partial" ? sum.reasons : [])])],
+          reasons: [...new Set([...sum.unknown.seeds.flatMap((x) => x.reasons), ...(sum.unknown.general ?? []), ...cutNotes, ...held.reasons, ...(sum.status === "partial" ? sum.reasons : [])])],
           causes: sum.unknown.causes,
           examples: sum.unknown.near.slice(0, 5),
           ...gapsField(joinGaps(impactGaps(g, sum), held.gaps, sum.status === "partial" ? partialGaps(g) : [])),

@@ -462,7 +462,7 @@ function groupLabel(e, g) {
   const split = `${e.split} split${e.splitHash ? ` ${e.splitHash.slice(0, 8)}` : ""}${e.subset ? `, subset ${e.subset}` : ""}`;
   if (e.mode === "scan") return `${e.suite}, ${split}, scanner-only (no reviewer), ${e.path} path, scan rules version ${e.rulesVersion}`;
   const rules = e.rulesVersion === null || e.rulesVersion === undefined ? "legacy rules (each run scored by its own scorer)" : `rules version ${e.rulesVersion}`;
-  return `${e.suite}, ${split}, ${e.mode}, ${e.path} path, ${g.reviewer} (${g.model}), ${g.config}, ${rules}`;
+  return `${e.suite}, ${split}, ${e.mode}, ${e.path} path, ${g.reviewer} (${g.model}), ${g.config}, ${rules}${e.effort ? `, effort ${e.effort}` : ""}`;
 }
 
 function row(e, config, current) {

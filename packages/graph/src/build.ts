@@ -33,7 +33,7 @@ import type { ChangedFile } from "./changes/exports.js";
 import { goModule, LOCKFILE_BYTES, MANIFEST_BYTES } from "./discovery/manifests.js";
 import { discoverProjects } from "./discovery/projects.js";
 import { traceReads } from "./discovery/trace.js";
-import { keptName } from "./frameworks/shared/kept.js";
+import { keptName, keysAt } from "./frameworks/shared/kept.js";
 import type { ProjectModel } from "./discovery/projects.js";
 import { EXTRACTOR_VERSION, extract } from "./extract.js";
 import { ambientOf } from "./types.js";
@@ -53,7 +53,8 @@ import { RepoReader } from "./safe-fs.js";
 import { NEXT, gap, namesReached } from "./gap.js";
 import { INDEX_FORMAT, readIndex, serializeModel, writeIndex } from "./store/graph-files.js";
 import type { GraphStore } from "./store/types.js";
-import type { DefFact, FileFacts, Graph, GraphEdge, GraphNode, Lang, NotRead, UnknownSite } from "./types.js";
+import type { DefFact, FileFacts, Graph, GraphEdge, GraphNode, Lang, NotRead, UnknownSite, UnreadSearch } from "./types.js";
+import { MAX_SEARCH_MS, SEARCH_MS, searchUnread, symbolsToAsk } from "./unread.js";
 
 export { langOf };
 
@@ -98,6 +99,8 @@ export type BuildArgs = {
   // set. A test sets it, so where the search ends does not depend on the
   // machine.
   maxOrderMs?: number;
+  // The longest the per-symbol text search of unread files may take, in ms.
+  maxSearchMs?: number;
   maxFiles?: number;
   maxFileBytes?: number;
   maxHeapMb?: number;
@@ -301,9 +304,9 @@ class Parsers {
       if (frameworks) facts.frameworks = frameworks;
       if (facts.unread && facts.unread.length > 0) {
         const spans = errorLineSpans(tree);
-        const scrubbed = scrubUnreadFacts(facts, spans, false) as FileFacts;
-        if (typeof scrubbed.defaultExport === "string") scrubbed.defaultExport = keptName(scrubbed.defaultExport);
-        return scrubbed;
+        const keys = keysAt(content, (line) => lineInSpans(line, spans));
+        if (keys.size > 0) dropNames(facts, spans, keys);
+        return scrubUnreadFacts(facts, spans, keys, false) as FileFacts;
       }
       return facts;
     } finally {
@@ -342,20 +345,34 @@ function lineInSpans(line: number, spans: readonly [number, number][]): boolean 
   return false;
 }
 
+// Take out of `keys` each word the code outside the unread regions uses as a
+// name: a fact on a line of its own there holds it (a definition, a call).
+function dropNames(value: unknown, spans: readonly [number, number][], keys: Set<string>): void {
+  if (value === null || typeof value !== "object") return;
+  const rec = value as Record<string, unknown>;
+  const clean = typeof rec.line === "number" && !lineInSpans(rec.line, spans);
+  for (const v of Object.values(rec)) {
+    if (typeof v !== "string") dropNames(v, spans, keys);
+    else if (clean) keys.delete(v);
+  }
+}
+
 // Replace key-shaped runs in strings and object keys of facts created inside
 // unread syntax regions (e.g. an unclosed string containing an API key), while
 // keeping clean identifiers outside those error spans intact and leaving
-// bodyHash untouched because 16 hex digits look key-shaped.
-function scrubUnreadFacts(value: unknown, spans: readonly [number, number][], inError: boolean): unknown {
-  if (typeof value === "string") return inError ? keptName(value) : value;
-  if (Array.isArray(value)) return value.map((item) => scrubUnreadFacts(item, spans, inError));
+// bodyHash untouched because 16 hex digits look key-shaped. A run written
+// inside those regions (`only`) goes from every fact: a file's list of names
+// has no line, and a definition's field or parameter has the line it starts on.
+function scrubUnreadFacts(value: unknown, spans: readonly [number, number][], only: ReadonlySet<string>, inError: boolean): unknown {
+  if (typeof value === "string") return keptName(value, inError ? undefined : only);
+  if (Array.isArray(value)) return value.map((item) => scrubUnreadFacts(item, spans, only, inError));
   if (value !== null && typeof value === "object") {
     const rec = value as Record<string, unknown>;
     const nextInError = inError || (typeof rec.line === "number" && lineInSpans(rec.line, spans));
     const out: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(rec)) {
-      const nextKey = !nextInError || k === "bodyHash" ? k : keptName(k);
-      out[nextKey] = k === "bodyHash" ? v : scrubUnreadFacts(v, spans, nextInError);
+      if (k === "bodyHash") out[k] = v;
+      else out[keptName(k, nextInError ? undefined : only)] = scrubUnreadFacts(v, spans, only, nextInError);
     }
     return out;
   }
@@ -488,8 +505,11 @@ export async function buildGraph(args: BuildArgs): Promise<Graph> {
   };
   const overBudget = () => now() > deadline;
   // Reading files stops at this deadline; resolution and the stages after it run to the budget's.
+  const hasChange = (args.files?.length ?? 0) > 0 || args.base !== undefined;
+  let eligible = 0;
   let filesRead = 0;
-  const readDeadline = () => deadline - Math.max(filesRead * RESOLVE_MS, budgetMs * RESOLVE_SHARE);
+  const searchReserve = () => (hasChange ? Math.min(args.maxSearchMs ?? MAX_SEARCH_MS, budgetMs * 0.1, SEARCH_MS * Math.max(0, eligible - filesRead)) : 0);
+  const readDeadline = () => deadline - Math.max(filesRead * RESOLVE_MS, budgetMs * RESOLVE_SHARE) - searchReserve();
   const overRead = () => now() > readDeadline();
   const reasons: string[] = [];
   if (!store && args.storeRefused) reasons.push(`the graph folder is not used: ${args.storeRefused}`);
@@ -510,7 +530,7 @@ export async function buildGraph(args: BuildArgs): Promise<Graph> {
   for (const f of inv.all) if (f.endsWith("__init__.py") && langOf(f) !== null) known.add(f);
   for (const f of inv.tooBig) notRead.push({ file: f, reason: "size" });
   for (const f of inv.unreadable) notRead.push({ file: f, reason: "unreadable" });
-  const eligible = inv.entries.length + inv.tooBig.length + inv.unreadable.length;
+  eligible = inv.entries.length + inv.tooBig.length + inv.unreadable.length;
   const unreadLanguages = unreadList(inv.unread);
   // The change first, then everything else in git's order. When the parse
   // cap or the time budget may stop reading the rest, the files that name
@@ -844,7 +864,7 @@ export async function buildGraph(args: BuildArgs): Promise<Graph> {
     stage("frameworks");
 
     // ---------- removed, moved and the export surface ----------
-    const removed = removedSymbols(args.base?.files ?? [], baseFacts, resolved);
+    const removed = removedSymbols(args.base?.files ?? [], baseFacts, inputs, resolved);
     let exportsDiff: ImpactExportChange[] = [];
     if (args.base && args.base.files.length > 0 && !overBudget() && !overHeap()) {
       const compared = await compareWorlds({
@@ -900,6 +920,25 @@ export async function buildGraph(args: BuildArgs): Promise<Graph> {
         const p = projectOf(u.file);
         valueCalls.set(p, (valueCalls.get(p) ?? 0) + 1);
       }
+    }
+
+    // ---------- the text of the files not read ----------
+    let unreadSearch: UnreadSearch | undefined;
+    if (notRead.length > 0 && hasChange) {
+      const stopAt = Math.min(now() + (args.maxSearchMs ?? MAX_SEARCH_MS), deadline);
+      const changed = new Set([...firstSet, ...(args.base?.files ?? []).map((f) => f.path)]);
+      unreadSearch = searchUnread({
+        files: notRead.map((n) => n.file).filter((f) => !gone.has(f)),
+        asked: symbolsToAsk(changed, resolved, removed, graphIn),
+        read: [
+          ...inputs.map((i) => ({ file: i.path, snapshot: "current" as const, facts: i.facts })),
+          ...[...baseFacts.values()].map((b) => ({ file: b.file, snapshot: "base" as const, facts: b.facts })),
+        ],
+        reader,
+        now,
+        stopAt,
+      });
+      stage("unread");
     }
 
     const tooBig = inv.tooBig.length;
@@ -1005,6 +1044,7 @@ export async function buildGraph(args: BuildArgs): Promise<Graph> {
       projectOf,
       exportChanges: exportsDiff,
       frameworks,
+      ...(unreadSearch ? { unreadSearch } : {}),
       digest,
       status: {
         status: skipped > 0 || removalUnchecked > 0 || resolved.budgetFiles.length > 0 || resolved.escapesCut || budgetStopped || heapStopped || hidingGaps.length > 0 ? "partial" : "ok",
@@ -1133,9 +1173,16 @@ export async function buildGraph(args: BuildArgs): Promise<Graph> {
 // owner and name, or else exactly one definition with the same body under
 // another name (moved and renamed). impact.ts drops the move while a call
 // site still reaches the old place.
-function removedSymbols(files: ChangedFile[], baseDefs: Map<string, { file: string; facts: FileFacts }>, resolved: Resolved): Map<string, GraphNode[]> {
+function removedSymbols(files: ChangedFile[], baseDefs: Map<string, { file: string; facts: FileFacts }>, inputs: readonly FileInput[], resolved: Resolved): Map<string, GraphNode[]> {
   const keyOf = (n: GraphNode) => `${n.kind}\0${ownerOf(n.id)}\0${n.name}`;
   const baseKey = (d: DefFact) => `${d.kind}\0${d.owner ?? ""}\0${d.name}`;
+  // A definition held by a callback has no owner to tell it from one at the
+  // top of the file (`load` in a route handler, and `load`). Only its own
+  // scope can name it, so it never stands in for the one other code names.
+  const changed = new Set(files.map((f) => f.path));
+  const held = new Set<string>();
+  for (const i of inputs) if (changed.has(i.path)) for (const d of i.facts.defs) if (d.owner === null && !d.topLevel) held.add(symbolId(i.path, d));
+  const standsIn = (d: DefFact, n: GraphNode) => !d.topLevel || !held.has(n.id);
   // Definitions the change added: in an added file, and in any other changed
   // file those its base version did not have. A file whose base version was
   // not read gained nothing that can be known.
@@ -1156,22 +1203,22 @@ function removedSymbols(files: ChangedFile[], baseDefs: Map<string, { file: stri
   const removed = new Map<string, GraphNode[]>();
   for (const [path, base] of baseDefs) {
     const renamed = base.file !== path;
-    const now = new Map<string, GraphNode>();
-    for (const n of resolved.defsByFile.get(path) ?? []) if (!now.has(keyOf(n))) now.set(keyOf(n), n);
+    const now = new Map<string, GraphNode[]>();
+    for (const n of resolved.defsByFile.get(path) ?? []) (now.get(keyOf(n)) ?? now.set(keyOf(n), []).get(keyOf(n)))?.push(n);
     const gone: GraphNode[] = [];
     for (const d of base.facts.defs) {
       // A function written in place is no symbol another file names: never a removed one.
       if (d.inlineIn !== undefined) continue;
-      let to = now.get(baseKey(d));
+      let to = now.get(baseKey(d))?.find((n) => standsIn(d, n));
       if (to && !renamed) continue;
       let byBody = false;
       if (!to) {
-        const elsewhere = (gained.get(baseKey(d)) ?? []).filter((n) => n.file !== path);
+        const elsewhere = (gained.get(baseKey(d)) ?? []).filter((n) => n.file !== path && standsIn(d, n));
         if (new Set(elsewhere.map((n) => n.file)).size === 1) to = elsewhere[0];
       }
       if (!to && d.bodyHash) {
         // The same body under another name: one definition in one file only.
-        const same = (gainedBody.get(d.bodyHash) ?? []).filter((n) => n.kind === d.kind && n.name !== d.name);
+        const same = (gainedBody.get(d.bodyHash) ?? []).filter((n) => n.kind === d.kind && n.name !== d.name && standsIn(d, n));
         if (same.length === 1) {
           to = same[0];
           byBody = true;

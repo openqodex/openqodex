@@ -27,6 +27,7 @@ import { getChange } from "@openqodex/core";
 import { buildGraph, detectImpact } from "../src/index.js";
 import type { Graph } from "../src/index.js";
 import { RESOLVE_MS, RESOLVE_SHARE } from "../src/build.js";
+import { MAX_SEARCH_MS, SEARCH_MS } from "../src/unread.js";
 import { commitAll, makeRepo, writeFiles } from "./helpers.js";
 import { removeTempDirs } from "../../../tests/temp-dirs.mjs";
 
@@ -85,7 +86,8 @@ describe("a build cut short while it reads files", () => {
     expectCaughtAndSaid(built);
     // Few files: the floor, a share of the budget, is the larger reserve.
     expect(counted(graph) * RESOLVE_MS).toBeLessThan(BUDGET_MS * RESOLVE_SHARE);
-    const floorAt = BUDGET_MS * (1 - RESOLVE_SHARE);
+    const unreadReserve = Math.min(MAX_SEARCH_MS, BUDGET_MS * 0.1, SEARCH_MS * Math.max(0, graph.status.eligibleFiles - counted(graph)));
+    const floorAt = BUDGET_MS * (1 - RESOLVE_SHARE) - unreadReserve;
     expect(readEnd(graph)).toBeGreaterThanOrEqual(floorAt);
     expect(readEnd(graph)).toBeLessThan(floorAt + 60);
   }, 60_000);
@@ -96,9 +98,10 @@ describe("a build cut short while it reads files", () => {
     expectCaughtAndSaid(built);
     // Many files: the time kept per file read is the larger reserve.
     const reserve = counted(graph) * RESOLVE_MS;
+    const unreadReserve = Math.min(MAX_SEARCH_MS, BUDGET_MS * 0.1, SEARCH_MS * Math.max(0, graph.status.eligibleFiles - counted(graph)));
     expect(reserve).toBeGreaterThan(BUDGET_MS * RESOLVE_SHARE * 1.5);
-    expect(readEnd(graph)).toBeGreaterThanOrEqual(BUDGET_MS - reserve);
-    expect(readEnd(graph)).toBeLessThan(BUDGET_MS - reserve + 20);
+    expect(readEnd(graph)).toBeGreaterThanOrEqual(BUDGET_MS - reserve - unreadReserve);
+    expect(readEnd(graph)).toBeLessThan(BUDGET_MS - reserve - unreadReserve + 20);
   }, 60_000);
 
   it("says reading stopped early, not that the budget ran out, when the rest finished in time (6)", async () => {

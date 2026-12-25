@@ -14,6 +14,13 @@
 //     taken for a type of the repository of the same name.
 //  5. A file that imports the type and has no row for it says nothing: the
 //     list reads as whole (floor false) when a use may be missing.
+//  6. A file that imports the type only to export it again
+//     (`import type { T }; export type { T }`) is said to hide a use, though
+//     `export type { T } from` is not (issue #383); or one that exports it
+//     again and also uses it where the graph does not read is no longer said to.
+//  7. A Go type or a Python class that has the methods of an interface or a
+//     Protocol and never names it is listed (issue #384), or one that does
+//     name it is dropped with it.
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { buildGraph } from "../src/index.js";
 import type { Graph } from "../src/index.js";
@@ -124,6 +131,19 @@ const files: Record<string, string> = {
   "src/unused.ts": ['import type { ISessionStore } from "./index";', "", "export const unused = 1;", ""].join("\n"),
 };
 
+// Files that import a type only to export it again, by each form.
+const again: Record<string, string> = {
+  "src/store.ts": "export interface ISessionStore {\n  get(id: string): string;\n}\n",
+  "src/same.ts": 'import type { ISessionStore } from "./store";\nexport type { ISessionStore };\n',
+  "src/renamed.ts": 'import type { ISessionStore as S } from "./store";\nexport type { S as Store };\n',
+  "src/default.ts": 'import type { ISessionStore } from "./store";\nexport default ISessionStore;\n',
+  "src/state.ts": "export enum State {\n  On,\n}\n",
+  // Exported again, and a member of it read, which the graph does not record.
+  "src/reads.ts": 'import { State } from "./state";\nexport { State };\nexport const first = () => State.On;\n',
+  // Exported again only; a comment that names State is no use of it.
+  "src/only.ts": '// State, for older imports.\nimport { State } from "./state";\nexport { State };\n',
+};
+
 describe("references of a TypeScript type", () => {
   let s: Session;
   let graph: Graph;
@@ -183,5 +203,56 @@ describe("references of a TypeScript type", () => {
     expect(text).toMatch(/src\/unused\.ts/);
     // Only the file with no row is named.
     for (const f of ["src/deps.ts", "src/input.ts", "src/registry.ts", "src/holder.ts", "src/memory.ts", "src/generic.ts", "src/fn.ts"]) expect(text).not.toContain(f);
+  });
+
+  it("takes an import that is only exported again for no hidden use (6)", async () => {
+    const g = await buildGraph({ repoRoot: makeRepo(again), store: null });
+    const a = query({ ...s, graph: g }, { apiVersion: 1, kind: "references", target: { id: symbol(g, "src/store.ts", "ISessionStore") } }) as Answer;
+    expect(a.error).toBeNull();
+    expect(a.unknown.reasons).toEqual([]);
+    expect(a.unknown.floor).toBe(false);
+  });
+
+  it("still names a file that exports the type again and may use it too (6)", async () => {
+    const g = await buildGraph({ repoRoot: makeRepo(again), store: null });
+    const a = query({ ...s, graph: g }, { apiVersion: 1, kind: "references", target: { id: symbol(g, "src/state.ts", "State") } }) as Answer;
+    expect(a.unknown.floor).toBe(true);
+    expect(a.unknown.reasons.join(" ")).toContain("src/reads.ts");
+    expect(a.unknown.reasons.join(" ")).not.toContain("src/only.ts");
+  });
+});
+
+describe("references of a type matched by its methods", () => {
+  const ask = async (repo: Record<string, string>, kind: "references" | "implementers", file: string, name: string): Promise<string[]> => {
+    const g = await buildGraph({ repoRoot: makeRepo(repo), store: null });
+    const a = query({ graph: g, generation: "refs-shape", treeSha: null, builtAt: null, laterEditsKnown: false }, { apiVersion: 1, kind, target: { id: symbol(g, file, name) } } as Request) as Answer;
+    expect(a.error).toBeNull();
+    const items = a.items as Item[];
+    // The counts are of the rows shown.
+    expect(a.counts).toEqual({ certain: items.filter((i) => i.site.tier === "certain").length, likely: items.filter((i) => i.site.tier === "likely").length, possible: items.filter((i) => i.site.tier === "possible").length });
+    return items.map((i) => `${i.site.file}:${i.site.line} ${i.kind}`).sort();
+  };
+  const go: Record<string, string> = {
+    "go.mod": "module example.com/app\n\ngo 1.22\n",
+    "store/repo.go": "package store\n\ntype Repo interface {\n\tFind(id string) string\n}\n\ntype Wide interface {\n\tRepo // embeds\n\tClose()\n}\n",
+    "impl/mem.go": "package impl\n\ntype Mem struct{} // shape\n\nfunc (m Mem) Find(id string) string { return id }\n",
+    "app/run.go": 'package app\n\nimport "example.com/app/store"\n\nfunc Run(r store.Repo) string { // param\n\treturn r.Find("a")\n}\n',
+  };
+  const python: Record<string, string> = {
+    "store/__init__.py": "",
+    "store/repo.py": "from typing import Protocol\n\n\nclass Repo(Protocol):\n    def find(self, id: str) -> str: ...\n",
+    "store/mem.py": "class MemRepo:  # shape\n    def find(self, id: str) -> str:\n        return id\n",
+    "store/sql.py": "from store.repo import Repo\n\n\nclass SqlRepo(Repo):  # named\n    def find(self, id: str) -> str:\n        return id\n",
+    "store/run.py": 'from store.repo import Repo\n\n\ndef run(repo: Repo) -> str:  # param\n    return repo.find("a")\n',
+  };
+
+  it("lists in Go only the places that name the interface, and leaves the match to implementers (7)", async () => {
+    expect(await ask(go, "references", "store/repo.go", "Repo")).toEqual([`${at(go, "app/run.go", "// param")} uses_type`, `${at(go, "store/repo.go", "// embeds")} inherits`]);
+    expect(await ask(go, "implementers", "store/repo.go", "Repo")).toContain(`${at(go, "impl/mem.go", "// shape")} implements`);
+  });
+
+  it("lists in Python only the places that name the Protocol, and leaves the match to implementers (7)", async () => {
+    expect(await ask(python, "references", "store/repo.py", "Repo")).toEqual([`${at(python, "store/run.py", "# param")} uses_type`, `${at(python, "store/sql.py", "# named")} inherits`]);
+    expect(await ask(python, "implementers", "store/repo.py", "Repo")).toContain(`${at(python, "store/mem.py", "# shape")} implements`);
   });
 });

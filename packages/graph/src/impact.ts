@@ -20,7 +20,7 @@ import { dirname } from "node:path";
 import type { Change, ImpactCut, ImpactEdge, ImpactKind, ImpactPath, ImpactSummary, ImpactSymbol, ImpactUnknown } from "@openqodex/core";
 import { langOf } from "./capture/inventory.js";
 import { frameworkImpact } from "./frameworks/impact.js";
-import type { DispatchSite, Family, Graph, GraphEdge, GraphNode, HotSymbol, Miss, Place, UnknownSite } from "./types.js";
+import type { DispatchSite, Family, Graph, GraphEdge, GraphNode, HotSymbol, Miss, Place, UnknownSite, UnreadSkipReason } from "./types.js";
 import { ESCAPES_CUT, ESCAPES_CUT_MEMORY, NO_ESCAPES, familyOf } from "./types.js";
 import { NEXT, gapPlace, namesReached } from "./gap.js";
 import type { GapPlace } from "./gap.js";
@@ -420,12 +420,45 @@ export function floorReasons(graph: Graph, seed: { id: string; name: string; fil
 // to a callee that calls it): such a floor may hide a caller anywhere.
 // `gaps`: each place the graph gave up that reaches the seed, with what
 // to check there, at most GAPS_SHOWN; the reasons hold the counts.
-export type Floor = { reasons: string[]; places: { file: string; line: number | null }[] | null; gaps: GapPlace[] };
+export type Floor = {
+  reasons: string[];
+  general: ReadonlySet<string>;
+  unread: { files: string[]; total: number } | null;
+  places: { file: string; line: number | null }[] | null;
+  gaps: GapPlace[];
+};
 export const GAPS_SHOWN = 20;
 export const WALK_CUT = "the walk was cut at it";
 
+const UNREAD_SUMMARY_FILES = 20;
+const UNREAD_INLINE_FILES = 5;
+
+const SKIP_CAUSE_LABEL: Record<UnreadSkipReason, string> = {
+  time: "over the search's time limit",
+  size: "over 16 MB",
+  unreadable: "not readable",
+  encoding: "not plain text",
+};
+
+// The unread files that write a name of a symbol, the likeliest caller first: its own language, its
+// own name before one it is exported under, code before tests, the nearest folder, then the path.
+function orderUnread(graph: Graph, seedFile: string, family: Family | null, files: string[], own: ReadonlyMap<string, boolean>): string[] {
+  const rank = (f: string) => [familyAt(graph, f) === family, own.get(f) === true, !isTestPath(f)].reduce((n, yes) => n * 2 + Number(!yes), 0);
+  return files.sort((a, b) => rank(a) - rank(b) || distance(seedFile, a) - distance(seedFile, b) || a.localeCompare(b));
+}
+
+// Route files the graph did not read whose gap reaches past the file itself.
+function unreadRouteFiles(graph: Graph, family: Family | null): string[] {
+  const routes = new Set<string>();
+  for (const u of graph.frameworks?.unknowns ?? []) if (u.cause === "file-not-parsed" && u.affects.includes("handles") && !("file" in u.scope) && u.site) routes.add(u.site.file);
+  return [...routes].filter((f) => familyAt(graph, f) === family && graph.status.notRead.some((n) => n.file === f));
+}
+
+const fmtCount = (n: number): string => n.toLocaleString("en-US");
+
 export function floorOf(graph: Graph, seed: { id: string; name: string; file: string; kind?: ImpactKind | undefined }, cutAt: ReadonlySet<string>): Floor {
   const reasons: string[] = [];
+  const general = new Set<string>();
   let places: Floor["places"] = [];
   const gaps: GapPlace[] = [];
   const seen = new Set<string>();
@@ -440,9 +473,14 @@ export function floorOf(graph: Graph, seed: { id: string; name: string; file: st
   };
   // A gap at a place a reason names, made here: an escape, a file not read.
   const sayAt = (cause: string, p: { file: string; line: number }, next: string) => said([{ cause: cause as UnknownSite["cause"], file: p.file, line: p.line, next }]);
-  const why = (reason: string, at: readonly { file: string; line: number | null }[] | null) => {
+  const why = (reason: string, at: readonly { file: string; line: number | null }[] | null, isGeneral = false) => {
     reasons.push(reason);
+    if (isGeneral) general.add(reason);
     places = places && at ? [...places, ...at.map((p) => ({ file: p.file, line: p.line }))] : null;
+  };
+  const whyFirst = (reason: string) => {
+    reasons.unshift(reason);
+    places = null;
   };
   // A count of calls with its first place knows every place only when it is one.
   const only = (p: Place & { count: number }) => (p.count === 1 ? [p] : null);
@@ -457,7 +495,7 @@ export function floorOf(graph: Graph, seed: { id: string; name: string; file: st
   const projectValues = (): boolean => {
     const values = graph.valueCalls.get(project) ?? 0;
     if (values > 0) said(reachOf(graph).values.get(project) ?? []);
-    if (values > 0) why(`${values} ${values === 1 ? "call goes" : "calls go"} through a value (a callback or a computed member) in ${project === "" ? "the repository root project" : project}, and could reach it${valuesHold(reachOf(graph).values.get(project) ?? [])}`, null);
+    if (values > 0) why(`${values} ${values === 1 ? "call goes" : "calls go"} through a value (a callback or a computed member) in ${project === "" ? "the repository root project" : project}, and could reach it${valuesHold(reachOf(graph).values.get(project) ?? [])}`, null, true);
     return values > 0;
   };
   if (kind !== "function" && kind !== "method") {
@@ -497,7 +535,7 @@ export function floorOf(graph: Graph, seed: { id: string; name: string; file: st
     if (any && family === "js" && (x.offered.has(seed.id) || removed)) {
       for (const p of x.loadAny) sayAt("dynamic", p, p.why === "load" ? NEXT.computedLoad : NEXT.runtimeCode);
       const more = x.loadAny.length > 1 ? ` (and ${x.loadAny.length - 1} more ${x.loadAny.length === 2 ? "place" : "places"})` : "";
-      why(any.why === "load" ? `a module loaded by a computed path at ${at(any)}${more} may be any module of the repository` : `code built at run time at ${at(any)}${more} can load any module of the repository`, null);
+      why(any.why === "load" ? `a module loaded by a computed path at ${at(any)}${more} may be any module of the repository` : `code built at run time at ${at(any)}${more} can load any module of the repository`, null, true);
     }
     // A family with no checklist of its own (all but TypeScript and
     // JavaScript) keeps the rule it had, for its methods too: its reader
@@ -521,23 +559,58 @@ export function floorOf(graph: Graph, seed: { id: string; name: string; file: st
     const anyRead = kind === "method" && family === "js" ? x.members.get("js:*") : undefined;
     // A getter runs where it is read; a method taken by a read that passes its value on may run anywhere.
     if (anyRead) for (const p of anyRead.places ?? [anyRead]) sayAt("dynamic", p, NEXT.memberRead);
-    if (anyRead) why(`${anyRead.count} ${anyRead.count === 1 ? "read" : "reads"} by a computed key on a value that is no string, number or other primitive, first at ${at(anyRead)}, may run it (a getter) or take it as a value`, anyRead.passed ? null : (anyRead.places ?? null));
+    if (anyRead) why(`${anyRead.count} ${anyRead.count === 1 ? "read" : "reads"} by a computed key on a value that is no string, number or other primitive, first at ${at(anyRead)}, may run it (a getter) or take it as a value`, anyRead.passed ? null : (anyRead.places ?? null), true);
     if (kind === "method" && family && !kept) {
       const values = valueCallsOf(graph, family);
       if (values) said([values.first]);
-      if (values) why(`${values.count} ${values.count === 1 ? "call goes" : "calls go"} through a value (a callback or a computed member) in projects that can hold its objects, first at ${at(values)}${valuesHold(values.all)}`, only(values));
+      if (values) why(`${values.count} ${values.count === 1 ? "call goes" : "calls go"} through a value (a callback or a computed member) in projects that can hold its objects, first at ${at(values)}${valuesHold(values.all)}`, only(values), true);
     }
   }
   const unread = graph.status.notRead.filter((n) => graph.projectOf(n.file) === project);
-  const notRead = unread.length;
-  // A file not read, or whose calls were not resolved, may pass the function to any code too.
-  for (const n of unread) sayAt("file-not-parsed", { file: n.file, line: 0 }, NEXT.notRead);
-  if (notRead > 0) why(`${notRead} ${notRead === 1 ? "file" : "files"} of its project ${notRead === 1 ? "was" : "were"} not read`, null);
-  // A file of its language in another project may import it (a workspace
-  // package, a relative path): what a file not read imports is not known.
   const elsewhere = graph.status.notRead.filter((n) => graph.projectOf(n.file) !== project && (family === null || familyAt(graph, n.file) === family));
-  for (const n of elsewhere) sayAt("file-not-parsed", { file: n.file, line: 0 }, NEXT.notRead);
-  if (elsewhere.length > 0) why(`${elsewhere.length} ${elsewhere.length === 1 ? "file" : "files"} of its language in another project ${elsewhere.length === 1 ? "was" : "were"} not read`, null);
+  const search = graph.unreadSearch;
+  let namedIn: Floor["unread"] = null;
+  if (search?.asked.has(seed.id)) {
+    const files = [...unread, ...elsewhere].map((n) => n.file);
+    const searched = files.filter((f) => !search.skipped.has(f)).length;
+    const own = search.found.get(seed.id) ?? new Map<string, boolean>();
+    const found = orderUnread(graph, seed.file, family, files.filter((f) => own.has(f)), own);
+    const cannot = search.asked.get(seed.id) ?? null;
+    if (found.length > 0) namedIn = { files: found.slice(0, UNREAD_SUMMARY_FILES), total: found.length };
+    // The files to open come first among the places to check.
+    for (const f of [...found, ...files.filter((f) => cannot !== null || search.skipped.has(f))]) sayAt("file-not-parsed", { file: f, line: 0 }, NEXT.notRead);
+    const one = found.length === 1;
+    const listed = `${found.length > UNREAD_INLINE_FILES ? "the nearest: " : ""}${found.slice(0, UNREAD_INLINE_FILES).join(", ")}`;
+    if (cannot !== null && files.length > 0) {
+      const first = found.length > 0 ? `, but open first the ${fmtCount(found.length)} that ${one ? "contains" : "contain"} a name of it (${listed})` : "";
+      whyFirst(`${fmtCount(files.length)} unread ${files.length === 1 ? "file" : "files"} can reach it, and a text search cannot rule ${files.length === 1 ? "it" : "them"} out: ${cannot}${first}`);
+    } else if (found.length > 0) {
+      const of = searched === 1 ? "1 unread file that can reach it" : `${fmtCount(found.length)} of the ${fmtCount(searched)} unread files that can reach it`;
+      whyFirst(`${of} ${one ? "contains" : "contain"} the name \`${seed.name}\` or a name it is exported under (${listed}), so open ${one ? "it" : "them"} for a call or a renamed export`);
+    } else if (searched > 0) {
+      const none = searched === 1 ? "the 1 unread file searched does not contain" : `none of the ${fmtCount(searched)} unread files searched contains`;
+      why(`${none} the symbol's name, so a call there would be one that does not write it (computed, reflected, run by a library or a framework, or under a name the graph did not see)`, null, true);
+    }
+    const skips = new Map<UnreadSkipReason, number>();
+    for (const f of files) {
+      const cause = search.skipped.get(f);
+      if (cause) skips.set(cause, (skips.get(cause) ?? 0) + 1);
+    }
+    for (const [cause, count] of skips) why(`${fmtCount(count)} ${count === 1 ? "file was" : "files were"} not read and not searched for the symbol's name (${SKIP_CAUSE_LABEL[cause]})`, null, true);
+  } else {
+    // A file not read, or whose calls were not resolved, may pass the function to any code too.
+    for (const n of unread) sayAt("file-not-parsed", { file: n.file, line: 0 }, NEXT.notRead);
+    if (unread.length > 0) why(`${unread.length} ${unread.length === 1 ? "file" : "files"} of its project ${unread.length === 1 ? "was" : "were"} not read`, null, true);
+    // A file of its language in another project may import it (a workspace
+    // package, a relative path): what a file not read imports is not known.
+    for (const n of elsewhere) sayAt("file-not-parsed", { file: n.file, line: 0 }, NEXT.notRead);
+    if (elsewhere.length > 0) why(`${elsewhere.length} ${elsewhere.length === 1 ? "file" : "files"} of its language in another project ${elsewhere.length === 1 ? "was" : "were"} not read`, null, true);
+  }
+  const routes = kind === "function" || kind === "method" || kind === "class" ? unreadRouteFiles(graph, family) : [];
+  if (routes.length > 0) {
+    const more = routes.length > 3 ? ` and ${routes.length - 3} more` : "";
+    why(`${routes.length} route ${routes.length === 1 ? "file was" : "files were"} not read (${routes.slice(0, 3).join(", ")}${more}), and a route there can run a handler without writing its name`, null, true);
+  }
   const unresolvedFiles = unresolvedFilesOf(graph);
   const importers = graph.importers.get(seed.file) ?? [];
   const unresolvedBudget = importers.filter((e) => unresolvedFiles.get(e.from) === "budget");
@@ -550,7 +623,7 @@ export function floorOf(graph: Graph, seed: { id: string; name: string; file: st
   for (const g of graph.model.unreadable) {
     if (g.affects.length === 0 || (g.dir !== "" && !seed.file.startsWith(`${g.dir}/`))) continue;
     said([{ cause: "metadata-unreadable", file: g.file, line: 0, next: NEXT.metadata }]);
-    why(g.note, null);
+    why(g.note, null, true);
   }
   // Every other place the graph gave up that reaches the seed by its id,
   // its file or its project, one reason per cause.
@@ -566,20 +639,20 @@ export function floorOf(graph: Graph, seed: { id: string; name: string; file: st
     const count = mine.length + more.length;
     const first = (mine[0] ?? more[0]) as UnknownSite;
     const where = first.line > 0 ? `${first.file}:${first.line}` : first.file;
-    why(count === 1 ? `the graph gave up at ${where} (${cause}): ${first.note ?? "a call there may reach it"}` : `the graph gave up at ${count} places (${cause}) where a call may reach it, first at ${where}: ${first.note ?? "a call there may reach it"}`, null);
+    why(count === 1 ? `the graph gave up at ${where} (${cause}): ${first.note ?? "a call there may reach it"}` : `the graph gave up at ${count} places (${cause}) where a call may reach it, first at ${where}: ${first.note ?? "a call there may reach it"}`, null, mine.length === 0);
   }
   // A cut with no place of its own is said at the seed's definition.
   const self = { file: seed.file, line: graph.nodes.get(seed.id)?.startLine ?? 0 };
   if (cutAt.has(seed.id)) sayAt("fan-out-capped", self, NEXT.walkCut);
   if (cutAt.has(seed.id)) why(WALK_CUT, null);
   if (graph.escapes.missing) sayAt("unsupported-rule", self, NEXT.noEscapes);
-  if (graph.escapes.missing) why(NO_ESCAPES, null);
+  if (graph.escapes.missing) why(NO_ESCAPES, null, true);
   if (graph.escapes.cut) {
     const byMemory = graph.escapes.cutBy === "memory";
     sayAt(byMemory ? "memory" : "budget", self, byMemory ? NEXT.escapesCutMemory : NEXT.escapesCut);
-    why(byMemory ? ESCAPES_CUT_MEMORY : ESCAPES_CUT, null);
+    why(byMemory ? ESCAPES_CUT_MEMORY : ESCAPES_CUT, null, true);
   }
-  return { reasons, places, gaps };
+  return { reasons, general, unread: namedIn, places, gaps };
 }
 
 const gapKey = (g: GapPlace): string => `${g.cause}\u0000${g.file}\u0000${g.line}\u0000${g.next}`;
@@ -599,21 +672,34 @@ export function joinGaps(...lists: readonly GapPlace[][]): GapPlace[] {
 
 // A caller an answer walks through, its callers listed too, with its own
 // floor: one whose callers may be missing hides a row of the answer.
-export type Through = { name: string; file: string; line: number; reasons: readonly string[]; gaps: readonly GapPlace[] };
+// `reasons` holds symbol-specific reasons only; `general` holds shared limits.
+export type Through = { name: string; file: string; line: number; reasons: readonly string[]; general: readonly string[]; gaps: readonly GapPlace[] };
 
-// The floors of the callers an answer walks through, each reason naming
+// The floors of the callers an answer walks through, each symbol reason naming
 // its caller: at most GAPS_SHOWN reasons, the callers past them counted.
-export function throughFloors(floored: readonly Through[]): { reasons: string[]; gaps: GapPlace[] } {
+// General limits are returned once without repeating them per caller.
+export function throughFloors(floored: readonly Through[]): { reasons: string[]; general: string[]; gaps: GapPlace[] } {
   const reasons: string[] = [];
+  const general: string[] = [];
+  const seenGeneral = new Set<string>();
+  let withSymbol = 0;
   let shown = 0;
   for (const t of floored) {
-    if (reasons.length >= GAPS_SHOWN) break;
+    for (const g of t.general) {
+      if (!seenGeneral.has(g)) {
+        seenGeneral.add(g);
+        general.push(g);
+      }
+    }
+    if (t.reasons.length === 0) continue;
+    withSymbol++;
+    if (reasons.length >= GAPS_SHOWN) continue;
     shown++;
     for (const r of t.reasons) if (reasons.length < GAPS_SHOWN) reasons.push(`callers of \`${t.name}\` at ${t.file}:${t.line}, which this answer walks through, may be missing: ${r}`);
   }
-  const more = floored.length - shown;
+  const more = withSymbol - shown;
   if (more > 0) reasons.push(`${more} more ${more === 1 ? "caller" : "callers"} this answer walks through may have callers missing too; ask \`callers\` about each`);
-  return { reasons, gaps: joinGaps(...floored.map((t) => [...t.gaps])) };
+  return { reasons, general, gaps: joinGaps(...floored.map((t) => [...t.gaps])) };
 }
 
 // What may hide a caller of a symbol besides the gaps of the core graph:
@@ -624,7 +710,7 @@ export type ExtraFloor = (graph: Graph, file: string, id: string) => { reasons: 
 
 // Per seed of an impact walk, the floors of its first-hop callers, whose
 // callers the walk lists as the second hop. Each caller's floor is read once.
-export function impactThrough(graph: Graph, paths: readonly ImpactPath[], cutAt: ReadonlySet<string>, extra?: ExtraFloor): (seed: string) => { reasons: string[]; gaps: GapPlace[] } {
+export function impactThrough(graph: Graph, paths: readonly ImpactPath[], cutAt: ReadonlySet<string>, extra?: ExtraFloor): (seed: string) => { reasons: string[]; general: string[]; gaps: GapPlace[] } {
   const bySeed = new Map<string, Set<string>>();
   for (const p of paths) {
     const from = p.edges.length === 1 ? p.edges[0].from : null;
@@ -639,7 +725,9 @@ export function impactThrough(graph: Graph, paths: readonly ImpactPath[], cutAt:
     const m = graph.nodes.get(id);
     const f = m ? floorOf(graph, { id, name: m.name, file: m.file, kind: m.kind }, cutAt) : null;
     const x = m && extra ? extra(graph, m.file, id) : { reasons: [], gaps: [] };
-    const t = m && f && f.reasons.length + x.reasons.length > 0 ? { name: m.name, file: m.file, line: m.startLine, reasons: [...f.reasons, ...x.reasons], gaps: joinGaps(f.gaps, x.gaps) } : null;
+    const symReasons = f ? [...f.reasons.filter((r) => !f.general.has(r)), ...x.reasons] : [];
+    const genReasons = f ? f.reasons.filter((r) => f.general.has(r)) : [];
+    const t = m && f && symReasons.length + genReasons.length > 0 ? { name: m.name, file: m.file, line: m.startLine, reasons: symReasons, general: genReasons, gaps: joinGaps(f.gaps, x.gaps) } : null;
     floors.set(id, t);
     return t;
   };
@@ -871,11 +959,39 @@ export function detectImpact(graph: Graph, change: Pick<Change, "files" | "cover
   // What the graph could not see, per seed and near the change.
   // A caller the walk lists the callers of may have callers missing too.
   const through = impactThrough(graph, [...callers, ...possible], cutAt, extra);
+  const generalList: string[] = [];
+  const generalIndex = new Map<string, number>();
+  const generalId = (text: string): number => {
+    const got = generalIndex.get(text);
+    if (got !== undefined) return got;
+    const next = generalList.length;
+    generalList.push(text);
+    generalIndex.set(text, next);
+    return next;
+  };
   const seeds = [...touched, ...removed].map((id) => {
     const sym = symbols.get(id);
-    const own = sym ? [...floorReasons(graph, { id, name: sym.name, file: sym.file, kind: sym.kind }, cutAt), ...(extra ? extra(graph, sym.file, id).reasons : [])] : ["the symbol is not in the graph"];
-    const reasons = [...own, ...through(id).reasons];
-    return { seed: id, floor: reasons.length > 0, reasons };
+    if (!sym) return { seed: id, floor: true, reasons: ["the symbol is not in the graph"] };
+    const own = floorOf(graph, { id, name: sym.name, file: sym.file, kind: sym.kind }, cutAt);
+    const ownSym = own.reasons.filter((r) => !own.general.has(r));
+    const ownGen = own.reasons.filter((r) => own.general.has(r));
+    const extraReasons = extra ? extra(graph, sym.file, id).reasons : [];
+    const tr = through(id);
+    const reasons = [...ownSym, ...extraReasons, ...tr.reasons];
+    const ownGenSet = new Set(ownGen);
+    const genSet = new Set<number>();
+    for (const g of ownGen) genSet.add(generalId(g));
+    for (const g of tr.general) {
+      if (!ownGenSet.has(g)) genSet.add(generalId(`callers of a caller this answer walks through may be missing: ${g}`));
+    }
+    const gen = [...genSet];
+    return {
+      seed: id,
+      floor: reasons.length > 0 || gen.length > 0,
+      reasons,
+      ...(gen.length > 0 ? { general: gen } : {}),
+      ...(own.unread ? { unread: own.unread } : {}),
+    };
   });
   const nearFiles = new Set<string>([...change.files.map((f) => f.path), ...[...callers, ...possible].flatMap((p) => p.edges.flatMap((e) => e.sites.map((x) => x.file)))]);
   const near = graph.unknowns.filter((u) => nearFiles.has(u.file));
@@ -930,6 +1046,7 @@ export function detectImpact(graph: Graph, change: Pick<Change, "files" | "cover
     exports,
     unknown: {
       floor: seeds.some((x) => x.floor) || s.status === "partial",
+      ...(generalList.length > 0 ? { general: generalList } : {}),
       seeds,
       causes,
       near: nearKept.map(toImpactUnknown),

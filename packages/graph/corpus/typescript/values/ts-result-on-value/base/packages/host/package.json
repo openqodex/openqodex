@@ -1,1 +1,1 @@
-{"name": "@sample/host", "version": "1.0.0", "dependencies": {"@sample/view": "workspace:*"}}
+{"name": "@sample/host", "version": "1.0.0", "dependencies": {"@sample/bare": "workspace:*", "@sample/view": "workspace:*"}}
