@@ -178,6 +178,22 @@ describe("the Nest plugin's rules, one repository each", () => {
     expect(regs(g).every((r) => r.handler.status === "bound" && r.mounted)).toBe(true);
   }, 60_000);
 
+  it("lists no route for RequestMapping options with a spread or a computed key, which may give its path or its method, and says so (1)", async () => {
+    const g = await build({
+      "src/main.ts": BOOT("AppModule"),
+      "src/app.module.ts": MODULE(["CatsController"], { CatsController: "./cats.controller" }),
+      "src/cats.controller.ts":
+        'import { Controller, RequestMapping, RequestMethod } from "@nestjs/common";\n\nconst base = { path: "base", method: RequestMethod.PUT };\nconst key = "path";\n\n@Controller("cats")\nexport class CatsController {\n  @RequestMapping({ ...base, path: "first" })\n  before(): void {}\n\n  @RequestMapping({ path: "last", ...base })\n  after(): void {}\n\n  @RequestMapping({ ...base })\n  alone(): void {}\n\n  @RequestMapping({ [key]: "computed", method: RequestMethod.PUT })\n  computed(): void {}\n\n  @RequestMapping({ path: "feed", method: RequestMethod.PUT })\n  feed(): void {}\n}\n',
+    });
+    expect(lines(g)).toEqual(["PUT /cats/feed CatsController.feed"]);
+    expect(gaps(g).map((u) => `${u.cause} ${u.site?.file}:${u.site?.line} ${u.name}`)).toEqual([
+      "dynamic src/cats.controller.ts:8 CatsController.before",
+      "dynamic src/cats.controller.ts:11 CatsController.after",
+      "dynamic src/cats.controller.ts:14 CatsController.alone",
+      "dynamic src/cats.controller.ts:17 CatsController.computed",
+    ]);
+  }, 60_000);
+
   it("lists the routes a controller inherits from a base class of the repository, but not one its own undecorated method overrides (3)", async () => {
     const g = await build({
       "src/main.ts": BOOT("AppModule"),
