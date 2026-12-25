@@ -10,7 +10,8 @@ import { analyse, PLUGIN, RULE_VERSION } from "./resolve.js";
 
 // 4: a cap counted across the build is a gap of the whole build.
 // 5: a tagged template with type arguments and a cast to an import type with an array suffix are read, not a region the parser could not read.
-export const VERSION = 5;
+// 6: an object with an entry the shared reader does not read (a spread, a computed key) says so.
+export const VERSION = 6;
 const SUPPORTED = "React 16.8 to 19";
 
 const app = "react-app";

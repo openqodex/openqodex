@@ -505,7 +505,8 @@ function keepRead(facts: HonoFact[], createRouteNames: ReadonlySet<string>, crea
         const fn = names(e.fn);
         if (isCreateRoute(e.fn)) {
           const [first, ...rest] = e.args;
-          const obj = first && first.t === "object" ? { ...first, props: first.props.filter((p) => p.key === "method" || p.key === "path").map((p) => ({ key: p.key, value: p.key === "path" ? path(p.value) : method(p.value) })) } : first ? names(first) : undefined;
+          const read = (p: { key: string }): boolean => p.key === "method" || p.key === "path";
+          const obj = first && first.t === "object" ? { ...first, ...(first.open === undefined ? {} : { open: first.props.slice(0, first.open).filter(read).length }), props: first.props.filter(read).map((p) => ({ key: p.key, value: p.key === "path" ? path(p.value) : method(p.value) })) } : first ? names(first) : undefined;
           return { ...e, fn, args: [...(obj ? [obj] : []), ...rest.map(names)] };
         }
         return { ...e, fn, args: e.args.map(names) };

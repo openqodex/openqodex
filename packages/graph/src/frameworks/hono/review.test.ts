@@ -160,6 +160,22 @@ const files: Record<string, string> = {
   "src/base.ts": ['import { Hono } from "hono";', "export const base = new Hono();", "export default base;"].join("\n"),
   "src/v1.ts": ['import { base } from "./base";', 'export const v1 = base.basePath("/v1");'].join("\n"),
   "src/on-exported.ts": ['import { made } from "./made";', 'import { v1 } from "./v1";', 'import { health } from "./handlers";', 'made.get("/m", health);', 'v1.get("/r", health);'].join("\n"),
+  // A createRoute object that spreads another: a key written after the
+  // spread wins, one before it may be overwritten, one not written may come
+  // from it.
+  "src/spread.ts": [
+    'import { createRoute, OpenAPIHono } from "@hono/zod-openapi";',
+    'import { health } from "./handlers";',
+    'import { base, key } from "./spread-base";',
+    "export const spread = new OpenAPIHono();",
+    'spread.openapi(createRoute({ ...base, method: "get", path: "/after" }), health);',
+    'spread.openapi(createRoute({ method: "get", path: "/before", ...base }), health);',
+    'spread.openapi(createRoute({ method: "get", ...base, path: "/between" }), health);',
+    'spread.openapi(createRoute({ ...base, path: "/missing" }), health);',
+    'spread.openapi(createRoute({ method: "get", path: "/computed", [key]: "/other" }), health);',
+    'spread.openapi(createRoute({ method: "get", path: "/first", tags: ["x"], path: "/last" }), health);',
+  ].join("\n"),
+  "src/spread-base.ts": 'export const base = { method: "post", path: "/base" } as const;\nexport const key = "path";\n',
 };
 
 let root: string;
@@ -301,5 +317,12 @@ describe("the Hono plugin on a second review's findings", () => {
     expect(await kept(files["src/express-like.ts"] as string)).toContain("param router");
     expect((await kept(files["src/express-like.ts"] as string)).filter((k) => k.startsWith("value"))).toEqual([]);
     expect(await kept(files["src/made.ts"] as string)).toEqual(["value made"]);
+  });
+});
+
+describe("the Hono plugin on a createRoute object that spreads another (issue 364)", () => {
+  it("lists a route only when nothing after its method and path may overwrite them, and names every other as unknown", () => {
+    expect(regs("src/spread.ts").map((r) => `${r.site.line} ${r.methods.join(",")} ${r.pattern}`)).toEqual(["5 GET /after", "10 GET /last"]);
+    expect(gaps("src/spread.ts").filter((u) => u.cause === "dynamic" && u.affects.includes("handles")).map((u) => u.site?.line)).toEqual([6, 7, 8, 9]);
   });
 });

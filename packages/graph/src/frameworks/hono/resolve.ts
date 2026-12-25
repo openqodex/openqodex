@@ -40,7 +40,7 @@ import { appId, entityId } from "../plugin.js";
 import { inlineHandler } from "../shared/inline.js";
 import type { Tier } from "../../model/records.js";
 import type { Expr } from "../express/js.js";
-import { evaluate, MAX_ITEMS, MAX_SOURCE_BYTES, show } from "../express/js.js";
+import { evaluate, MAX_ITEMS, MAX_SOURCE_BYTES, propOf, show } from "../express/js.js";
 import type { HExpr, HonoFact } from "./facts.js";
 import { HTTP_METHODS, MAX_SCOPE_CHAIN } from "./facts.js";
 
@@ -542,8 +542,9 @@ function run(index: PluginIndex<HonoFact>): Analysis {
     if (e.t !== "call" || e.fn.t !== "ref" || !importedFn(w.file, w.scope, e.fn.path, "createRoute", OPENAPI_MODULE)) return null;
     const obj = e.args[0];
     if (!obj || obj.t !== "object") return gap("dynamic", "the route definition is not an object written in place", null);
-    const m = obj.props.find((p) => p.key === "method")?.value;
-    const path = obj.props.find((p) => p.key === "path")?.value;
+    const m = propOf(obj, "method");
+    const path = propOf(obj, "path");
+    if (m === "unread" || path === "unread") return gap("dynamic", "the route definition's method or path may come from an entry the plugin does not read, such as a spread", null);
     const method = m ? evaluate(m, constant(w.file, w.scope)) : null;
     if (!method || !ROUTE_METHODS.has(method.toUpperCase()) || !path) return gap("dynamic", "the route definition's method is computed or missing", null);
     return { method: method.toUpperCase(), path, w };
