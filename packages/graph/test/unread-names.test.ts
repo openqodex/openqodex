@@ -811,6 +811,17 @@ describe("per-symbol unread-file name search", () => {
     expect(seed.reasons[0]).toContain("src/z_page.tsx");
   });
 
+  it("shows the reviewer a symbol with files to open before eight that have none (41)", async () => {
+    const lib = (tax: string) => `${Array.from({ length: 8 }, (_, i) => `export type T${i} = ${tax === "0.1" ? "string" : "number"};`).join("\n")}\nexport function computeTax(x: number) { return x * ${tax}; }\n`;
+    const { impact } = await buildChanged(
+      { ...pkg, "src/lib.ts": lib("0.1"), "src/zuse.ts": 'import { computeTax } from "./lib";\ncomputeTax(1);\n' },
+      { "src/lib.ts": lib("0.2") },
+      { maxFiles: 2 },
+    );
+    expect(impact.unknown.seeds.filter((s) => s.reasons.length > 0)).toHaveLength(9);
+    expect(renderImpactBlock(impact)).toMatch(/callers of `computeTax` are a floor: .*src\/zuse\.ts/);
+  });
+
   it("says a Java interface's method cannot be settled, since a lambda implements it unnamed (37)", async () => {
     const { impact } = await buildChanged(
       { "src/app/Handler.java": "package app;\n\npublic interface Handler {\n  void handle(String s);\n}\n", "src/app/ZUse.java": "package app;\n\npublic class ZUse {\n  Handler h = s -> System.out.println(s);\n}\n" },

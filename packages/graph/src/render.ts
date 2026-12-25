@@ -432,7 +432,8 @@ export function renderImpactBlock(rawImpact: ImpactSummary, opts: { overflow?: s
 
   // 9. What the graph could not see near the change.
   const floored = impact.unknown.seeds.filter((s) => s.floor);
-  const floors = floored.filter((s) => s.reasons.length > 0);
+  // Those with files to open come first: the list stops at MAX_FLOOR_SEEDS.
+  const floors = floored.filter((s) => s.reasons.length > 0).sort((a, b) => Number(!a.unread) - Number(!b.unread));
   const generalOnly = floored.length - floors.length;
   const near = impact.unknown.near;
   const unknownLines: string[] = [];
