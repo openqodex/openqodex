@@ -420,7 +420,13 @@ function run(index: PluginIndex<ExpressFact>): Analysis {
     if (!imp || imported === undefined || !take("lookups")) return null;
     const mod = index.module(file, imp.spec);
     if (mod.kind !== "module") return null;
-    const entry = cjsEntry(mod.file, imported);
+    let entry = cjsEntry(mod.file, imported);
+    // `const { default: n } = require(...)` reads the property `default` of what
+    // `module.exports` holds, unless the file writes that property itself (`bare`).
+    if (imp.namespace !== name && imported === "default" && entry && entry !== "competing" && entry !== "replaced" && !fx(mod.file).cjs.get("default")?.bare) {
+      const held = entry.value.t === "object" && !entry.value.more ? entry.value.props.filter((p) => p.key === "default") : [];
+      entry = held.length === 1 ? { value: (held[0] as (typeof held)[number]).value, line: entry.line, column: entry.column } : null;
+    }
     return entry && entry !== "competing" && entry !== "replaced" && (entry.value.t === "str" || entry.value.t === "dyn") ? entry.value : null;
   };
   // An export that is a function: middleware or a handler, never a router.

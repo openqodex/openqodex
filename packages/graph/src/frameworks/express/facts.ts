@@ -293,7 +293,7 @@ export function reader(root: Node): FactReader<ExpressFact> {
         const path = namePath(left);
         if (!path) return;
         if (path[0] === "module" && path[1] === "exports") {
-          out.push({ kind: "cjs-export", ...pos(node), name: path.length === 2 ? "default" : (path[2] as string), value: exportsValue(right) });
+          out.push({ kind: "cjs-export", ...pos(node), name: path.length === 2 ? "default" : (path[2] as string), value: exportsValue(right), ...(path[2] === "default" ? { bare: true as const } : {}) });
           return;
         }
         if (path[0] === "exports" && path.length === 2) {
@@ -383,10 +383,13 @@ const computed = (e: Expr): Expr => ({ t: "dyn", parts: null, line: e.line, colu
 // object also names, so no member it names is taken as the last write.
 function exportsValue(right: Node): Expr {
   const v = readExpr(right);
-  if (v.t !== "object" || right.type !== "object") return v;
+  // `module.exports = ({ ... })`: the members are counted in the object the wrappers hold.
+  let object: Node | null = right;
+  for (let steps = 0; object && WRAPPERS.has(object.type) && steps < 8; steps++) object = object.firstNamedChild;
+  if (v.t !== "object" || object?.type !== "object") return v;
   // A method with a static name writes only that member: it competes only with a member of the same name.
   const named = new Set(v.props.map((p) => p.key));
-  const hidden = right.namedChildren.filter((c) => {
+  const hidden = object.namedChildren.filter((c) => {
     if (c.type === "spread_element") return true;
     if (c.type === "pair") return c.childForFieldName("key")?.type === "computed_property_name";
     if (c.type !== "method_definition") return false;

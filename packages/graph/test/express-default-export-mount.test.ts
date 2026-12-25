@@ -61,4 +61,36 @@ describe("a mount prefix exported by another file (issue 652)", () => {
     expect(a.gaps.map((g) => g.cause)).toContain("dynamic");
     expect(a.text).not.toContain("hunter2-open-sesame");
   });
+
+  // Review of pull request 654: a spread may overwrite a member inside a
+  // parenthesized object too, and a destructured `default` is a property of
+  // module.exports, not module.exports itself.
+  const overwritten = (given: string) => `const other = { prefix: "/w" };\nmodule.exports = ${given};\n`;
+  const prefixRead = `const { prefix } = require("./config");`;
+  const defaultRead = `const { default: prefix } = require("./config");`;
+
+  const notCertain: [string, Record<string, string>][] = [
+    ["control: a spread after the member", cjs(overwritten(`{ prefix: "/z", ...other }`), prefixRead)],
+    ["a spread after the member, in a parenthesized object", cjs(overwritten(`({ prefix: "/z", ...other })`), prefixRead)],
+  ];
+  it.each(notCertain)("does not list an overwritten prefix as certain: %s", async (_name, files) => {
+    const a = await read(files);
+    expect(a.patterns).not.toContain("/z/a");
+    expect(a.gaps.map((g) => g.cause)).toContain("dynamic");
+  });
+
+  const byDefault: [string, Record<string, string>][] = [
+    ["a property named default of module.exports", cjs(`module.exports = { default: "/z" };\n`, defaultRead)],
+    ["control: module.exports.default written on its own", cjs(`module.exports.default = "/z";\n`, defaultRead)],
+  ];
+  it.each(byDefault)("puts the route under a destructured default: %s", async (_name, files) => {
+    const a = await read(files);
+    expect(a.patterns).toEqual(["/z/a"]);
+    expect(a.gaps).toEqual([]);
+  });
+
+  it("does not take module.exports itself for its default property", async () => {
+    const a = await read(cjs(`module.exports = "/z";\n`, defaultRead));
+    expect(a.patterns).not.toContain("/z/a");
+  });
 });
