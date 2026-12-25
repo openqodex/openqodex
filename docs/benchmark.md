@@ -69,7 +69,7 @@ The checks run in this order, and the first that holds decides:
 
 Each finding counts for one bug at most. A review that wrote no report misses every bug. A review the product marked incomplete is scored on the findings it holds and counted as incomplete.
 
-Every score carries its rules block: the rules version (13), every constant and list above, and a hash over them and the code that applies them.
+Every score carries its rules block: the rules version (`RULES_VERSION` in `benchmark/lib/score.mjs`), every constant and list above, and a hash over them and the code that applies them.
 
 - Version 6 reads pull request truth, whose comments have no kind and no severity: they are matched on the categories they name, and left out of the per-severity tally.
 - Version 7 credits a custom scanner's rule to that custom scanner, whatever its id, and reads a model review's cost and tokens from its sample record.
@@ -79,6 +79,8 @@ Every score carries its rules block: the rules version (13), every constant and 
 - Version 11 (2026-10-22) merges the two version-10 rule sets.
 - Version 12 includes possible issues after observations with tier `possible`. Reports without this field score as under version 11.
 - Version 13 (issue 284) scores an unhealthy review as failed, by the health rule above.
+- Version 14 gives a control run no clean pass without a report. A run that scores nothing has no F1.
+- Version 15 (issue 153) reads a finding with no line number the same way however the line was left out. It covers the whole file for AACR's line rule, and never earns credit for a bug.
 
 A test fails when a rule changes and the version does not, and two scores whose rules differ are not compared until both are scored again with one scorer.
 
