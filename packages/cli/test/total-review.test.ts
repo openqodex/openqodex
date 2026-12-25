@@ -1709,8 +1709,11 @@ describe("37, 38, 39. the review's time cap", () => {
   });
 });
 
-it("40. removes streamed patches after the review ends or the reviewer fails", async () => {
-  for (const failed of [false, true]) {
+describe("40. streamed patches", () => {
+  it.each([
+    ["the review ends", false],
+    ["the reviewer fails", true],
+  ])("are removed after %s", async (_when, failed) => {
     const dir = repo();
     writeFileSync(join(dir, "big.txt"), `${"x".repeat(6299)}\n`.repeat(1000));
     let patches: string[] = [];
@@ -1724,5 +1727,5 @@ it("40. removes streamed patches after the review ends or the reviewer fails", a
     expect(patches.length).toBeGreaterThan(0);
     const root = join(home, "tmp");
     expect(existsSync(root) ? readdirSync(root, { recursive: true }).map(String).filter((p) => p.endsWith(".patch") || p.endsWith("/diff")) : []).toEqual([]);
-  }
+  });
 });
