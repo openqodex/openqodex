@@ -84,12 +84,18 @@ function storedZip(files: Record<string, string>): Buffer {
   return Buffer.concat([...locals, directory, end]);
 }
 
-let offlineTool: (tool: ResolvedTool) => ResolvedTool = () => { throw new Error("the fixed advisory database is not set up"); };
-beforeAll(() => {
-  const advisories = JSON.parse(readFileSync(new URL("./fixtures/osv-db/npm.json", import.meta.url), "utf8")) as { id: string }[];
+// A folder osv-scanner reads as its offline npm database.
+function advisoryDatabase(advisories: { id: string }[]): string {
   const db = tempDir("oq-osv-db-");
   mkdirSync(join(db, "osv-scalibr", "npm"), { recursive: true });
   writeFileSync(join(db, "osv-scalibr", "npm", "all.zip"), storedZip(Object.fromEntries(advisories.map((a) => [`${a.id}.json`, JSON.stringify(a)]))));
+  return db;
+}
+
+let offlineTool: (tool: ResolvedTool) => ResolvedTool = () => { throw new Error("the fixed advisory database is not set up"); };
+beforeAll(() => {
+  const advisories = JSON.parse(readFileSync(new URL("./fixtures/osv-db/npm.json", import.meta.url), "utf8")) as { id: string }[];
+  const db = advisoryDatabase(advisories);
   const bin = tempDir("oq-osv-bin-");
   offlineTool = (tool) => {
     const script = join(bin, "osv-scanner");
@@ -748,43 +754,55 @@ it("keeps an untouched Cargo.lock child advisory outside with real osv-scanner w
   expect(childBumped.outside).toBeUndefined();
 });
 
-it("splits a chunk whose report passes the output limit, and names a lockfile that passes it alone", async () => {
+// Failure cases (issue 649): lockfiles whose reports pass the output limit only
+// together fail the scan; a lockfile that passes it alone hides the lockfiles
+// after it, in the change, in the rest of the repository or in the base copies.
+it("splits a chunk whose report passes the output limit, and names each lockfile that passes it alone", async () => {
+  const resolved = await installedOnly()("osv-scanner");
+  if (!resolved.ok) throw new Error(resolved.reason);
+  // One advisory per package, with so much text that a lockfile holding `part`
+  // prints over a third of the limit and one holding `whole` prints more than it.
+  const lockfileLimits = { outputBytes: 64 * 1024 };
+  const advisory = (name: string, kilobytes: number) => ({
+    id: `GHSA-${name}`,
+    modified: "2026-01-01T00:00:00Z",
+    details: "x".repeat(kilobytes * 1024),
+    affected: [{ package: { name, ecosystem: "npm" }, ranges: [{ type: "SEMVER", events: [{ introduced: "0" }] }] }],
+  });
+  const db = advisoryDatabase([advisory("part", 24), advisory("whole", 65)]);
+  const tool = { ...resolved.tool, env: { ...resolved.tool.env, OSV_SCANNER_LOCAL_DB_CACHE_DIRECTORY: db } };
+  const holding = (name: string) => JSON.stringify({ name: "tiny", lockfileVersion: 3, packages: { "": { name: "tiny" }, [`node_modules/${name}`]: { version: "1.0.0" } } });
   const repoDir = tempDir("oq-osv-output-");
-  // Prints one advisory per lockfile, padded to `<megabytes>` from the folder name.
-  const bin = join(tempDir("oq-osv-stub-"), "osv-scanner");
-  writeFileSync(bin, `#!${process.execPath}
-const files = process.argv.filter((_, i, all) => all[i - 1] === "--lockfile");
-const results = files.map((path) => ({
-  source: { path, type: "lockfile" },
-  packages: [{
-    package: { name: "lodash", version: "4.17.15", ecosystem: "npm" },
-    vulnerabilities: [{ id: "GHSA-35jh-r3h4-6jhm", details: "x".repeat(parseInt(path, 10) * 1024 * 1024) }],
-  }],
-}));
-process.stdout.write(JSON.stringify({ results }));
-`);
-  chmodSync(bin, 0o755);
-  const small = ["6a", "6b", "6c", "6d"].map((dir) => `${dir}/package-lock.json`);
-  const large = "17/package-lock.json";
-  for (const rel of [...small, large]) {
-    mkdirSync(dirname(join(repoDir, rel)));
-    writeFileSync(join(repoDir, rel), lock);
-  }
-  const tool: ResolvedTool = { path: bin, version: PINNED, env: {} };
-  const split = await runOsvScanner({ repoDir, changedPaths: [], treePaths: small, tool });
-  expect(split.error).toBeNull();
-  expect(split.findings.map((f) => f.filePath)).toEqual(small);
-  const over = await runOsvScanner({ repoDir, changedPaths: [], treePaths: [...small, large], tool });
-  expect(over.error).toBe(`Repository lockfiles: osv-scanner printed more output than the limit allows for ${large}`);
-  expect(over.findings.map((f) => f.filePath)).toEqual(small);
+  const plantLock = (dir: string, name: string) => {
+    mkdirSync(join(repoDir, dir));
+    writeFileSync(join(repoDir, dir, "package-lock.json"), holding(name));
+    return `${dir}/package-lock.json`;
+  };
+  const small = ["a", "b", "c"].map((dir) => plantLock(dir, "part"));
+  const large = ["x", "y"].map((dir) => plantLock(dir, "whole"));
+  const mixed = [large[0]!, small[0]!, large[1]!, small[1]!, small[2]!];
+  const reason = `osv-scanner printed more output than the limit allows for ${large.join(", ")}`;
+  const lockfilesOf = (findings: { filePath: string }[]) => findings.map((f) => f.filePath);
+
+  const together = await runOsvScanner({ repoDir, changedPaths: [], treePaths: small, tool, lockfileLimits });
+  expect(together.error).toBeNull();
+  expect(lockfilesOf(together.findings)).toEqual(small);
+
+  const tree = await runOsvScanner({ repoDir, changedPaths: [], treePaths: mixed, tool, lockfileLimits });
+  expect(tree.error).toBe(`Repository lockfiles: ${reason}`);
+  expect(lockfilesOf(tree.findings)).toEqual(small);
+
+  // The base copy of the first lockfile passes the limit alone; the base
+  // advisories of the other two are still read.
   const changed = await runOsvScanner({
     repoDir,
-    changedPaths: [...small, large],
+    changedPaths: mixed,
     tool,
-    coverage: new Map(small.map((rel) => [rel, makeLineSet(lock.split("\n").map((_, i) => i + 1))])),
-    baseText: async () => lock,
+    lockfileLimits,
+    coverage: new Map(small.map((rel) => [rel, makeLineSet([1])])),
+    baseText: async (rel) => holding(rel === small[0] ? "whole" : "part"),
   });
-  expect(changed.error).toBe(`osv-scanner printed more output than the limit allows for ${large}`);
-  expect(changed.findings.map((f) => f.filePath)).toEqual(small);
-  expect([...(getBaseAdvisoryMap(changed)?.keys() ?? [])].sort()).toEqual(small);
+  expect(changed.error).toBe(reason);
+  expect(lockfilesOf(changed.findings)).toEqual(small);
+  expect([...(getBaseAdvisoryMap(changed)?.keys() ?? [])]).toEqual(small.slice(1));
 });

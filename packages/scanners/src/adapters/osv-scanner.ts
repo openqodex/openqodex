@@ -42,7 +42,7 @@ import type {
   ScannerSeverity as StaticFindingSeverity,
   StaticFinding,
 } from "@openqodex/core";
-import { describeFailure, execTool, isOffline, OutputLimitError, runInChunks, stderrTail } from "../exec.js";
+import { execTool, isOffline, runInChunks, stderrTail, throwIfFailed } from "../exec.js";
 import { overlapsCoverage } from "../filter.js";
 import { safeFileArgs } from "../safe-args.js";
 import { RUSTSEC_ID } from "../same-problem.js";
@@ -126,7 +126,11 @@ export function baseAdvisoryKey(name: string, id: string): string {
 
 export const OSV_TIMEOUT_MS = 90_000;
 const BASE_MIN_BUDGET_MS = 1_000;
-const OSV_OUTPUT_MAX_BYTES = 16 * 1024 * 1024;
+// The report of one process. osv-scanner prints only when its lookups are
+// done, so a process that passes this has used a whole scan's time for
+// nothing: high enough that few repositories need a second one, while a full
+// report and its parsed form stay near 200 MB of memory.
+const OSV_OUTPUT_MAX_BYTES = 32 * 1024 * 1024;
 // A lockfile bigger than this is not read for line mapping; its advisories
 // anchor to line 1.
 const LOCKFILE_MAX_BYTES = 50 * 1024 * 1024;
@@ -196,7 +200,8 @@ export type OsvScannerRunArgs = {
   coverage?: DiffCoverage;
   baseText?: (path: string) => Promise<string | null>;
   scratch?: Scratch;
-  lockfileLimits?: { fileBytes?: number; treeBytes?: number };
+  // Lower limits than the ones above, so a test needs only small files.
+  lockfileLimits?: { fileBytes?: number; treeBytes?: number; outputBytes?: number };
   timeoutMs?: number;
 };
 
@@ -258,14 +263,12 @@ export async function runOsvScanner(args: OsvScannerRunArgs): Promise<AdapterRes
       const run = await execTool(tool.path, cliArgs, {
         cwd,
         timeoutMs: left,
-        maxBytes: OSV_OUTPUT_MAX_BYTES,
+        maxBytes: args.lockfileLimits?.outputBytes ?? OSV_OUTPUT_MAX_BYTES,
         env: tool.env,
       });
       // The only failures are the ones that leave no report to read: the
       // binary did not start, the process was killed, or it overflowed.
-      const failed = describeFailure("osv-scanner", run, budgetMs);
-      if (failed && run.failure === "overflow") throw new OutputLimitError(chunk.length === 1 ? `${failed} for ${chunk[0]}` : failed);
-      if (failed) throw new Error(failed);
+      throwIfFailed("osv-scanner", run, budgetMs);
 
       let found: StaticFinding[];
       try {
