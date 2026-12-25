@@ -415,7 +415,7 @@ export function loadSides({ run, specs = null, repeats = null, decisions = { lin
       reviewer,
       model: info?.model ?? null,
       servedModel: info?.servedModel ?? null,
-      effort: m.review?.effort ?? null,
+      effort: m.review?.effort ?? info?.settings?.effort ?? null,
       config,
       rules: { version: score.rules.version, hash: score.rules.hash },
       build: score.build,

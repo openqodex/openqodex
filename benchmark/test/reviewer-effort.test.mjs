@@ -10,7 +10,7 @@
 //    control, a model reviewer, or a scan run.
 // 5. The loop starts a parent's next run without the parent's effort.
 // 6. A comparison pin lets a run made at another effort be judged against it.
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { spawnSync } from "node:child_process";
 import { join } from "node:path";
@@ -20,7 +20,7 @@ import { validateRunManifest } from "../lib/comparison.mjs";
 import { groupKeys, scoreHash } from "../lib/index.mjs";
 import { laptopInvocation, laptopReviewArgs, resumeProblems } from "../lib/runner.mjs";
 import { runDifferences } from "../lib/score.mjs";
-import { makeSide, pairProblems } from "../loop/compare.mjs";
+import { loadSides, makeSide, pairProblems } from "../loop/compare.mjs";
 import { runFlags } from "../loop.mjs";
 
 const RUN = join(repoRoot, "benchmark/run.mjs");
@@ -56,6 +56,29 @@ describe("the run's laptop reviewer effort", () => {
     expect(pairProblems(side("one", "medium"), side("two", "high"))).toEqual(["the reviewer efforts differ: medium then high"]);
     expect(pairProblems(side("one"), side("two", "high"))).toEqual(["the reviewer efforts differ: default then high"]);
     expect(pairProblems(side("one", "high"), side("two", "high"))).toEqual([]);
+  });
+
+  it("3. the reviewer loop reads a server run's effort from its reviewer's settings", () => {
+    const dir = mkdtempSync(join(tmpdir(), "openqodex-effort-"));
+    try {
+      const side = (runId, settings, review) => {
+        const run = join(dir, runId);
+        const caseId = "clean-ts-refactor";
+        mkdirSync(join(run, "cases"), { recursive: true });
+        mkdirSync(join(run, "samples", caseId, "m-graph-on", "1"), { recursive: true });
+        cpSync(join(repoRoot, "benchmark/cases", caseId, "case.json"), join(run, "cases", `${caseId}.json`));
+        const job = { caseId, case: caseId, config: "m-graph-on", repeat: 1, reviewer: "m" };
+        writeFileSync(join(run, "samples", caseId, "m-graph-on", "1", "sample.json"), JSON.stringify(job));
+        writeFileSync(join(run, "manifest.json"), JSON.stringify({ runId, mode: "review", reviewers: { m: { name: "m", model: "x", settings } }, review, cases: [caseId], configs: ["m-graph-on"], repeat: 1, jobs: [job] }));
+        return loadSides({ run })[0];
+      };
+      const low = side("low", { effort: "low" }, {});
+      expect(low.effort).toBe("low");
+      expect(pairProblems(low, side("high", { effort: "high" }, {}))).toEqual(["the reviewer efforts differ: low then high"]);
+      expect(side("laptop", undefined, { effort: "medium" }).effort).toBe("medium");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it("4. refuses an unknown effort value, and the flag for the control, a model reviewer, or scan", () => {
