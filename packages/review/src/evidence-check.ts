@@ -930,12 +930,28 @@ function symbolOf(c: FindCandidate, impact: ImpactSummary): ImpactSymbol | undef
 // nor another line of the caller. Only a call the graph bound counts, never a
 // place that mentions the name, and a test's call only when the code is a test.
 function callsNotNamed(v: VerifyVerdict, symbol: ImpactSymbol, impact: ImpactSummary): string[] {
-  const named = [...[...v.reason.matchAll(REASON_REF)].map((m) => ({ file_path: m[1]!, line_number: Number(m[2]) })), ...(v.relied_on ?? []), v];
+  const inSymbol = (n: { file_path: string; line_number: number }) =>
+    withoutDot(n.file_path) === symbol.file && symbol.startLine <= n.line_number && n.line_number <= symbol.endLine;
+  const named = [
+    ...[...v.reason.matchAll(REASON_REF)].map((m) => ({ file_path: m[1]!, line_number: Number(m[2]) })),
+    ...(v.relied_on ?? []),
+    ...(inSymbol(v) ? [] : [v]),
+  ];
   const callers = new Map(impact.symbols.map((s) => [s.id, s]));
   const calls = impact.callers.flatMap(({ seed, edges: [edge, further] }) => (seed === symbol.id && !further && edge.kind === "calls" ? [edge] : []));
   return [...new Set(calls.flatMap(({ from, sites }) => {
     const caller = callers.get(from);
-    const covers = (n: (typeof named)[number]) => sites.some((site) => site.file === withoutDot(n.file_path) && (site.line === n.line_number || (caller !== undefined && caller.startLine <= n.line_number && caller.endLine >= n.line_number)));
+    const covers = (n: (typeof named)[number]) =>
+      sites.some(
+        (site) =>
+          site.file === withoutDot(n.file_path) &&
+          (site.line === n.line_number ||
+            (caller !== undefined &&
+              caller.kind !== "file" &&
+              !inSymbol(n) &&
+              caller.startLine <= n.line_number &&
+              caller.endLine >= n.line_number)),
+      );
     return named.some(covers) ? [] : sites.filter((site) => !isTestFile(site.file) || isTestFile(symbol.file)).map((site) => `${site.file}:${site.line}`);
   }))];
 }
