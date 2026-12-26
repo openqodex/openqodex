@@ -15,7 +15,7 @@ import type { Compiled } from "./match.js";
 import { compilePattern, firstLiterals, matches, requestSegments, stripPrefix } from "./match.js";
 import type { Draft } from "./routes.js";
 import { Budget, expandRoutes } from "./routes.js";
-import type { App, ClassInfo, MethodMiss } from "./world.js";
+import type { App, ClassInfo } from "./world.js";
 import { FRAMEWORK_BASES, MAX_CHAIN, PLUGIN, RailsWorld, appsFrom, relTo, under } from "./world.js";
 import { keptName } from "../shared/kept.js";
 
@@ -74,9 +74,6 @@ export function resolveRails(index: PluginIndex, detections: readonly Detection[
   new Resolver(new RailsWorld(index, apps), out).run();
   return out;
 }
-
-// The cause of a method not found: a chain cut past MAX_CHAIN is a cap.
-const missCause = (m: MethodMiss): Cause => (m.status === "external" ? "external" : m.status === "unresolved" ? "fan-out-capped" : "miss");
 
 class Resolver {
   private readonly budget = new Budget(WORK_BUDGET);
@@ -263,8 +260,10 @@ class Resolver {
           this.edge(reg.id, cls.id, "mounts", app, this.ev("mount", "likely", d.site, RULES.mount, `${strip(h.target)} is found by the autoload convention and is not a detected engine`, via));
           return;
         }
-        reg.handler.status = "external";
-        gap("external", `the mounted application ${strip(h.target)} is outside the repository`);
+        const unread = this.w.unreadFileOf(h.target);
+        reg.handler.status = unread ? "unresolved" : "external";
+        if (unread) gap("file-not-parsed", `the route mounts ${strip(h.target)}, whose file ${unread} was not read`);
+        else gap("external", `the mounted application ${strip(h.target)} is outside the repository`);
         return;
       }
       case "rack": {
@@ -277,8 +276,10 @@ class Resolver {
           this.role(call.id, "route_handler", "rack", app, this.ev("route-convention", "likely", d.site, RULES.handler, "a Rack application class found by the autoload convention", via, [reg.id]));
           return;
         }
-        reg.handler.status = cls ? "unresolved" : "external";
-        if (call && !("id" in call) && call.status === "unresolved") gap("fan-out-capped", call.note);
+        const unread = cls ? null : this.w.unreadFileOf(h.target);
+        reg.handler.status = cls || unread ? "unresolved" : "external";
+        if (call && !("id" in call) && call.status === "unresolved") gap(call.cause, call.note);
+        else if (unread) gap("file-not-parsed", `the route names the Rack application ${strip(h.target)}, whose file ${unread} was not read`);
         else gap(cls ? "miss" : "external", cls ? `${strip(h.target)} has no call method in the repository` : `the Rack application ${strip(h.target)} is outside the repository`);
         return;
       }
@@ -360,7 +361,7 @@ class Resolver {
     }
     reg.handler.status = hit.status;
     reg.handler.targets = [cls.id];
-    gap(missCause(hit), hit.note);
+    gap(hit.cause, hit.note);
   }
 
   private regsByHandlerAdd(id: string, reg: Registration): void {
@@ -405,7 +406,7 @@ class Resolver {
             this.edge(cls.id, own.id, "applies_middleware", app, this.ev("declaration", "possible", site, RULES.callbacks, `${t} is not defined in ${cls.name}; ${sub.name}, which inherits from it, defines it, and Rails calls it on the instance${scope ? `; runs${scope}` : ""}`), { order });
           }
           if (subs.cut) this.unknown(site, { file: cls.file }, "fan-out-capped", ["applies_middleware"], t, `${cls.name} has more than ${MAX_SUBCLASSES} subclasses, or subclasses more than ${MAX_CHAIN} levels down; the rest are not searched for ${t}`);
-          if (found === 0) this.unknown(site, { file: cls.file }, missCause(hit), ["applies_middleware"], t, `the ${f.call} callback ${t} is not defined: ${hit.note}`);
+          if (found === 0) this.unknown(site, { file: cls.file }, hit.cause, ["applies_middleware"], t, `the ${f.call} callback ${t} is not defined: ${hit.note}`);
           continue;
         }
         const own = hit.via === "own";
@@ -662,10 +663,12 @@ class Resolver {
     return hit ? { hit, how: `${f.macro} :${name} names ${target} by the Rails naming convention` } : this.notFound(target, `${f.macro} :${name} names ${target}`);
   }
 
-  // A class name no class of the repository defines: outside the
-  // repository when its namespace is defined nowhere in it (a gem's
-  // `Noticed::Notification`), else a miss.
+  // A class name no class the graph read defines: in a file it did not
+  // read, outside the repository when its namespace is defined nowhere in it
+  // (a gem's `Noticed::Notification`), else a miss.
   private notFound(name: string, what: string): { gap: Cause; name: string; note: string } {
+    const unread = this.w.unreadFileOf(name);
+    if (unread) return { gap: "file-not-parsed", name, note: `${what}, whose file ${unread} was not read` };
     const head = strip(name).split("::")[0] ?? "";
     if (strip(name).includes("::") && !this.w.classesByName.has(head)) return { gap: "external", name, note: `${what}, from the namespace ${head}, which the repository does not define` };
     return { gap: "miss", name, note: `${what}, which no class in the repository defines` };
@@ -740,7 +743,8 @@ class Resolver {
         const site = { file, line: f.line, column: f.column };
         const cls = this.w.resolveConst(f.target, this.w.nestingAt(file, f.line), app);
         if (!cls) {
-          this.unknown(site, { file }, "miss", ["enqueues"], strip(f.target), `${strip(f.target)}.${f.via} names a class no file in the repository defines`);
+          const unread = this.w.unreadFileOf(f.target);
+          this.unknown(site, { file }, unread ? "file-not-parsed" : "miss", ["enqueues"], strip(f.target), `${strip(f.target)}.${f.via} names a class ${unread ? `whose file ${unread} was not read` : "no file in the repository defines"}`);
           continue;
         }
         const job = jobs.get(cls.id);
@@ -750,19 +754,20 @@ class Resolver {
         if ("id" in perform) this.edge(from, perform.id, "enqueues", app, this.ev("enqueue", "likely", site, RULES.jobs, `${cls.name} is found by the autoload convention; ${f.via} runs its perform method`));
         else {
           this.edge(from, entityId(PLUGIN, job.app.id, "job", cls.name), "enqueues", app, this.ev("enqueue", "likely", site, RULES.jobs, `${cls.name} is found by the autoload convention`));
-          this.unknown(site, { file: cls.file }, missCause(perform), ["enqueues"], `${cls.name}#perform`, perform.status === "unresolved" ? perform.note : `${cls.name} has no perform method`);
+          this.unknown(site, { file: cls.file }, perform.cause, ["enqueues"], `${cls.name}#perform`, perform.status === "unresolved" ? perform.note : `${cls.name} has no perform method`);
         }
       }
       for (const f of this.factsOfKind(file, "mail") as MailFact[]) {
         const site = { file, line: f.line, column: f.column };
         const cls = this.w.resolveConst(f.target, this.w.nestingAt(file, f.line), app);
         if (!cls || !this.mailerClasses.has(cls.id)) {
-          if (!cls) this.unknown(site, { file }, "miss", ["enqueues"], strip(f.target), `${strip(f.target)}.${f.action} names a mailer no file in the repository defines`);
+          const unread = cls ? null : this.w.unreadFileOf(f.target);
+          if (!cls) this.unknown(site, { file }, unread ? "file-not-parsed" : "miss", ["enqueues"], strip(f.target), `${strip(f.target)}.${f.action} names a mailer ${unread ? `whose file ${unread} was not read` : "no file in the repository defines"}`);
           continue;
         }
         const hit = this.w.findMethod(cls, f.action);
         if (!("id" in hit)) {
-          this.unknown(site, { file: cls.file }, missCause(hit), ["enqueues"], `${cls.name}#${f.action}`, hit.status === "unresolved" ? hit.note : `${cls.name} has no ${f.action} method`);
+          this.unknown(site, { file: cls.file }, hit.cause, ["enqueues"], `${cls.name}#${f.action}`, hit.status === "unresolved" ? hit.note : `${cls.name} has no ${f.action} method`);
           continue;
         }
         this.edge(this.w.symbolAt(file, f.line), hit.id, "enqueues", app, this.ev("enqueue", "likely", site, RULES.mailers, `${cls.name} is found by the autoload convention; ${f.via} sends the mail it builds`));

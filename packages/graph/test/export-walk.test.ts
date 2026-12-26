@@ -39,13 +39,14 @@ import { removeTempDirs } from "../../../tests/temp-dirs.mjs";
 afterAll(removeTempDirs);
 
 // A repo of `before`, committed, with `after` written over it: its change,
-// and a build of its graph against the commit.
+// and a build of its graph against the commit. The build is given every
+// path, so it reads the longest chain whole (targeted.ts).
 async function prepared(before: Record<string, string>, after: Record<string, string>) {
   const root = makeRepo(before);
   commitAll(root);
   writeFiles(root, after);
   const c = await getChange({ repoRoot: root, scope: { uncommitted: true }, exclude: [] });
-  const build = () => buildGraph({ repoRoot: root, store: null, files: c.changedPaths, base: { sha: c.baseSha, files: c.files }, budgetMs: 60_000, maxFiles: 100_000 });
+  const build = () => buildGraph({ repoRoot: root, store: null, files: c.changedPaths, base: { sha: c.baseSha, files: c.files }, only: Object.keys({ ...before, ...after }), budgetMs: 60_000, maxFiles: 100_000 });
   return { c, build };
 }
 

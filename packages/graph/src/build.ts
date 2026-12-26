@@ -10,23 +10,27 @@
 // Every stage checks the budget between files, so a 1 ms budget stops a
 // cached vscode build within moments, partial and saying so. Reading files
 // stops early enough to leave time to resolve the files read (RESOLVE_MS).
-// Facts come in changed files first, so a cut never loses them. The parse
-// cap counts parses, never cached facts. The heap bound holds in every
-// stage and marks the graph partial when passed. The one timer stops the
-// search for the files that name the change at its limit (callerFiles).
+// Facts come in changed files first, so a cut never loses them. A review of
+// a change to a large repository reads only the files the change is about
+// (targeted.ts), the same ones on every run. The parse cap counts parses,
+// never cached facts. The heap bound holds in every stage and marks the
+// graph partial when passed.
+//
+// One text search serves the build (text-hits.ts): before the files are
+// read it finds the ones that name the change, and after resolution it
+// covers the ones left unread (unread.ts), each name once per file.
 //
 // A generation is published to the store (store/types.ts) with its
 // inventory, its project model and what it could not read; the capture's
 // tree is written into the repository's objects so its bytes stay readable.
 import { createHash } from "node:crypto";
 import { posix } from "node:path";
-import { spawn } from "node:child_process";
-import { safeGitConfig, safeGitEnv } from "@openqodex/core";
+import { safeGitConfig } from "@openqodex/core";
 import type { ImpactExportChange } from "@openqodex/core";
 import type { Node as SyntaxNode, Parser, Tree } from "web-tree-sitter";
 import { captureSnapshot, captureWorkingTree } from "./capture/capture.js";
 import { showBlob } from "./capture/git.js";
-import { SOURCE_EXTENSIONS, blobId, inventoryDigest, langOf, listInventory, takeInventory, unreadList } from "./capture/inventory.js";
+import { blobId, inventoryDigest, langOf, listInventory, takeInventory, unreadList } from "./capture/inventory.js";
 import type { Inventory, InventoryEntry, ListedFile } from "./capture/inventory.js";
 import { exportChanges } from "./changes/exports.js";
 import type { ChangedFile } from "./changes/exports.js";
@@ -36,7 +40,7 @@ import { traceReads } from "./discovery/trace.js";
 import { keptName, keysAt } from "./frameworks/shared/kept.js";
 import type { ProjectModel } from "./discovery/projects.js";
 import { EXTRACTOR_VERSION, extract } from "./extract.js";
-import { ambientOf } from "./types.js";
+import { ambientOf, familyOf } from "./types.js";
 import { frameworkReaders } from "./frameworks/facts.js";
 import { contextFingerprint, runFrameworks } from "./frameworks/stage.js";
 import { pluginsKey } from "./frameworks/registry.js";
@@ -53,8 +57,10 @@ import { RepoReader } from "./safe-fs.js";
 import { NEXT, gap, namesReached } from "./gap.js";
 import { INDEX_FORMAT, readIndex, serializeModel, writeIndex } from "./store/graph-files.js";
 import type { GraphStore } from "./store/types.js";
+import { MAX_SELECTED, TARGETED_OVER, importOf, moduleWord, readTargeted } from "./targeted.js";
+import { TextHits, spelling } from "./text-hits.js";
 import type { DefFact, FileFacts, Graph, GraphEdge, GraphNode, Lang, NotRead, UnknownSite, UnreadSearch } from "./types.js";
-import { MAX_SEARCH_MS, SEARCH_MS, searchUnread, symbolsToAsk } from "./unread.js";
+import { MAX_SEARCH_MS, SEARCH_MS, runByLanguage, searchUnread, symbolsToAsk } from "./unread.js";
 
 export { langOf };
 
@@ -135,6 +141,9 @@ export type BuildArgs = {
   // for the graph and nothing runs git. Such a build keeps nothing: `store`
   // and `capture` must be left out.
   inventory?: ListedFile[];
+  // What reads the files of repoRoot, a RepoReader of its own when not set.
+  // A test gives one that counts the reads.
+  reader?: RepoReader;
   // Forces the mode (tests and `graph build --full`); otherwise the
   // five-second rule decides.
   mode?: Mode;
@@ -396,94 +405,46 @@ export function isManifest(path: string): boolean {
   return MANIFESTS.test(path);
 }
 
-// The names a capped build orders the rest of the files by: the
-// declarations the change added, changed or removed (a body that differs
-// from the base, or a name on one side only), or every declaration of a
-// changed file whose base was not read. A name shorter than three
-// characters, or one most files of a repository use, would pull most files
-// ahead and order nothing, so it is left out; at most MAX_ORDER_NAMES.
+// The names the files that name a change are found by: the declarations the
+// change added, changed or removed (a body that differs from the base, or a
+// name on one side only), or every declaration of a changed file whose base
+// was not read, and each name such a one is exported under. Left out: a name
+// shorter than three characters, which prose is full of, and one a JavaScript
+// or TypeScript module keeps to itself (`Props`), which no other file can use.
+// A name most files of a repository use would pull most files ahead and
+// order nothing, so it is left out too, unless the build reads only the files
+// the change is about (`aimed`). There the names take turns (targeted.ts), so
+// a common one cannot crowd out the rest; but no caller writes a name the
+// language runs by itself (`constructor`). At most MAX_ORDER_NAMES, the
+// telling ones first.
 export const MAX_ORDER_NAMES = 200;
 const COMMON_NAMES = new Set(["get", "set", "run", "new", "init", "close", "open", "call", "apply", "main", "test", "setUp", "tearDown", "toString", "equals", "hashCode", "valueOf", "render", "constructor", "__init__", "String", "Error", "value", "name", "type", "data", "id", "key", "size", "length", "start", "stop", "update", "create", "delete", "remove", "add", "build", "handle", "execute", "process", "load", "save", "read", "write", "reset", "clear", "list", "map", "filter", "find", "parse", "format", "validate", "next", "default", "index", "props", "self", "this", "super"]);
-const ORDER_NAME = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
+const ORDER_NAME = /^[A-Za-z_$][A-Za-z0-9_$]*[?!=]?$/; // a Ruby method may end in a mark
 
-export function changedNames(inputs: FileInput[], changed: ReadonlySet<string>, baseFacts: ReadonlyMap<string, { facts: FileFacts }>): string[] {
+export function changedNames(inputs: FileInput[], changed: ReadonlySet<string>, baseFacts: ReadonlyMap<string, { facts: FileFacts }>, aimed = false): string[] {
   const out: string[] = [];
   const key = (d: DefFact) => `${d.kind}\0${d.owner ?? ""}\0${d.name}`;
-  const outward = (d: DefFact) => d.topLevel || d.bodyHash !== undefined;
+  const add = (d: DefFact, f: FileFacts) => {
+    if ((!d.topLevel && d.bodyHash === undefined) || (aimed && runByLanguage(d.name, f.lang))) return;
+    const under = f.exportsLocal.filter((e) => e.local === d.name && e.exported !== "default").map((e) => e.exported);
+    if (d.exported || !f.esm || f.defaultExport === d.name || under.length > 0) out.push(d.name, ...under);
+  };
   const current = new Map(inputs.filter((i) => changed.has(i.path)).map((i) => [i.path, i.facts]));
   for (const path of new Set([...current.keys(), ...baseFacts.keys()])) {
-    const now = current.get(path)?.defs ?? [];
-    const was = baseFacts.get(path)?.facts.defs;
-    if (was === undefined) {
-      for (const d of now) if (outward(d)) out.push(d.name);
-      continue;
-    }
-    const before = new Map(was.map((d) => [key(d), d.bodyHash]));
-    const after = new Set(now.map(key));
-    for (const d of now) if (outward(d) && (!before.has(key(d)) || before.get(key(d)) !== d.bodyHash)) out.push(d.name);
-    for (const d of was) if (outward(d) && !after.has(key(d))) out.push(d.name);
+    const now = current.get(path);
+    const was = baseFacts.get(path)?.facts;
+    const before = new Map(was?.defs.map((d) => [key(d), d.bodyHash]));
+    const after = new Set(now?.defs.map(key));
+    if (now) for (const d of now.defs) if (!before.has(key(d)) || before.get(key(d)) !== d.bodyHash) add(d, now);
+    if (was) for (const d of was.defs) if (!after.has(key(d))) add(d, was);
   }
-  return [...new Set(out)].filter((n) => n.length >= 3 && ORDER_NAME.test(n) && !COMMON_NAMES.has(n)).slice(0, MAX_ORDER_NAMES);
+  const names = [...new Set(out)].filter((n) => n.length >= 3 && ORDER_NAME.test(n));
+  const telling = names.filter((n) => !COMMON_NAMES.has(n));
+  return (aimed ? [...new Set([...telling, ...names])] : telling).slice(0, MAX_ORDER_NAMES);
 }
 
 // The longest the search for the files that name the change may take.
-export const MAX_ORDER_MS = 1500;
-// The most output the search may give: past it the order is git's.
-const ORDER_BYTES = 32 * 1024 * 1024;
-
-// The source files of the work tree and its untracked files, as the
-// inventory lists them, that name one of `names` as a whole word: one `git
-// grep`, run as safeGit runs git, over the extensions the graph reads.
-// "timeout" when it runs past `limitMs`, which stops it; null when git
-// fails or says too much.
-export async function callerFiles(repoRoot: string, names: string[], limitMs: number): Promise<Set<string> | "timeout" | null> {
-  if (names.length === 0) return new Set();
-  if (!(limitMs > 0)) return "timeout";
-  let config: string[];
-  try {
-    config = await safeGitConfig(repoRoot);
-  } catch {
-    return null;
-  }
-  const argv = [...config, "grep", "-l", "-z", "-I", "-w", "-F", "--untracked", "--no-color", ...names.flatMap((n) => ["-e", n]), "--", ...SOURCE_EXTENSIONS.map((ext) => `:(icase)*${ext}`)];
-  return new Promise((done) => {
-    const child = spawn("git", argv, { cwd: repoRoot, env: safeGitEnv(), stdio: ["ignore", "pipe", "ignore"] });
-    const out: Buffer[] = [];
-    let bytes = 0;
-    let ended: "timeout" | "overflow" | null = null;
-    const timer = setTimeout(() => {
-      ended ??= "timeout";
-      child.kill("SIGKILL");
-    }, limitMs);
-    child.stdout?.on("data", (b: Buffer) => {
-      bytes += b.length;
-      if (bytes > ORDER_BYTES) {
-        ended ??= "overflow";
-        child.kill("SIGKILL");
-      } else out.push(b);
-    });
-    child.on("error", () => {
-      clearTimeout(timer);
-      done(null);
-    });
-    child.on("close", (code) => {
-      clearTimeout(timer);
-      if (ended === "timeout") done("timeout");
-      // 1: no file names any of them.
-      else if (ended !== null || (code !== 0 && code !== 1)) done(null);
-      else done(new Set(Buffer.concat(out).toString("utf8").split("\0").filter(Boolean)));
-    });
-  });
-}
-
-// `rest` with the files that name one of `names` first, each part in its
-// own order (callerFiles). When the search fails or runs out of time,
-// `rest` as it is.
-export async function callerFirst(repoRoot: string, rest: InventoryEntry[], names: string[], limitMs: number): Promise<{ order: InventoryEntry[]; timedOut: boolean }> {
-  const found = await callerFiles(repoRoot, names, limitMs);
-  if (found === null || found === "timeout") return { order: rest, timedOut: found === "timeout" };
-  return { order: [...rest.filter((e) => found.has(e.path)), ...rest.filter((e) => !found.has(e.path))], timedOut: false };
-}
+export const MAX_ORDER_MS = 3000;
 
 export async function buildGraph(args: BuildArgs): Promise<Graph> {
   const now = args.now ?? (() => performance.now());
@@ -520,7 +481,7 @@ export async function buildGraph(args: BuildArgs): Promise<Graph> {
 
   // ---------- inventory ----------
   if (args.inventory && (store !== null || args.capture)) throw new Error("a build from an inventory keeps nothing: pass no store and no capture");
-  const reader = new RepoReader(args.repoRoot);
+  const reader = args.reader ?? new RepoReader(args.repoRoot);
   const only = args.only === undefined ? undefined : new Set(args.only);
   const inv = args.inventory ? listInventory(args.repoRoot, reader, { files: args.inventory, maxFileBytes, only }) : await takeInventory(args.repoRoot, reader, { maxFileBytes, only });
   // Every eligible file is known, read or not: an import lands on a file
@@ -534,7 +495,8 @@ export async function buildGraph(args: BuildArgs): Promise<Graph> {
   const unreadLanguages = unreadList(inv.unread);
   // The change first, then everything else in git's order. When the parse
   // cap or the time budget may stop reading the rest, the files that name
-  // a changed declaration move ahead of it (callerFirst, below).
+  // a changed declaration move ahead of it, and in a large repository only
+  // the files the change is about are read (below).
   const firstSet = new Set((args.files ?? []).filter((f) => known.has(f)));
   const first = inv.entries.filter((e) => firstSet.has(e.path));
   const rest = inv.entries.filter((e) => !firstSet.has(e.path));
@@ -615,6 +577,7 @@ export async function buildGraph(args: BuildArgs): Promise<Graph> {
   const keys = new Map<string, { key: string; blob: string; lang: Lang }>();
   let hits = 0;
   let parseCapped = 0;
+  let notSelected = 0;
   let budgetStopped = false;
   let memoryFilesStopped = false;
   let changedDuringBuild = 0;
@@ -746,6 +709,8 @@ export async function buildGraph(args: BuildArgs): Promise<Graph> {
     stage("base");
 
     // ---------- the rest of the files ----------
+    // Which files write which names, for this stage and the search of the files left unread.
+    const textHits = new TextHits(reader, now, { git: args.inventory || args.only ? null : { root: args.repoRoot, config: await safeGitConfig(args.repoRoot) } });
     if (firstStop !== null) {
       for (const left of rest) notRead.push({ file: left.path, reason: firstStop });
     } else {
@@ -757,18 +722,52 @@ export async function buildGraph(args: BuildArgs): Promise<Graph> {
       const rates = meta?.rates ?? DEFAULT_RATES;
       const restMs = 2000 * (uncached / rates.coldPerSec + (rest.length - uncached) / rates.warmPerSec);
       const mayRunOut = now() + restMs > deadline - Math.max((filesRead + rest.length) * RESOLVE_MS, budgetMs * RESOLVE_SHARE);
-      // Only a build a cap may cut, read through git: an inventory build has no .git.
-      const reorder = (uncached > room || mayRunOut) && !args.inventory && !overRead();
-      let ordered = rest;
-      if (reorder) {
+      // A large repository is read whole for a change only when every other
+      // file's facts are kept already and there is time to read them. With
+      // no source file in the change (a manifest alone) there is nothing to
+      // aim at, and a caller that lists the files gets all of them.
+      const aimed = eligible > TARGETED_OVER && (uncached > 0 || mayRunOut) && !args.inventory && !args.only && firstSet.size + baseFacts.size > 0;
+      if ((aimed || uncached > room || mayRunOut) && !overRead()) {
         // A third of the time left to read: the search is part of the budget.
         const limit = args.maxOrderMs ?? Math.min(MAX_ORDER_MS, Math.floor((readDeadline() - now()) / 3));
-        const found = await callerFirst(args.repoRoot, rest, changedNames(inputs, firstSet, baseFacts), limit);
-        ordered = found.order;
-        if (found.timedOut) reasons.push(`the search for files naming the changed code passed its ${limit} ms limit, so files were read in git's order`);
+        const names = changedNames(inputs, firstSet, baseFacts, aimed);
+        const sources = [...firstSet, ...[...baseFacts.values()].map((b) => b.file)].flatMap((path) => ({ path, lang: langOf(path) as Lang }));
+        const modules = aimed ? [...new Set(sources.flatMap((f) => moduleWord(f.path, f.lang) ?? []))].slice(0, MAX_ORDER_NAMES) : [];
+        const wanted = [...names.flatMap((n) => spelling(n) ?? []), ...modules.flatMap((m) => importOf(m) ?? [])];
+        const whole = textHits.search(rest.map((e) => e.path), wanted, now() + limit);
+        const found = new Set(wanted.flatMap((w) => [...textHits.filesWith(w.key)]));
+        const cutAt = `the search for files naming the changed code passed its ${limit} ms limit`;
         stage("order");
-      }
-      await readFiles(ordered);
+        if (aimed) {
+          if (!whole) reasons.push(`${cutAt}, so a file it did not reach may name it and was not read`);
+          const { left, found: total, foundRead } = await readTargeted({
+            rest,
+            changed: [...inputs],
+            families: new Set(sources.map((f) => familyOf(f.lang))),
+            follow: [...names, ...modules],
+            wanted,
+            hits: textHits,
+            read: async (list) => {
+              const before = inputs.length;
+              const stopped = (await readFiles(list)) !== null;
+              return { got: inputs.slice(before), stopped };
+            },
+            lookupFrom: (files) => createWorld({ files: [...files], known, model, goModules }).moduleLookup,
+          });
+          for (const e of left) notRead.push({ file: e.path, reason: "not-selected" });
+          notSelected = left.length;
+          if (notSelected > 0) {
+            const those = foundRead === total ? "the files" : `${foundRead.toLocaleString("en-US")} of the ${plural(total, "file")}`;
+            reasons.push(`the repository has ${plural(eligible, "eligible file")}, more than the ${TARGETED_OVER.toLocaleString("en-US")} a review of a change reads whole, so ${inputs.length.toLocaleString("en-US")} ${inputs.length === 1 ? "was" : "were"} read: the changed files, what they import and ${those} that name them`);
+            cuts.push({ by: "not-selected", at: null, omitted: notSelected, exact: true, unit: "files", note: `a change to a repository of more than ${TARGETED_OVER} files reads the files it is about, at most ${MAX_SELECTED} besides the changed ones` });
+          }
+        } else {
+          const list = args.inventory ? "the list's" : "git's";
+          const first = found.size === 1 ? "the 1 file it had found was read first" : `the ${plural(found.size, "file")} it had found were read first`;
+          if (!whole) reasons.push(`${cutAt}, so ${found.size === 0 ? `files were read in ${list} order` : `${first} and the others in ${list} order`}`);
+          await readFiles([...rest.filter((e) => found.has(e.path)), ...rest.filter((e) => !found.has(e.path))]);
+        }
+      } else await readFiles(rest);
       stage("facts");
     }
 
@@ -848,6 +847,7 @@ export async function buildGraph(args: BuildArgs): Promise<Graph> {
       world,
       model,
       projectOf,
+      languages: new Set([...inv.entries.map((e) => e.lang), ...[...inv.tooBig, ...inv.unreadable].map((f) => langOf(f) as Lang)]),
       stop: stopFrameworks,
       stopBy: () => frameworkStop ?? (heapStopped ? "memory" : "budget"),
       stopCause: () => ((frameworkStop ?? (heapStopped ? "memory" : "budget")) === "memory" ? heapNote : "the budget ran out"),
@@ -855,7 +855,12 @@ export async function buildGraph(args: BuildArgs): Promise<Graph> {
     });
     if (frameworkStop === "budget") budgetStopped = true;
     addFrameworkCalls(resolved.edges, frameworkCalls);
-    for (const p of frameworks.plugins) if (p.status === "failed" || (p.status === "stopped" && inputs.some((i) => i.facts.frameworks?.[p.id]))) reasons.push(p.reason ?? `the ${p.id} plugin did not run`);
+    for (const p of frameworks.plugins) {
+      if (p.status !== "failed" && !(p.status === "stopped" && inputs.some((i) => i.facts.frameworks?.[p.id]))) continue;
+      // Every plugin the budget stopped has the same reason: said once.
+      const reason = p.reason ?? `the ${p.id} plugin did not run`;
+      if (!reasons.includes(reason)) reasons.push(reason);
+    }
     // A function written in place that no plugin bound is the code around it again.
     const bound = new Set<string>();
     for (const e of frameworks.edges) bound.add(e.from).add(e.to);
@@ -937,6 +942,7 @@ export async function buildGraph(args: BuildArgs): Promise<Graph> {
         reader,
         now,
         stopAt,
+        hits: textHits,
       });
       stage("unread");
     }
@@ -1072,10 +1078,11 @@ export async function buildGraph(args: BuildArgs): Promise<Graph> {
     // Complete: nothing a later build of the same files could add. A file
     // over the size cap, or one the parser rejects, is left out the same way
     // every time; one cut by the budget, the parse cap, the memory bound or
-    // a slow parse, or one that vanished or changed while it was read, is not.
+    // a slow parse, one a change to a large repository did not need, or one
+    // that vanished or changed while it was read, is not.
     // Nor is a build whose project model lacks a manifest or tsconfig that can
     // hide a relation: its index is never loaded as if nothing were missing.
-    const later = new Set<NotRead["reason"]>(["budget", "parse-cap", "memory", "slow-parse", "unreadable"]);
+    const later = new Set<NotRead["reason"]>(["budget", "parse-cap", "not-selected", "memory", "slow-parse", "unreadable"]);
     const complete =
       changedDuringBuild === 0 &&
       !notRead.some((n) => later.has(n.reason)) &&
@@ -1143,16 +1150,20 @@ export async function buildGraph(args: BuildArgs): Promise<Graph> {
     graph.status.durationMs = actualMs;
     if (store && !store.diskFull) {
       const other = Math.max(0, actualMs - Math.round(parseMs) - Math.round(factsMs));
-      const next = recordBuild(meta, {
-        eligible,
-        parsed: parsers.count,
-        cached: hits,
-        stages: { parse: Math.round(parseMs), facts: Math.round(factsMs), other },
-        predictedMs: predicted,
-        actualMs,
-        mode: decided.mode,
-        streak: decided.streak,
-      });
+      const next = recordBuild(
+        meta,
+        {
+          eligible,
+          parsed: parsers.count,
+          cached: hits,
+          stages: { parse: Math.round(parseMs), facts: Math.round(factsMs), other },
+          predictedMs: predicted,
+          actualMs,
+          mode: decided.mode,
+          streak: decided.streak,
+        },
+        { part: notSelected > 0 },
+      );
       try {
         await store.updateMeta((m) => ({ ...m, predict: next }));
       } catch {

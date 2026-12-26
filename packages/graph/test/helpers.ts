@@ -38,6 +38,13 @@ export function commitAll(root: string): string {
   return git(root, "rev-parse", "HEAD").trim();
 }
 
+// The same for thousands of files: git writes them into one pack, which
+// takes a twentieth of the time of one object file for each.
+export function commitMany(root: string): string {
+  git(root, "-c", "core.bigFileThreshold=1", "add", "-A");
+  return commitAll(root);
+}
+
 // "path:line" of the line holding `marker` in a fixture file.
 export function at(files: Record<string, string>, path: string, marker: string): string {
   const lines = (files[path] as string).split("\n");

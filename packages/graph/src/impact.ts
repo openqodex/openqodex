@@ -572,13 +572,18 @@ export function floorOf(graph: Graph, seed: { id: string; name: string; file: st
   let namedIn: Floor["unread"] = null;
   if (search?.asked.has(seed.id)) {
     const files = [...unread, ...elsewhere].map((n) => n.file);
-    const searched = files.filter((f) => !search.skipped.has(f)).length;
     const own = search.found.get(seed.id) ?? new Map<string, boolean>();
+    // Out of time, a file still has this symbol's answer when it was found to hold a name of it, or when each of its names had been looked for in every file.
+    const skipOf = (f: string): UnreadSkipReason | undefined => {
+      const cause = search.skipped.get(f);
+      return cause === "time" && (own.has(f) || search.settled?.has(seed.id)) ? undefined : cause;
+    };
+    const searched = files.filter((f) => !skipOf(f)).length;
     const found = orderUnread(graph, seed.file, family, files.filter((f) => own.has(f)), own);
     const cannot = search.asked.get(seed.id) ?? null;
     if (found.length > 0) namedIn = { files: found.slice(0, UNREAD_SUMMARY_FILES), total: found.length };
     // The files to open come first among the places to check.
-    for (const f of [...found, ...files.filter((f) => cannot !== null || search.skipped.has(f))]) sayAt("file-not-parsed", { file: f, line: 0 }, NEXT.notRead);
+    for (const f of [...found, ...files.filter((f) => cannot !== null || skipOf(f))]) sayAt("file-not-parsed", { file: f, line: 0 }, NEXT.notRead);
     const one = found.length === 1;
     const listed = `${found.length > UNREAD_INLINE_FILES ? "the nearest: " : ""}${found.slice(0, UNREAD_INLINE_FILES).join(", ")}`;
     if (cannot !== null && files.length > 0) {
@@ -593,7 +598,7 @@ export function floorOf(graph: Graph, seed: { id: string; name: string; file: st
     }
     const skips = new Map<UnreadSkipReason, number>();
     for (const f of files) {
-      const cause = search.skipped.get(f);
+      const cause = skipOf(f);
       if (cause) skips.set(cause, (skips.get(cause) ?? 0) + 1);
     }
     for (const [cause, count] of skips) why(`${fmtCount(count)} ${count === 1 ? "file was" : "files were"} not read and not searched for the symbol's name (${SKIP_CAUSE_LABEL[cause]})`, null, true);

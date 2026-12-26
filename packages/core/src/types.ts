@@ -576,7 +576,8 @@ export type ImpactFrameworkTest = {
 };
 
 export type ImpactFrameworks = {
-  plugins: { id: string; status: string; reason: string | null; apps: number }[];
+  // `stoppedBy`: which bound stopped a plugin whose status is "stopped".
+  plugins: { id: string; status: string; reason: string | null; apps: number; stoppedBy?: "budget" | "memory" }[];
   routes: ImpactFrameworkRoute[];
   routesTotal: number;
   renders: { from: string; fromName: string; template: string; file: string | null; tier: ImpactTier; note: string | null; site: { file: string; line: number } }[];
