@@ -239,8 +239,10 @@ function scopeImpact(raw: ImpactSummary, files: readonly string[]): { impact: Im
 // One list of the block: its title and its rows, in order. The full form
 // shows the first `max` rows, then `after`, which says what it left out.
 // The short form shows what fits and counts the rest: `what` names one row,
-// `total` is their number where the summary itself holds only the first.
-export type Part = { title: string; rows: string[]; max?: number; after?: string[]; what?: string; total?: number };
+// `total` is their number where the summary itself holds only the first. A
+// part with no `what` is a sentence, its title. One marked `last` is shown
+// only once every other row is.
+export type Part = { title: string; rows: string[]; max?: number; after?: string[]; what?: string; total?: number; last?: true };
 
 const HEADING = ["## What this change reaches", ""];
 
@@ -344,7 +346,7 @@ export function renderImpactBlock(rawImpact: ImpactSummary, opts: { overflow?: s
   };
   const callersPart = list("Call sites of the touched and removed code, certain first:", rowsOf(impact.callers, false), INLINE_SITES, "call site", (left) => `- and ${n(left, "more call site")}${at("callers/", ", every one in")}`);
   if (impact.callers.length === 0 && !nothing) {
-    callersPart.push({ title: impact.unknown.floor ? "No certain or likely caller of the touched code was found in the graph; the list is a floor (below), so callers may exist." : "No caller of the touched code was found in the graph.", rows: [] });
+    callersPart.push({ title: impact.unknown.floor ? `No certain or likely caller of the touched code was found in the graph; the list is a floor${opts.compact ? "" : " (below)"}, so callers may exist.` : "No caller of the touched code was found in the graph.", rows: [] });
   }
   const possiblePart = list("Possible call sites, which may run the touched code and are not proved to (through an interface or a base type, or a function used as a value):", rowsOf(possible, true), INLINE_POSSIBLE, "possible call site", (left) => `- and ${n(left, "more possible call site")}${at("callers/", ", every one in")}`);
 
@@ -430,7 +432,11 @@ export function renderImpactBlock(rawImpact: ImpactSummary, opts: { overflow?: s
     const reasons = [...times].map(([r, k]) => (k > 1 ? `${r}, ${k} times` : r)).join("; ");
     const read = `Code graph: ${impact.status === "partial" ? "partial, " : ""}${b.parsedFiles.toLocaleString("en-US")} of ${n(b.eligibleFiles, "eligible file")} read`;
     const unread = ranked.flatMap((s) => (s.unread && s.unread.total > 0 ? [{ id: s.seed, total: s.unread.total }] : []));
-    const past = impact.cuts.flatMap((c) => ((c.by === "hub" || c.by === "second-hop") && c.at !== null && c.omitted ? [{ id: c.at, omitted: c.omitted, possible: c.note.includes("possible callers") }] : []));
+    // The callers past the ones the walk kept, by the folder of the packet that holds them.
+    const past = ([["hub", "callers/"], ["second-hop", "second-hop/"]] as const).flatMap(([by, folder]) => {
+      const cuts = impact.cuts.flatMap((c) => (c.by === by && c.at !== null && c.omitted ? [{ id: c.at, omitted: c.omitted, possible: c.note.includes("possible callers") }] : []));
+      return cuts.length > 0 ? [{ folder, cuts }] : [];
+    });
     const unfinished = unfinishedPlugins(impact.frameworks);
     const gaps = (d: Detail): string[] => {
       const short = (id: string) => name(id, Math.min(MAX_NAME, d.width));
@@ -441,16 +447,19 @@ export function renderImpactBlock(rawImpact: ImpactSummary, opts: { overflow?: s
       if (unread.length > 0) lines.push(`- Changed names in unread files: ${listed(unread.map((u) => `${short(u.id)} in ${u.total}`), d.names)}.`);
       for (const l of limits.slice(0, d.limits)) lines.push(`- Limit on ${l.count} of ${n(seeds.length, "symbol")}: ${sentence(prose(l.text, d.width))}`);
       if (limits.length > d.limits) lines.push(d.limits === 0 ? `- ${n(limits.length, "shared limit")} may hide callers.` : `- and ${n(limits.length - d.limits, "more shared limit")}.`);
-      if (past.length > 0) lines.push(`- Callers past the nearest ${HUB_SHOWN}, left out: ${listed(past.map((c) => `${short(c.id)} ${c.omitted} of ${c.omitted + HUB_SHOWN}${c.possible ? " possible" : ""}`), d.names)}${d.why > 0 ? at("callers/", ", every one in") : ""}.`);
+      const left = past.map(({ folder, cuts }) => `${listed(cuts.map((c) => `${short(c.id)} ${c.omitted} of ${c.omitted + HUB_SHOWN}${c.possible ? " possible" : ""}`), d.names)}${d.why > 0 && packet ? at(folder, ", every one in") : ""}`);
+      if (left.length > 0) lines.push(`- Callers past the nearest ${HUB_SHOWN}, left out: ${left.join("; ")}.`);
       for (const c of impact.cuts) if (c.by === "walk-limit") lines.push(`- ${sentence(prose(c.note, d.width))}`);
       return lines;
     };
-    // The rows that matter most first: a small block shows only these.
-    const parts = [brokenPart, ...callersPart, ...removedPart, ...exportsPart, floorPart, ...possiblePart, ...touchedPart, ...movedPart, ...usesPart, ...frameworks, ...calleesPart, ...importersPart];
-    const last = [
-      [`${read}.`, ...(unread.length > 0 ? [`${n(unread.length, "changed name is", "changed names are")} in unread files.`] : []), ...(limits.length > 0 ? [`${n(limits.length, "shared limit")} may hide callers.`] : []), "The rest does not fit here."].join(" "),
-      `${read}. Its callers do not fit here.`,
-    ];
+    // The rows that matter most first: a small block shows only these. The
+    // framework sentences are left out: `gaps` says which plugin did not finish.
+    const touchedCode = symbols("Touched symbols:", impact.touched.filter((id) => !isTest(id)), MAX_TOUCHED, "touched symbol");
+    const touchedTests = symbols("Touched tests:", impact.touched.filter(isTest), MAX_TOUCHED, "touched test").map((p) => ({ ...p, last: true as const }));
+    const parts = [brokenPart, ...callersPart, ...removedPart, ...exportsPart, floorPart, ...possiblePart, ...touchedCode, ...movedPart, ...usesPart, ...frameworks.filter((p) => p.what), ...calleesPart, ...importersPart, ...touchedTests];
+    const counts = [...(unread.length > 0 ? [`${n(unread.length, "changed name is", "changed names are")} in unread files.`] : []), ...(limits.length > 0 ? [`${n(limits.length, "shared limit")} may hide callers.`] : [])];
+    // The coverage never stands alone: it would pass for the whole answer.
+    const last = [[...counts, "The rest does not fit here."], ...(counts.length > 0 ? [counts] : []), ["Its callers do not fit here."]].map((says) => [`${read}.`, ...says].join(" "));
     return fit(gaps, parts, at("index.md"), last, maxBytes);
   }
 
@@ -526,7 +535,8 @@ function fit(gaps: (d: Detail) => string[], parts: readonly Part[], rest: string
   // A line costs its line break too; the last one has none, hence the byte more.
   const cost = (lines: readonly string[]) => lines.reduce((sum, l) => sum + Buffer.byteLength(l, "utf8") + 1, 0);
   const limit = maxBytes + 1;
-  const lists = parts.map((part) => ({ part, shown: 0, lines: [] as string[] }));
+  // What a part prints in turn: its title with the first row, then each row. A sentence is its title.
+  const lists = parts.map((part) => ({ part, shown: 0, steps: part.what === undefined ? [["", part.title]] : part.rows.map((row, i) => (i === 0 ? ["", part.title, row] : [row])) }));
   const tail = (named: boolean): string[] => {
     const left = lists.map((l) => ({ count: (l.part.total ?? l.part.rows.length) - l.shown, what: l.part.what ?? "row" })).filter((l) => l.count > 0);
     if (left.length === 0) return [];
@@ -543,16 +553,15 @@ function fit(gaps: (d: Detail) => string[], parts: readonly Part[], rest: string
   // Twice: at first a list takes at most half of what is free, so that none hides the next.
   for (const share of [2, 1]) {
     for (const l of lists) {
+      if (l.part.last && lists.some((o) => !o.part.last && o.shown < o.steps.length)) continue;
       let most = Math.floor(free / share);
-      for (const row of l.part.rows.slice(l.shown)) {
-        const lines = l.shown === 0 ? ["", l.part.title, row] : [row];
+      for (const lines of l.steps.slice(l.shown)) {
         if (cost(lines) > most) break;
-        l.lines.push(...lines);
         l.shown++;
         most -= cost(lines);
         free -= cost(lines);
       }
     }
   }
-  return [...(fullest(cost(first) + free) ?? first), ...lists.flatMap((l) => l.lines), ...tail(named)].join("\n");
+  return [...(fullest(cost(first) + free) ?? first), ...lists.flatMap((l) => l.steps.slice(0, l.shown).flat()), ...tail(named)].join("\n");
 }

@@ -19,6 +19,13 @@
 // 10. A graph that is off, failed or found no symbol prints nothing, or
 //     prints past the limit.
 // 11. A whole graph with nothing hidden reads as if something were.
+// 12. A caller list cut at the second hop sends the reader to the folder of
+//     the direct callers, or a review with no packet sends it to a file that
+//     holds only the nearest ones.
+// 13. A limit with room for the counts of what is missing gives a sentence
+//     without them.
+// 14. Code nothing calls gets no line that says so, or a title with nothing
+//     under it is printed.
 import { describe, expect, it } from "vitest";
 import type { ImpactKind, ImpactSummary, ImpactSymbol } from "@openqodex/core";
 import { emptyImpact, renderImpactBlock } from "../src/index.js";
@@ -294,12 +301,59 @@ describe("the compact block", () => {
       touched: [...tests.map((t) => t.id), ...base.touched],
       unknown: { ...base.unknown, seeds: [...tests.map((t) => ({ seed: t.id, floor: true, reasons: [`1 call named \`${t.name}\` could not be bound`] })), ...base.unknown.seeds] },
     };
-    const block = compact(impact, 2500);
-    expect(size(block)).toBeLessThanOrEqual(2500);
-    expect(under(block, "Call sites of the touched and removed code").length).toBeGreaterThan(1);
-    expect(block).toContain("src/price.ts:1 `total` (function)");
-    const first = block.indexOf("`check0`");
-    if (first !== -1) expect(first).toBeGreaterThan(block.indexOf(MODULE));
+    for (let maxBytes = 2500; maxBytes <= 12_000; maxBytes += 250) {
+      const block = compact(impact, maxBytes);
+      expect(size(block)).toBeLessThanOrEqual(maxBytes);
+      expect(under(block, "Call sites of the touched and removed code").length).toBeGreaterThan(1);
+      expect(block).toContain("src/price.ts:1 `total` (function)");
+      const first = block.indexOf("`check0`");
+      if (first !== -1) {
+        expect(block, `${maxBytes}`).toContain(MODULE);
+        expect(first).toBeGreaterThan(block.indexOf(MODULE));
+      }
+      // The changed tests are listed once no other row is left out.
+      if (block.includes("Touched tests:")) expect(block).not.toMatch(/^Left out: (?!\d+ touched tests?, in)/m);
+    }
+    expect(compact(impact, 12_000)).toContain("test/price.test.ts:1 `check0` (function)");
+  });
+
+  it("sends the reader to the folder that holds the callers a list left out (12)", () => {
+    const base = summary();
+    const at = base.symbols.find((s) => s.name === "pay")?.id as string;
+    const second = { by: "second-hop" as const, at, omitted: 5, exact: true, unit: "callers" as const, note: "the second hop keeps 20 callers of each caller" };
+    const line = (impact: ImpactSummary, overflow?: string) => renderImpactBlock(impact, { compact: true, maxBytes: 6000, ...(overflow ? { overflow } : {}) }).split("\n").find((l) => l.startsWith("- Callers past the nearest 20"));
+    expect(line({ ...base, cuts: [...base.cuts, second] })).toBe(`- Callers past the nearest 20, left out: \`total\` 40 of 60, every one in \`${PACKET}callers/\`; \`pay\` 5 of 25, every one in \`${PACKET}second-hop/\`.`);
+    expect(line({ ...base, cuts: [second] })).toBe(`- Callers past the nearest 20, left out: \`pay\` 5 of 25, every one in \`${PACKET}second-hop/\`.`);
+    // The file beside an agent's brief holds the nearest ones only.
+    expect(line({ ...base, cuts: [...base.cuts, second], packet: null }, "`impact.json`")).toBe("- Callers past the nearest 20, left out: `total` 40 of 60; `pay` 5 of 25.");
+  });
+
+  it("keeps the counts of what is missing as long as they fit (13)", () => {
+    const read = "Code graph: partial, 43 of 9,000 eligible files read.";
+    const counts = `${read} 2 changed names are in unread files. 3 shared limits may hide callers.`;
+    expect(compact(summary(), size(counts))).toBe(counts);
+    expect(compact(summary(), size(`${counts} The rest does not fit here.`))).toBe(`${counts} The rest does not fit here.`);
+    expect(compact(summary(), size(counts) - 1)).toBe(`${read} Its callers do not fit here.`);
+    // With nothing to count, the files read would pass for the whole answer.
+    const base = summary();
+    const bare = { ...base, unknown: { ...base.unknown, general: [], seeds: base.unknown.seeds.map(({ seed }) => ({ seed, floor: true, reasons: [] })) } };
+    for (let maxBytes = size(read); maxBytes < 200; maxBytes++) expect(["", `${read} Its callers do not fit here.`, `${read} The rest does not fit here.`]).toContain(compact(bare, maxBytes));
+  });
+
+  it("says that nothing calls the code, and gives no title without a row (14)", () => {
+    const base = summary();
+    const alone: ImpactSummary = { ...base, callers: [], possible: [], hubs: [], cuts: [], unknown: { ...base.unknown, near: [], nearTotal: 0, causes: {} } };
+    for (const maxBytes of [1500, 4096, 20_000]) {
+      expect(compact(alone, maxBytes).split("\n")).toContain("No certain or likely caller of the touched code was found in the graph; the list is a floor, so callers may exist.");
+      expect(compact({ ...alone, unknown: { ...alone.unknown, floor: false } }, maxBytes).split("\n")).toContain("No caller of the touched code was found in the graph.");
+    }
+    for (let maxBytes = 0; maxBytes <= 6000; maxBytes += 53) {
+      const block = compact(alone, maxBytes);
+      expect(size(block), `${maxBytes}`).toBeLessThanOrEqual(maxBytes);
+      const lines = block.split("\n");
+      for (const [i, line] of lines.entries()) if (line.endsWith(":")) expect(lines[i + 1], `${maxBytes}: ${line}`).toMatch(/^[-|] ?\S/);
+      expect(block).not.toContain("Framework entries this change reaches");
+    }
   });
 
   it("counts the limits of the files it is asked for only (9)", () => {

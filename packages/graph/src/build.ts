@@ -57,7 +57,7 @@ import { RepoReader } from "./safe-fs.js";
 import { NEXT, gap, namesReached } from "./gap.js";
 import { INDEX_FORMAT, readIndex, serializeModel, writeIndex } from "./store/graph-files.js";
 import type { GraphStore } from "./store/types.js";
-import { MAX_SELECTED, TARGETED_OVER, importOf, moduleWord, readTargeted } from "./targeted.js";
+import { MAX_SELECTED, TARGETED_OVER, importOf, indexImport, moduleWord, readTargeted } from "./targeted.js";
 import { TextHits, spelling } from "./text-hits.js";
 import type { DefFact, FileFacts, Graph, GraphEdge, GraphNode, Lang, NotRead, UnknownSite, UnreadSearch } from "./types.js";
 import { MAX_SEARCH_MS, SEARCH_MS, runByLanguage, searchUnread, symbolsToAsk } from "./unread.js";
@@ -405,10 +405,24 @@ export function isManifest(path: string): boolean {
   return MANIFESTS.test(path);
 }
 
+// What a JavaScript or TypeScript file exports: each name another file
+// imports it by, and what that name stands for.
+function exportTable({ defs, exportsLocal, imports, defaultExport }: FileFacts): Map<string, string> {
+  return new Map([
+    ...defs.filter((d) => d.topLevel && d.exported).map((d) => [d.name, d.name] as const),
+    ...exportsLocal.map((e) => [e.exported, e.local] as const),
+    ...imports.filter((i) => i.reexport).flatMap((i) => i.names.map((n) => [n.local, `${i.spec} ${n.imported}`] as const)),
+    ...(defaultExport === null ? [] : [["default", defaultExport] as const]),
+  ]);
+}
+
 // The names the files that name a change are found by: the declarations the
 // change added, changed or removed (a body that differs from the base, or a
 // name on one side only), or every declaration of a changed file whose base
-// was not read, and each name such a one is exported under. Left out: a name
+// was not read, and each name such a one is exported under. Then each name a
+// changed file exports on one side only or for something else there: with
+// `export { a as b }` turned into `as c`, or an `export` dropped, no
+// declaration changed, and its importers still write it. Left out: a name
 // shorter than three characters, which prose is full of, and one a JavaScript
 // or TypeScript module keeps to itself (`Props`), which no other file can use.
 // A name most files of a repository use would pull most files ahead and
@@ -423,6 +437,7 @@ const ORDER_NAME = /^[A-Za-z_$][A-Za-z0-9_$]*[?!=]?$/; // a Ruby method may end 
 
 export function changedNames(inputs: FileInput[], changed: ReadonlySet<string>, baseFacts: ReadonlyMap<string, { facts: FileFacts }>, aimed = false): string[] {
   const out: string[] = [];
+  const rebound: string[] = [];
   const key = (d: DefFact) => `${d.kind}\0${d.owner ?? ""}\0${d.name}`;
   const add = (d: DefFact, f: FileFacts) => {
     if ((!d.topLevel && d.bodyHash === undefined) || (aimed && runByLanguage(d.name, f.lang))) return;
@@ -437,8 +452,13 @@ export function changedNames(inputs: FileInput[], changed: ReadonlySet<string>, 
     const after = new Set(now?.defs.map(key));
     if (now) for (const d of now.defs) if (!before.has(key(d)) || before.get(key(d)) !== d.bodyHash) add(d, now);
     if (was) for (const d of was.defs) if (!after.has(key(d))) add(d, was);
+    if (was && familyOf(was.lang) === "js") {
+      const [old, cur] = [exportTable(was), now ? exportTable(now) : new Map<string, string>()];
+      // A default import is written under any name, most often the declared one.
+      for (const [a, b] of [[old, cur], [cur, old]] as const) for (const [name, stands] of a) if (b.get(name) !== stands) rebound.push(name === "default" ? stands : name);
+    }
   }
-  const names = [...new Set(out)].filter((n) => n.length >= 3 && ORDER_NAME.test(n));
+  const names = [...new Set([...out, ...rebound])].filter((n) => n.length >= 3 && ORDER_NAME.test(n));
   const telling = names.filter((n) => !COMMON_NAMES.has(n));
   return (aimed ? [...new Set([...telling, ...names])] : telling).slice(0, MAX_ORDER_NAMES);
 }
@@ -733,7 +753,7 @@ export async function buildGraph(args: BuildArgs): Promise<Graph> {
         const names = changedNames(inputs, firstSet, baseFacts, aimed);
         const sources = [...firstSet, ...[...baseFacts.values()].map((b) => b.file)].flatMap((path) => ({ path, lang: langOf(path) as Lang }));
         const modules = aimed ? [...new Set(sources.flatMap((f) => moduleWord(f.path, f.lang) ?? []))].slice(0, MAX_ORDER_NAMES) : [];
-        const wanted = [...names.flatMap((n) => spelling(n) ?? []), ...modules.flatMap((m) => importOf(m) ?? [])];
+        const wanted = [...names.map((n) => spelling(n)), ...modules.map((m) => importOf(m)), aimed ? indexImport(sources) : null].flatMap((w) => w ?? []);
         const whole = textHits.search(rest.map((e) => e.path), wanted, now() + limit);
         const found = new Set(wanted.flatMap((w) => [...textHits.filesWith(w.key)]));
         const cutAt = `the search for files naming the changed code passed its ${limit} ms limit`;
@@ -742,7 +762,8 @@ export async function buildGraph(args: BuildArgs): Promise<Graph> {
           if (!whole) reasons.push(`${cutAt}, so a file it did not reach may name it and was not read`);
           const { left, found: total, foundRead } = await readTargeted({
             rest,
-            changed: [...inputs],
+            // As they are and as they were: only the old import says what a name one of them passed on stood for.
+            changed: [...inputs, ...[...baseFacts.values()].map((b) => ({ path: b.file, facts: b.facts }))],
             families: new Set(sources.map((f) => familyOf(f.lang))),
             follow: [...names, ...modules],
             wanted,

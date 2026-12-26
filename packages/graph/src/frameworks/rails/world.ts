@@ -256,13 +256,14 @@ export class RailsWorld {
   }
 
   // An instance method by name: the class's own body, its includes, then
-  // its superclasses, at most MAX_CHAIN classes deep.
+  // its superclasses, at most MAX_CHAIN classes deep. Ruby takes the first
+  // in that order, so the search ends at a module or a class whose file was
+  // not read: it may define the method, whatever comes after it.
   findMethod(cls: ClassInfo, name: string): MethodHit | MethodMiss {
     const app = this.appOf(cls.file);
     let cur: ClassInfo | null = cls;
     const outside: string[] = [];
     const notRead = (at: string, file: string): MethodMiss => ({ status: "unresolved", cause: "file-not-parsed", note: `${name} is not defined in ${cls.name}, nor looked for in ${strip(at)}, whose file ${file} was not read` });
-    let open: MethodMiss | null = null;
     for (let depth = 0; cur && depth < MAX_CHAIN; depth++) {
       const own = this.ownMethods(cur).find((m) => m.def.name === name);
       if (own) return { id: own.id, def: own.def, owner: cur, via: depth === 0 ? "own" : "base" };
@@ -270,8 +271,8 @@ export class RailsWorld {
         const mod = this.resolveConst(inc, cur.name, app);
         if (!mod) {
           const file = this.unreadFileOf(inc);
-          if (file) open ??= notRead(inc, file);
-          else outside.push(strip(inc));
+          if (file) return notRead(inc, file);
+          outside.push(strip(inc));
           continue;
         }
         const hit = this.ownMethods(mod).find((m) => m.def.name === name);
@@ -279,20 +280,18 @@ export class RailsWorld {
       }
       const base = cur.base;
       if (base === null || FRAMEWORK_BASES.has(strip(base))) {
-        if (open) return open;
         const also = outside.length > 0 ? `; it also includes ${outside.join(", ")}, which is outside the repository` : "";
         return { status: "missing", cause: "miss", note: `${name} is not defined in ${cls.name} or the classes it inherits from in the repository${also}` };
       }
       const next = this.resolveConst(base, cur.def.owner ?? null, app);
       if (!next) {
         const file = this.unreadFileOf(base);
-        if (file) open ??= notRead(base, file);
-        return open ?? { status: "external", cause: "external", note: `${name} is not defined in ${cls.name}; its base ${strip(base)} is outside the repository and may define it.` };
+        return file ? notRead(base, file) : { status: "external", cause: "external", note: `${name} is not defined in ${cls.name}; its base ${strip(base)} is outside the repository and may define it.` };
       }
       if (next.id === cur.id) break;
       cur = next;
     }
-    return open ?? { status: "unresolved", cause: "fan-out-capped", note: `the class chain of ${cls.name} is deeper than ${MAX_CHAIN} classes; the plugin stops there` };
+    return { status: "unresolved", cause: "fan-out-capped", note: `the class chain of ${cls.name} is deeper than ${MAX_CHAIN} classes; the plugin stops there` };
   }
 
   // Whether the class chain reaches one of `roots` (qualified names), at most

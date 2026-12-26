@@ -21,6 +21,9 @@
 //     a model, when the file that does is one it left out.
 //  8. A Rails class whose file was not read is said to come from outside the
 //     repository.
+//  9. A Rails controller includes a module whose file was not read, and a
+//     route is bound to the parent class's action, or to a view alone, though
+//     Ruby looks in the module first and it may define the action.
 import { afterAll, describe, expect, it } from "vitest";
 import type { ImpactCut, ImpactFrameworks, ImpactSummary } from "@openqodex/core";
 import { getChange } from "@openqodex/core";
@@ -123,6 +126,44 @@ describe("a framework file that was not read", () => {
       "3 file-not-parsed: the route mounts Blog::Engine, whose file engines/blog/lib/blog/engine.rb was not read",
       "4 external: the mounted application Sidekiq::Web is outside the repository",
     ]);
+  });
+});
+
+describe("a Rails action that a file not read may define", () => {
+  const LONG = `# ${"x".repeat(600)}\n`;
+  const shop = (over: Record<string, string> = {}): Record<string, string> => ({
+    Gemfile: "source 'https://rubygems.org'\ngem 'rails'\n",
+    "config/application.rb": "module Shop\n  class Application < Rails::Application\n  end\nend\n",
+    "config/routes.rb": "Rails.application.routes.draw do\n  resources :items, only: %i[index create]\nend\n",
+    "app/controllers/application_controller.rb": "class ApplicationController < ActionController::Base\n  def create\n  end\nend\n",
+    "app/controllers/concerns/importing.rb": "module Importing\n  def create\n  end\nend\n",
+    "app/controllers/items_controller.rb": "class ItemsController < ApplicationController\n  include Importing\n  def index\n  end\nend\n",
+    "app/views/items/create.html.erb": "<p>made</p>\n",
+    ...over,
+  });
+  // What `POST /items` is bound to, and what the plugin says of it.
+  const create = async (files: Record<string, string>) => {
+    const { entities = [], edges = [], unknowns = [] } = (await build(files, { maxFileBytes: 500 })).frameworks ?? {};
+    const route = entities.find((e) => e.kind === "registration" && e.handler.written === "items#create");
+    if (route?.kind !== "registration") throw new Error("no route for items#create");
+    return { status: route.handler.status, targets: route.handler.targets, edges: edges.filter((e) => e.from === route.id).map((e) => e.kind), gaps: unknowns.filter((u) => u.name === "items#create").map((u) => `${u.cause}: ${u.note}`) };
+  };
+  const items = "app/controllers/items_controller.rb#ItemsController@1:7";
+  const gap = (at: string, file: string) => ({ status: "unresolved", targets: [items], edges: [], gaps: [`file-not-parsed: create is not defined in ItemsController, nor looked for in ${at}, whose file ${file} was not read`] });
+
+  it("is not taken from a class Ruby looks in later (9)", async () => {
+    const concern = "app/controllers/concerns/importing.rb";
+    expect(await create(shop({ [concern]: `${LONG}module Importing\n  def create\n  end\nend\n` }))).toEqual(gap("Importing", concern));
+    // With the module read, its action is the one that runs.
+    expect(await create(shop())).toMatchObject({ status: "bound", targets: [`${concern}#Importing.create@2:7`], edges: ["handles"], gaps: [] });
+  });
+
+  it("is not taken for one that is not there, with a view alone (9)", async () => {
+    const parent = "app/controllers/application_controller.rb";
+    const read = { "app/controllers/concerns/importing.rb": "module Importing\nend\n" };
+    expect(await create(shop({ ...read, [parent]: `${LONG}class ApplicationController < ActionController::Base\n  def create\n  end\nend\n` }))).toEqual(gap("ApplicationController", parent));
+    // With every class read and none that defines it, Rails renders the view.
+    expect(await create(shop({ ...read, [parent]: "class ApplicationController < ActionController::Base\nend\n" }))).toMatchObject({ status: "bound", edges: ["renders"], gaps: [] });
   });
 });
 

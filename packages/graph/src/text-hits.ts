@@ -30,7 +30,7 @@ const GIT_OUTPUT = 64 * 1024 * 1024;
 
 // A name to look for: its first word, and the pattern of the whole name
 // when it is more than that word. `key` names the answer.
-export type Spelling = { key: string; word: string; whole: Pick<RegExp, "test"> | null };
+export type Spelling = { key: string; word: string; whole: { test(text: string, file: string): boolean } | null };
 
 // Null for a name with no word to look for (an operator).
 export function spelling(name: string): Spelling | null {
@@ -129,7 +129,7 @@ export class TextHits {
           if (!names || seen.has(word)) continue;
           seen.add(word);
           for (const { key, whole } of names) {
-            if (whole && !whole.test(text)) continue;
+            if (whole && !whole.test(text, file)) continue;
             const found = this.holding.get(key);
             if (found) found.add(file);
             else this.holding.set(key, new Set([file]));

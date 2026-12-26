@@ -25,14 +25,18 @@ export const MAX_SELECTED = 1200;
 const INDEX_ROOM = 100;
 const HOPS = 4;
 
+// The file that stands for its folder in an import of the folder.
+const FOLDER_FILE: Partial<Record<Family, string>> = { js: "index", python: "__init__" };
+const stemOf = (path: string) => posix.basename(path, posix.extname(path));
+
 // The word an import of a file is written with: the file's own name, or its
 // folder's for a Go file (the package) and a file that stands for its folder
 // (`index.ts`, `__init__.py`). Null for a test, which nothing imports, and
 // for a file with no such word.
 export function moduleWord(path: string, lang: Lang): string | null {
   if (isTestPath(path)) return null;
-  const stem = posix.basename(path, posix.extname(path));
-  const word = lang === "go" || stem === "index" || stem === "__init__" ? posix.basename(posix.dirname(path)) : stem;
+  const stem = stemOf(path);
+  const word = lang === "go" || stem === FOLDER_FILE[familyOf(lang)] ? posix.basename(posix.dirname(path)) : stem;
   return word.length > 1 ? word : null;
 }
 
@@ -55,16 +59,31 @@ export function importOf(module: string): Spelling | null {
   return { key: `\0import ${module}`, word, whole: { test: (text) => path.test(text) || (text.match(IMPORTS) ?? []).some((s) => bare.test(s)) } };
 }
 
+// An import of a changed index file by its own name, as the files in its
+// folder and below write it (`./index.js`, `../index`). No folder is named
+// there, so where the path leads from the file tells which index is meant.
+// An import by dots alone (`from "."`) has no word a search could find.
+// Null when no index file changed.
+const INDEX_PATH = /["'`]((?:\.\.?\/)+index)(?:\.\w+)*["'`]/g;
+export function indexImport(changed: readonly { path: string; lang: Lang }[]): Spelling | null {
+  const index = changed.filter((f) => familyOf(f.lang) === "js" && stemOf(f.path) === "index" && !isTestPath(f.path));
+  if (index.length === 0) return null;
+  const at = (from: string, path: string) => posix.join(posix.dirname(from), path);
+  const paths = new Set(index.map((f) => at(f.path, "index")));
+  return { key: "\0import ./index", word: "index", whole: { test: (text, file) => [...text.matchAll(INDEX_PATH)].some((m) => paths.has(at(file, m[1] as string))) } };
+}
+
 // The files of several lists as one, one from each list in turn, the
 // shortest list first: a name few files write keeps its place beside one
-// that half the repository writes.
-function takeTurns(lists: readonly (readonly InventoryEntry[])[]): InventoryEntry[] {
+// that half the repository writes. Files already `chosen` are passed over,
+// and the turn that fills `room` is the last.
+export function takeTurns(lists: readonly (readonly InventoryEntry[])[], chosen: ReadonlySet<InventoryEntry>, room: number): InventoryEntry[] {
   const queues = [...lists].sort((a, b) => a.length - b.length);
   const out = new Set<InventoryEntry>();
-  for (let i = 0; i < (queues.at(-1)?.length ?? 0); i++) {
+  for (let i = 0; out.size < room && i < (queues.at(-1)?.length ?? 0); i++) {
     for (const q of queues) {
       const e = q[i];
-      if (e) out.add(e);
+      if (e && !chosen.has(e)) out.add(e);
     }
   }
   return [...out];
@@ -74,12 +93,15 @@ type Lookup = World["moduleLookup"];
 
 // Where an import leads: a file, or a Go package's folder. A Java import
 // names no file: its class, or the package of an `import a.b.*`, is given as
-// the end of a path, after "*/".
+// the end of a path, after "*/". The class may be nested (`a.b.Outer.Inner`,
+// `a.b.Outer.*`): the file is then named after one around it, so each part
+// of the name is given as a class too.
 function placesOf(file: FileInput, imp: ImportFact, lookup: Lookup): string[] {
   const { lang } = file.facts;
   if (lang === "java") {
-    const folder = `*/${imp.spec.replaceAll(".", "/")}`;
-    return imp.star && !imp.staticStar ? [folder] : imp.names.map((n) => `${folder}/${n.imported}.java`);
+    const parts = imp.spec.split(".");
+    const folder = `*/${parts.join("/")}`;
+    return [...(imp.star && !imp.staticStar ? [folder] : imp.names.map((n) => `${folder}/${n.imported}.java`)), ...parts.map((_, i) => `*/${parts.slice(0, i + 1).join("/")}.java`)];
   }
   const specs = [imp.relative ? posix.join(posix.dirname(file.path), imp.spec) : imp.spec];
   // `from shop import keeper`: keeper may be a module of its own.
@@ -181,7 +203,8 @@ export async function readTargeted(args: {
   };
 
   const imported = filesAt(order, importedBy(changed, lookupFrom(changed)));
-  let from = [...changed, ...(await take(takeTurns([...lists, imported]), MAX_SELECTED - INDEX_ROOM))];
+  const first = MAX_SELECTED - INDEX_ROOM;
+  let from = [...changed, ...(await take(takeTurns([...lists, imported], chosen, first), first))];
   // What a changed file imports is followed to where it is defined, as a changed name is to the changed file.
   const follow = new Set(args.follow);
   for (const { facts } of changed) {
@@ -190,7 +213,7 @@ export async function readTargeted(args: {
     for (const c of facts.calls) if (c.recv.kind === "name" && spaces.has(c.recv.name)) follow.add(c.name);
   }
   for (let hop = 0; hop < HOPS && from.length > 0; hop++) from = await take(filesAt(order, through(from, follow, lookupFrom(from))), MAX_SELECTED);
-  await take(takeTurns(lists), MAX_SELECTED);
+  await take(takeTurns(lists, chosen, MAX_SELECTED - chosen.size), MAX_SELECTED);
   const found = new Set(lists.flat());
   return { left: rest.filter((e) => !chosen.has(e)), found: found.size, foundRead: [...found].filter((e) => parsed.has(e.path)).length };
 }

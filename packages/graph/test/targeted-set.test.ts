@@ -48,6 +48,19 @@
 // 18. A file opens one import after another and closes none, and the search
 //     for the files that import a changed one reads the rest of it again
 //     from each: seconds on one file, past every limit.
+// 19. The change renames the name a function is exported under, drops its
+//     `export`, or takes the name out of an index file, and leaves the
+//     function as it was: no declaration changed, so the file that still
+//     imports the name through another index file is left out, and the review
+//     says that nothing used it, or nothing at all.
+// 20. A file in the same folder imports a changed index file as
+//     `./index.js`, which holds no folder name, so it is not found.
+// 21. A Java import of a nested class (`import a.Outer.Inner`) is taken for a
+//     file of that name, and the file of the outer class is not read.
+// 22. A name in 10,000 files is gone through to its end, though the room is
+//     full after the first thousand.
+// 23. A Python module called `index.py` is taken for the file that stands for
+//     its folder, as in JavaScript, and what imports it is not looked for.
 import { rmSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -55,7 +68,8 @@ import { getChange } from "@openqodex/core";
 import { buildGraph, detectImpact, openStore } from "../src/index.js";
 import type { BuildArgs, Graph } from "../src/index.js";
 import { blobId } from "../src/capture/inventory.js";
-import { importOf } from "../src/targeted.js";
+import type { InventoryEntry } from "../src/capture/inventory.js";
+import { importOf, moduleWord, takeTurns } from "../src/targeted.js";
 import { expectLinearRepeated, growthTests, repeatedCpuMs } from "../src/test-timing.js";
 import { callSites, commitAll, commitMany, git, makeHome, makeRepo, symbol, writeFiles } from "./helpers.js";
 import { removeTempDirs } from "../../../tests/temp-dirs.mjs";
@@ -126,6 +140,7 @@ describe("the order of a build the parse cap cuts", () => {
 
 describe("a review of a large repository", () => {
   const ledger = (v: number) => `package com.x.store;\n\nimport com.x.dep.Needed;\nimport com.x.all.*;\n\npublic class Ledger {\n  public static int balanceOf() {\n    return Needed.amount() + Wide.width() + ${v};\n  }\n}\n`;
+  const nested = (v: number) => `package com.x;\n\nimport com.x.kit.Outer.Inner;\nimport com.x.kit.Shapes.*;\n\npublic class Nested {\n  static int both() {\n    return Inner.size() + Round.area() + ${v};\n  }\n}\n`;
   const late = (v: number) => `function lateTarget(): number {\n  return ${v};\n}\nexport { lateTarget };\n`;
   const renamed = (v: number) => `function insideName(): number {\n  return ${v};\n}\nexport { insideName as outsideName };\n`;
   const goStore = (v: number) => `package vault\n\nimport "example.com/m/dep"\n\nfunc OpenLedger() int {\n\treturn helper() + dep.Needed() + ${v}\n}\n`;
@@ -147,6 +162,8 @@ describe("a review of a large repository", () => {
     "tools/index.ts": 'export { realHelper as helperOf } from "./real";\n',
     "tools/real.ts": fn("realHelper", 1),
     "src/helped.ts": `import { helperOf } from "../tools";\n${fn("helpedTarget", "helperOf()")}`,
+    "src/all-tools.ts": 'export * from "../tools";\n',
+    "src/far-user.ts": 'import { helperOf } from "./all-tools";\nexport function useFar(): number {\n  return helperOf();\n}\n',
     // A name most code uses.
     "src/widget-factory.ts": fn("create", 1),
     "src/maker.ts": 'import { create } from "./widget-factory";\nexport function make(): number {\n  return create();\n}\n',
@@ -164,9 +181,18 @@ describe("a review of a large repository", () => {
     "src/renamed.ts": renamed(1),
     "src/all.ts": 'export * from "./renamed";\n',
     "src/renamed-user.ts": 'import { outsideName } from "./all";\nexport function useRenamed(): number {\n  return outsideName();\n}\n',
+    // An index file, imported from beside it and from below by its own name.
+    "kit/index.ts": fn("mixTarget", 1),
+    "kit/near.ts": 'import * as all from "./index.js";\nexport const near = () => all;\n',
+    "kit/parts/lid.ts": 'import * as all from "../index";\nexport const lid = () => all;\n',
+    "kit/parts/index.ts": "export const parts = 1;\n",
+    "kit/parts/side.ts": 'import { parts } from "./index";\nexport const side = parts;\n',
     "java/com/x/store/Ledger.java": ledger(1),
     "java/com/x/dep/Needed.java": "package com.x.dep;\n\npublic class Needed {\n  public static int amount() {\n    return 1;\n  }\n}\n",
     "java/com/x/all/Wide.java": "package com.x.all;\n\npublic class Wide {\n  public static int width() {\n    return 1;\n  }\n}\n",
+    "java/com/x/kit/Outer.java": "package com.x.kit;\n\npublic class Outer {\n  public static class Inner {\n    public static int size() {\n      return 1;\n    }\n  }\n}\n",
+    "java/com/x/kit/Shapes.java": "package com.x.kit;\n\npublic class Shapes {\n  public static class Round {\n    public static int area() {\n      return 1;\n    }\n  }\n}\n",
+    "java/com/x/Nested.java": nested(1),
     "java/com/x/App.java": "package com.x;\n\nimport com.x.store.Ledger;\n\npublic class App {\n  int run() {\n    return Ledger.balanceOf();\n  }\n}\n",
     "go.mod": "module example.com/m\n\ngo 1.22\n",
     "vault/vault.go": goStore(1),
@@ -303,6 +329,32 @@ describe("a review of a large repository", () => {
     expect(callSites(go, symbol(go, "vault/vault.go", "OpenLedger"))).toEqual(["cmd/main.go:6"]);
   }, 120_000);
 
+  it("reads the file of the class around a nested one a Java file imports (21)", async () => {
+    change({ "java/com/x/Nested.java": nested(2) });
+    const g = await build(root);
+    expect(read(g)).toEqual(expect.arrayContaining(["java/com/x/kit/Outer.java", "java/com/x/kit/Shapes.java"]));
+    expect(callSites(g, symbol(g, "java/com/x/kit/Outer.java", "size", "Outer.Inner"))).toEqual(["java/com/x/Nested.java:8"]);
+    expect(callSites(g, symbol(g, "java/com/x/kit/Shapes.java", "area", "Shapes.Round"))).toEqual(["java/com/x/Nested.java:8"]);
+  }, 120_000);
+
+  it("reads what imports a changed index file by its own name (20)", async () => {
+    change({ "kit/index.ts": fn("mixTarget", 2) });
+    // Not `kit/parts/side.ts`, whose `./index` is another file.
+    expect(read(await build(root))).toEqual(["kit/index.ts", "kit/near.ts", "kit/parts/lid.ts"]);
+  }, 120_000);
+
+  it.each([
+    ["is renamed", { "src/renamed.ts": "function insideName(): number {\n  return 1;\n}\nexport { insideName as newName };\n" }, "outsideName", ["src/renamed-user.ts"]],
+    ["is dropped", { "pkg/sub/deep.ts": "function deepTarget(): number {\n  return 1;\n}\n" }, "deepTarget", ["src/deep-user.ts"]],
+    ["an index file no longer passes on", { "tools/index.ts": "export {};\n" }, "helperOf", ["src/far-user.ts", "src/helped.ts"]],
+  ])("reads what still imports an exported name that %s, the function as it was (19)", async (_, after, name, users) => {
+    change(after);
+    const g = await build(root);
+    const now = await getChange({ repoRoot: root, scope: { uncommitted: true }, exclude: [] });
+    const lost = detectImpact(g, now).exports.filter((e) => e.name === name && e.file === Object.keys(after)[0]);
+    expect(lost.map((e) => [e.change, ...new Set(e.consumers.map((c) => c.file))])).toEqual([["removed", ...users]]);
+  }, 120_000);
+
   it("reads the callers a deleted file leaves broken (15)", async () => {
     change({});
     rmSync(join(root, "src/dep.ts"));
@@ -387,8 +439,23 @@ describe("a change more files name than there is room for", () => {
   }, 120_000);
 });
 
+describe("the files of several lists taken by turns", () => {
+  const entries = (name: string, n: number): InventoryEntry[] => Array.from({ length: n }, (_, i) => ({ path: `${name}${i}.ts`, lang: "typescript", blob: "", bytes: 0 }));
+
+  it("stop once there is no room for more, those already chosen not counted (22)", () => {
+    const [few, all] = [entries("few", 3), entries("all", 10_000)];
+    let looked = 0;
+    const counted = new Proxy(all, { get: (list, at) => (/^\d+$/.test(String(at)) && looked++, Reflect.get(list, at)) });
+    const chosen = new Set([...few.slice(0, 1), ...all.slice(0, 2)]);
+    expect(takeTurns([counted, few], chosen, 5).map((e) => e.path)).toEqual(["few1.ts", "few2.ts", "all2.ts", "all3.ts", "all4.ts"]);
+    expect(looked).toBeLessThan(10);
+    expect(takeTurns([all, few], chosen, 0)).toEqual([]);
+    expect(takeTurns([few], chosen, 100)).toHaveLength(2);
+  });
+});
+
 describe("what the search takes for an import of a changed file", () => {
-  const imports = (text: string) => importOf("store")?.whole?.test(text);
+  const imports = (text: string) => importOf("store")?.whole?.test(text, "src/a.ts");
 
   it("is a quoted path that ends in its name, or its name in an import statement", () => {
     for (const text of [
@@ -404,6 +471,10 @@ describe("what the search takes for an import of a changed file", () => {
     ])
       expect(imports(text), text).toBe(true);
     for (const text of ["// the store\nexport const store = 1;\n", 'import { a } from "./bookstore";\n', "import shop.stores\n", "import desk  # not the store\n", "from a import (b)\nstore = 1\n"]) expect(imports(text), text).toBe(false);
+  });
+
+  it("is its folder's name only for the file that stands for the folder in its language (23)", () => {
+    expect([moduleWord("kit/index.ts", "typescript"), moduleWord("shop/__init__.py", "python"), moduleWord("shop/index.py", "python")]).toEqual(["kit", "shop", "index"]);
   });
 
   growthTests("on a file of imports that never close", () => {

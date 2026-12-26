@@ -345,9 +345,10 @@ class Resolver {
       this.regsByHandlerAdd(hit.id, reg);
       return;
     }
-    // Rails renders the action's view when no method of that name exists.
+    // Rails renders the action's view when no method of that name exists,
+    // which a file that was not read leaves open.
     const views = this.w.views(app).get(keptName(`${controller}/${action}`)) ?? [];
-    if (!("id" in hit) && views.length > 0) {
+    if (!("id" in hit) && hit.cause !== "file-not-parsed" && views.length > 0) {
       reg.handler.status = "bound";
       reg.handler.targets = views.map((v) => this.template(app, v));
       for (const t of reg.handler.targets) this.edge(reg.id, t, "renders", app, this.ev("template-implicit", "likely", site, RULES.views, `${cls.name} defines no ${action} method; Rails renders the view of that name`, via, [reg.id]));
