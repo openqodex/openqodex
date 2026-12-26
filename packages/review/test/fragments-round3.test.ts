@@ -116,7 +116,7 @@ it("R3.6 cuts parts against the longer pass with the real file list, so every pa
   f.change.diffs = [{ path: "a.txt", text: `@@ -0,0 +1 @@\n+${text}\n` }];
   const refs = obligations(f.change, fragmentSnapshotText(f.dir));
   // The review measures the merged pass; round 2 measured the local pass alone.
-  const units = unitsOf(f.change, refs, (unit) => find(f, [], 100 * 1024)(unit, "all").text);
+  const units = unitsOf(f.change, refs, longest(f, [], 100 * 1024));
   for (const unit of units) for (const pass of ["local", "contracts"] as const) expect(Buffer.byteLength(find(f, [], 100 * 1024)(unit, pass).text)).toBeLessThanOrEqual(MAX_BRIEF_BYTES);
   expect(refs.some((h) => h.note)).toBe(false);
   expect(readCoverage({ change: f.change, obligations: refs, briefCarried: units.flatMap((u) => u.hunks), trace: [] }).unread).toEqual([]);

@@ -1471,7 +1471,7 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
         // lines into fragments. They need the run's one secrets list on record.
         if (inventory.length === 0) setFragmentSource(change, (path, from, to) => snapshotByteLines(prep.snapshot.tree, path, from, to), p.secrets);
         const lanes = Math.max(1, Math.floor((inputs.sessionConcurrency ?? REVIEW_SESSIONS_CONCURRENCY) / (set?.length ?? 1)));
-        return { inventory, plan: planReview({ change, hunks: inventory, impact, lanes, deep: config.deep === true, capSeconds: inputs.timeoutMs / 1000, fixedBytes: sharedBytes + ownBytes }) };
+        return { inventory, plan: planReview({ change, hunks: inventory, impact, lanes, deep: config.deep === true, capSeconds: inputs.timeoutMs / 1000, fixedBytes: sharedBytes, ownBytes }) };
       })();
       if (ctx.seat !== null) sharedParts = parts;
       // Each seat works on its own copy: a staged run notes on its parts.

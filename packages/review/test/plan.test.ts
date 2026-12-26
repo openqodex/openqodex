@@ -421,7 +421,17 @@ it("starts a finder for every few KB beside long instructions", () => {
   const change = changeOf({ "src/a.ts": { lines: 250 }, "src/b.ts": { lines: 250 } });
   const hunks = obligations(change, () => null, undefined, partBudget(shared, own));
   expect(hunks.length).toBeGreaterThan(12);
-  const { units, budget } = planReview({ change, hunks, lanes: LANES, fixedBytes: shared + own });
+  const { units, budget } = planReview({ change, hunks, lanes: LANES, fixedBytes: shared, ownBytes: own });
   expectCovered(units, hunks);
   expect(units.length).toBeLessThanOrEqual(budget.sessions);
+});
+
+it("never packs past the room left after shared blocks", () => {
+  const shared = MAX_BRIEF_BYTES - 12 * KB;
+  const change = changeOf({ "src/a.ts": { lines: 200 }, "src/b.ts": { lines: 200 } });
+  const hunks = obligations(change, () => null, undefined, partBudget(shared, 48 * KB));
+  const { units } = planReview({ change, hunks, lanes: LANES, fixedBytes: shared, ownBytes: 48 * KB });
+  expectCovered(units, hunks);
+  // Each unit holds at most one part because shared blocks leave only 4 KB after slack.
+  for (const unit of units) expect(unit.hunks).toHaveLength(1);
 });

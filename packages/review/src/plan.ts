@@ -29,8 +29,10 @@ export type PlanInput = {
   // The seconds the review may take in all, when that may be less than its
   // size asks for.
   capSeconds?: number;
-  // What a finder brief holds besides its unit's hunks.
+  // What every finder brief holds besides its unit's hunks (shared blocks).
   fixedBytes?: number;
+  // Upper bound of a unit's own blocks (neighbourhood, surface, lenses).
+  ownBytes?: number;
 };
 
 // `sessions`: the finder sessions that fit in `seconds`, second looks included.
@@ -237,8 +239,8 @@ function testsOf(files: readonly string[], tests: readonly string[], links: Link
 // ---------- the plan ----------
 
 export function planReview(input: PlanInput): ReviewPlan {
-  const { change, hunks, impact, deep = false, fixedBytes = 0 } = input;
-  const digests = digestUnits(change, hunks, fixedBytes);
+  const { change, hunks, impact, deep = false, fixedBytes = 0, ownBytes = 0 } = input;
+  const digests = digestUnits(change, hunks, fixedBytes + ownBytes);
   const summarised = new Set(digests.flatMap((u) => u.hunks));
   const files = new Map<string, HunkRef[]>();
   // A noted hunk fits no brief. Its note goes to the report, not to a session.
@@ -259,9 +261,11 @@ export function planReview(input: PlanInput): ReviewPlan {
   );
 
   const weigh = weigher(change);
-  // Never under a close look: `fixedBytes` counts the most a unit's own blocks
-  // can take, and few take it.
-  const room = Math.max(CLOSE.bytes, MAX_BRIEF_BYTES - fixedBytes - PART_SLACK_BYTES);
+  // Keep at least a close look while shared blocks leave room for it, because
+  // `ownBytes` is an upper bound few units reach. Never exceed the room left
+  // after `fixedBytes`.
+  const afterShared = Math.max(0, MAX_BRIEF_BYTES - fixedBytes - PART_SLACK_BYTES);
+  const room = Math.min(afterShared, Math.max(CLOSE.bytes, MAX_BRIEF_BYTES - fixedBytes - ownBytes - PART_SLACK_BYTES));
   const within = (limits: Limits): Fits => (refs) => {
     const paths = new Set<string>();
     let [bytes, rows, weight, places] = [0, 0, 0, 0];
