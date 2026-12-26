@@ -113,7 +113,13 @@ export function summarizeLedger(events: readonly LedgerEvent[]): LedgerSummary {
     else if (event.at === "verdict") {
       verdicts.set(event.id, event.verdict);
       merges.delete(event.id);
-    } else if (event.at === "placed") count(summary.placed[event.group], event.rule);
+    } else if (event.at === "placed") {
+      count(summary.placed[event.group], event.rule);
+      if (event.group === "not_verified") {
+        verdicts.delete(event.id);
+        merges.delete(event.id);
+      }
+    }
   }
   for (const verdict of verdicts.values()) count(summary.verdicts, verdict);
   for (const by of [...merges.values()].flat()) count(summary.merged, by);

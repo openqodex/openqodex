@@ -192,6 +192,27 @@ describe("summarizeLedger", () => {
     });
   });
 
+  it("excludes prior verdicts and merges when a candidate ends not_verified", () => {
+    const events = inOrder(
+      plan,
+      raised("k1"),
+      raised("k2"),
+      verdict("k1", "confirmed"),
+      verdict("k2", "confirmed", "k1"),
+      merged("k2", "k1", "verify"),
+      placed("k1"),
+      placed("k2", "not_verified", "boundary_breach"),
+    );
+    expect(validateLedger(events).errors).toEqual([]);
+    expect(summarizeLedger(events)).toEqual({
+      raised: { total: 2, byKind: { finder: 2, scanner: 0 }, byPass: { all: 2 } },
+      rejected: 0,
+      merged: { prefold: 0, verify: 0, reconcile: 0, assemble: 0 },
+      verdicts: { confirmed: 1, refuted: 0, unresolved: 0 },
+      placed: { finding: { confirmed: 1 }, possible: {}, observation: {}, low_confidence: {}, hidden: {}, not_verified: { boundary_breach: 1 } },
+    });
+  });
+
   it("counts nothing in an empty ledger", () => {
     expect(summarizeLedger([])).toEqual({
       raised: { total: 0, byKind: { finder: 0, scanner: 0 }, byPass: {} },
