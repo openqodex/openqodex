@@ -166,8 +166,9 @@ export type SeatTally = { name: string; findings: number; alone: number; merged:
 
 // `sources`: every source of the findings joined, so a later finding of
 // another lens never joins through one with no source. `items`: the findings
-// joined, as their seats reported them.
-type Group = { finding: ReportFinding; foundBy: string[]; seats: Set<number>; sources: Set<string>; items: ReportFinding[] };
+// joined, each as its seat reported it.
+type SeatItem = { seat: number; item: ReportFinding };
+type Group = { finding: ReportFinding; foundBy: string[]; seats: Set<number>; sources: Set<string>; items: SeatItem[] };
 
 const sameCandidate = (a: ReportFinding, b: ReportFinding): boolean => a.candidate !== null && a.candidate === b.candidate;
 const sourcesAgree = (a: string | null, b: string | null): boolean => a === b || a === null || b === null;
@@ -202,13 +203,13 @@ function joinSeats(lists: { seat: number; name: string; items: readonly ReportFi
         }
       }
       if (g === undefined) {
-        groups.push({ finding: f, foundBy: [name], seats: new Set([seat]), sources: new Set(f.source === null ? [] : [f.source]), items: [f] });
+        groups.push({ finding: f, foundBy: [name], seats: new Set([seat]), sources: new Set(f.source === null ? [] : [f.source]), items: [{ seat, item: f }] });
         continue;
       }
       claimed.add(g);
       g.foundBy.push(name);
       g.seats.add(seat);
-      g.items.push(f);
+      g.items.push({ seat, item: f });
       if (f.source !== null) g.sources.add(f.source);
       const was = g.finding;
       if (severityRank(f.severity) > severityRank(was.severity)) {
@@ -224,7 +225,7 @@ function joinSeats(lists: { seat: number; name: string; items: readonly ReportFi
 // alone may not carry.
 const groupSources = new WeakMap<ReportFinding, Set<string>>();
 // And every item its group joined, before a join widened its lines.
-const groupItems = new WeakMap<ReportFinding, ReportFinding[]>();
+const groupItems = new WeakMap<ReportFinding, SeatItem[]>();
 const named = (groups: Group[]): ReportFinding[] =>
   groups.map((g) => {
     const f = { ...g.finding, found_by: [...g.foundBy] };
@@ -234,10 +235,10 @@ const named = (groups: Group[]): ReportFinding[] =>
   });
 
 // Two merged items that are the same finding, two that hold the same finding
-// as seats reported it, two that may be one defect by overlap alone, and two
-// that one seat raised both of.
+// as two seats reported it, two that may be one defect by overlap alone, and
+// two that one seat raised both of.
 const sameItem = (a: ReportFinding, b: ReportFinding): boolean => sameCandidate(a, b) || findingKey(a) === findingKey(b);
-const sameAsReported = (a: ReportFinding, b: ReportFinding): boolean => (groupItems.get(a) ?? [a]).some((x) => (groupItems.get(b) ?? [b]).some((y) => sameItem(x, y)));
+const sameAsReported = (a: ReportFinding, b: ReportFinding): boolean => (groupItems.get(a) ?? []).some((x) => (groupItems.get(b) ?? []).some((y) => x.seat !== y.seat && sameItem(x.item, y.item)));
 const agree = (a: ReportFinding, b: ReportFinding): boolean => oneDefect(a, b) && new Set([...(groupSources.get(a) ?? []), ...(groupSources.get(b) ?? [])]).size <= 1;
 const shareSeat = (a: ReportFinding, b: ReportFinding): boolean => (a.found_by ?? []).some((n) => (b.found_by ?? []).includes(n));
 
@@ -298,7 +299,7 @@ export function mergeSeats(seats: readonly SeatReport[], opts: { config: Config;
   const outside = named(lists((r) => r.outside_change));
   // Hidden by every seat that found it. A scanner's hit one seat could not
   // check is not hidden once another seat dropped it. Another seat's item
-  // shows a hidden finding when seats reported the same, also when that item
+  // shows a hidden finding when both reported the same, also when that item
   // was left out above as part of a finding, or by overlap when every shown
   // item it overlaps, in any list, is one defect with it and with each
   // other: one defect can be a possible issue and an observation at once.
@@ -306,7 +307,7 @@ export function mergeSeats(seats: readonly SeatReport[], opts: { config: Config;
   const hiddenAll = named(join((s) => s.hidden.filter((h) => h.origin !== "scanner" || !droppedIds.has(h.candidate!))));
   const shown = [...findings, ...possible, ...allObservations];
   const hidden = hiddenAll.filter((h) => {
-    if ([...findings, ...possibleAll, ...observationsAll].some((f) => sameAsReported(f, h) && f.found_by!.some((n) => !h.found_by!.includes(n)))) return false;
+    if ([...findings, ...possibleAll, ...observationsAll].some((f) => sameAsReported(f, h))) return false;
     const near = shown.filter((f) => agree(f, h));
     const oneDefectAll = near.every((a, i) => !shareSeat(a, h) && near.slice(i + 1).every((b) => agree(a, b) && !shareSeat(a, b)));
     return near.length === 0 || !oneDefectAll || near.some((f) => hiddenAll.filter((x) => agree(f, x)).length !== 1);

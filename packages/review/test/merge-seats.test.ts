@@ -299,6 +299,10 @@ describe("mergeSeats: the table of findings below the threshold", () => {
     ["58. A hides B's possible issue, D hides a finding that widens it, over B's finding too", [A([lines(10, 20)]), B([], { findings: [lines(10, 12)], possible: [lines(10, 20)] }), D([lines(18, 24)])], 0, []],
     ["59. A hides a finding over B's finding and a possible issue that D widened, neither the same", [A([lines(11, 20)]), B([], { findings: [lines(10, 12)], possible: [lines(10, 20)] }), D([], { possible: [lines(18, 24)] })], 1, []],
     ["60. A hides D's possible issue, joined second to B's, over D's finding too", [A([lines(18, 24)]), B([], { possible: [lines(10, 20)] }), D([], { findings: [lines(22, 24)], possible: [lines(18, 24)] })], 0, []],
+    ["61. A and B each hide what the other shows, two findings that overlap", [A([lines(10, 14)], { findings: [lines(12, 20)] }), B([lines(12, 20)], { findings: [lines(10, 14)] })], 0, []],
+    ["62. A and B hide one finding that A alone also shows as a possible issue", [A([lines(10, 14)], { possible: [lines(10, 14)] }), B([lines(10, 14)])], 0, []],
+    ["63. A shows one finding and hides another that overlaps it, B hides a third", [A([lines(12, 20)], { findings: [lines(10, 14)] }), B([lines(13, 21)])], 1, []],
+    ["64. B hides D's finding, which carries a note on two findings of A under it", [A([], { findings: [lines(10, 11), lines(13, 14)] }), B([lines(10, 14)]), D([], { findings: [lines(10, 14)] })], 0, []],
   ];
   it.each(rows)("%s", (_row, seats, count, disagreements) => {
     const m = merge(...seats);
