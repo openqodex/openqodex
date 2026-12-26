@@ -194,6 +194,7 @@ const files: Record<string, string> = {
     'export class I<T extends App> { reg(r: T) { return () => { const h = (s: T) => s.get("/nested", health); h(r); }; } }',
     'export class J<T extends App> { reg<T extends { get(p: string, h: unknown): void }>(r: T) { r.get("/shadowed", health); } }',
     'export class K<T extends App, U extends T> { reg<T extends { get(p: string, h: unknown): void }>(r: U) { r.get("/outer", health); } }',
+    'export class L<App> { reg<T extends App>(r: T) { r.get("/unconstrained", health); } }',
   ].join("\n"),
   // Types the plugin cannot follow and that may be Hono's, one per function.
   "src/may-stand.ts": [

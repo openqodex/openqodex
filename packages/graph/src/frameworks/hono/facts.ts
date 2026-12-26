@@ -581,6 +581,7 @@ function typeNames(ann: Node, up: Up): string[][] | null {
     const name = typeName(n);
     if (!name) return null;
     const bound = name.length === 1 ? constraintOf(up, from, name[0] as string) : null;
+    if (bound === "none") return null;
     if (bound) work.push(bound);
     else out.unshift(name);
   }
@@ -590,12 +591,13 @@ function typeNames(ann: Node, up: Up): string[][] | null {
 // The constraint of a type parameter of the nearest function or class around a
 // parameter that declares the name, looked for among the first MAX_ITEMS of each,
 // sibling by sibling, so a long list is not read again for every parameter.
-function constraintOf(up: Up, from: number, name: string): { n: Node; from: number } | null {
+// "none" for one declared with no constraint, null for a name none declares.
+function constraintOf(up: Up, from: number, name: string): { n: Node; from: number } | "none" | null {
   for (let k = from, owner = up(k); owner && k < MAX_ITEMS; owner = up(++k)) {
     let p = owner.childForFieldName("type_parameters")?.firstNamedChild ?? null;
     for (let i = 0; p && i < MAX_ITEMS; i++, p = p.nextNamedSibling) if (p.childForFieldName("name")?.text === name) {
       const n = p.childForFieldName("constraint")?.firstNamedChild;
-      return n ? { n, from: k } : null;
+      return n ? { n, from: k } : "none";
     }
   }
   return null;
