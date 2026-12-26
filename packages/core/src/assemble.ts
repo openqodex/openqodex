@@ -461,7 +461,7 @@ export function assembleStagedReport(input: StagedAssemblyInput): StagedAssembly
     if (places.has(c.id)) continue;
     if (unverified.has(c.id)) {
       if (c.kind === "finder") trace(c.candidate, sourceOf(c), "not verified");
-      else if (isolated && !listed(c.candidate.reviewSeverity)) {
+      else if (isolated && !rules.shown({ severity: c.candidate.reviewSeverity, candidate: c.id })) {
         places.set(c.id, hidden("below_threshold"));
         hiddenUnchecked++;
         continue;
