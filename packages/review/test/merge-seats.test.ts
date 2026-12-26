@@ -303,6 +303,7 @@ describe("mergeSeats: the table of findings below the threshold", () => {
     ["62. A and B hide one finding that A alone also shows as a possible issue", [A([lines(10, 14)], { possible: [lines(10, 14)] }), B([lines(10, 14)])], 0, []],
     ["63. A shows one finding and hides another that overlaps it, B hides a third", [A([lines(12, 20)], { findings: [lines(10, 14)] }), B([lines(13, 21)])], 1, []],
     ["64. B hides D's finding, which carries a note on two findings of A under it", [A([], { findings: [lines(10, 11), lines(13, 14)] }), B([lines(10, 14)]), D([], { findings: [lines(10, 14)] })], 0, []],
+    ["65. A hides a finding B shows, B hides another that overlaps it", [A([lines(10, 14)]), B([lines(12, 20)], { findings: [lines(10, 14)] })], 1, []],
   ];
   it.each(rows)("%s", (_row, seats, count, disagreements) => {
     const m = merge(...seats);
