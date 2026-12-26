@@ -147,9 +147,28 @@ A script checks the next two rules and sends back every break:
 - Scanners: 15 scanners ran, 5 had nothing to check
 - Block threshold: warn only, nothing blocks the push
 
-## The file
+## The files
 
-Dockerfile
+- .github/workflows/ci.yml
+- Dockerfile
+
+### h1 .github/workflows/ci.yml 16-17
+
+```diff
+diff --git a/.github/workflows/ci.yml b/.github/workflows/ci.yml
+index 49324d8..d66b940 100644
+--- a/.github/workflows/ci.yml
++++ b/.github/workflows/ci.yml
+@@ -13,6 +13,8 @@
+       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+         with:
+           persist-credentials: false
++      - name: Show the pull request
++        run: echo "Testing ${{ github.event.pull_request.title }}"
+       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+         with:
+           python-version: "3.12"
+```
 
 ### h2 Dockerfile 1-1
 
@@ -189,18 +208,165 @@ index df70b04..bdc39d6 100644
  
 ```
 
-other changed ranges in this file, not shown: 9-10; read with your tools
+other changed ranges in Dockerfile, not shown: 9-10; read with your tools
 
 ## What this change reaches
 
 Built on this machine from 4 files of 4 eligible files in <SECONDS> s, fresh from cached facts; 6 call sites in the repository could not be bound.
-Scoped to these files (10 other changed files omitted; full graph in `.openqodex-review/graph/index.md`).
+Scoped to these files (9 other changed files omitted; full graph in `.openqodex-review/graph/index.md`).
 
 The change touches no function, method, class or type in a TypeScript, JavaScript, Python, Go, Ruby or Java file, so there is no caller to trace.
 
 ## Code around the change
 
 The identifiers on the changed lines, and where the repository declares and uses them. Graph entries are certain callers; name matches are unverified. Read the other side of every changed call here before judging it.
+
+### .github/workflows/ci.yml
+
+#### run: 3 snapshot files
+
+used at .github/workflows/ci.yml:21 (by name, unverified: the same name may be another thing)
+
+```
+19	        with:
+20	          python-version: "3.12"
+21	      - run: pip install -r requirements.txt
+22	      - run: python -m compileall app
+```
+
+used at .github/workflows/ci.yml:22 (by name, unverified: the same name may be another thing)
+
+```
+20	          python-version: "3.12"
+21	      - run: pip install -r requirements.txt
+22	      - run: python -m compileall app
+```
+
+used at Dockerfile:11 (by name, unverified: the same name may be another thing)
+
+```
+9	
+10	EXPOSE 5000
+11	CMD ["python", "-m", "flask", "--app", "app.server", "run", "--host", "0.0.0.0"]
+```
+
+used at infra/main.tf:42 (by name, unverified: the same name may be another thing)
+
+```
+40	variable "subnet_id" {
+41	  type        = string
+42	  description = "The private subnet the shop API hosts run in."
+43	}
+44	
+```
+
+#### name: 9 snapshot files
+
+used at app/server.py:26 (by name, unverified: the same name may be another thing)
+
+```
+24	    with get_db() as conn:
+25	        rows = conn.execute(
+26	            "SELECT id, name, price FROM items ORDER BY id LIMIT ? OFFSET ?",
+27	            (PAGE_SIZE, offset),
+28	        ).fetchall()
+```
+
+used at app/server.py:36 (by name, unverified: the same name may be another thing)
+
+```
+34	    with get_db() as conn:
+35	        row = conn.execute(
+36	            "SELECT id, name, price FROM items WHERE id = ?", (item_id,)
+37	        ).fetchone()
+38	    if row is None:
+```
+
+used at .github/workflows/ci.yml:1 (by name, unverified: the same name may be another thing)
+
+```
+1	name: ci
+2	
+3	on:
+```
+
+used at deploy/deployment.yaml:4 (by name, unverified: the same name may be another thing)
+
+```
+2	kind: Deployment
+3	metadata:
+4	  name: shop-api
+5	  namespace: shop
+6	  labels:
+```
+
+used at deploy/deployment.yaml:35 (by name, unverified: the same name may be another thing)
+
+```
+33	                    app: shop-api
+34	      containers:
+35	        - name: api
+36	          image: 123456789012.dkr.ecr.us-east-1.amazonaws.com/shop-api:1.4.2@sha256:9b1d3c5e7f2a4b6c8d0e1f3a5b7c9d1e3f5a7b9c1d3e5f7a9b1c3d5e7f9a1b3c
+37	          imagePullPolicy: Always
+```
+
+used at deploy/deployment.yaml:67 (by name, unverified: the same name may be another thing)
+
+```
+65	kind: NetworkPolicy
+66	metadata:
+67	  name: shop-api
+68	  namespace: shop
+69	spec:
+```
+
+used at infra/main.tf:18 (by name, unverified: the same name may be another thing)
+
+```
+16	
+17	resource "aws_security_group" "api" {
+18	  name        = "shop-api"
+19	  description = "Traffic to the shop API hosts"
+20	  vpc_id      = var.vpc_id
+```
+
+used at package-lock.json:2 (by name, unverified: the same name may be another thing)
+
+```
+1	{
+2	  "name": "demo-shop",
+3	  "version": "1.0.0",
+4	  "lockfileVersion": 3,
+```
+
+used at package-lock.json:8 (by name, unverified: the same name may be another thing)
+
+```
+6	  "packages": {
+7	    "": {
+8	      "name": "demo-shop",
+9	      "version": "1.0.0",
+10	      "dependencies": {
+```
+
+used at package.json:2 (by name, unverified: the same name may be another thing)
+
+```
+1	{
+2	  "name": "demo-shop",
+3	  "version": "1.0.0",
+4	  "private": true,
+```
+
+used at db/migrations/001\_create\_items.sql:4 (by name, unverified: the same name may be another thing)
+
+```
+2	CREATE TABLE IF NOT EXISTS items (
+3	    id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+4	    name text NOT NULL,
+5	    price numeric(10, 2) NOT NULL,
+6	    created_at timestamptz NOT NULL DEFAULT now()
+```
 
 ### Dockerfile
 
@@ -504,81 +670,71 @@ used at scripts/deploy.sh:2 (by name, unverified: the same name may be another t
 
 ## Candidates to verify
 
-### c20 (scanner)
+### c2 (scanner)
 
-- Token: hadolint:DL3015
-- Message: Avoid additional packages by specifying `--no-install-recommends`
-- Location: Dockerfile:3
-- Severity: nitpick
-- Category: maintainability
-
-### k5 (finder)
-
-- Raised by: finder:u1:all
-- Category: bug
-- Location: Dockerfile:3-3
-- Title: Planted problem number 10
-- Claim: This changed line introduces an unsafe operation.
-
-Dockerfile:3
-```
-RUN apt-get update && apt-get install curl
-```
-
-### c3 (scanner)
-
-- Token: hadolint:DL3020
-- Message: Use COPY instead of ADD for files and folders
-- Location: Dockerfile:6
+- Token: actionlint:expression
+- Message: "github.event.pull_request.title" is potentially untrusted. avoid using it directly in inline scripts. instead, pass it through an environment variable. see https://docs.github.com/en/actions/security-for-github-actions/security-guides/security-hardening-for-github-actions for more details
+- Location: .github/workflows/ci.yml:17
 - Severity: major
 - Category: maintainability
 
-### k3 (finder)
+### k1001 (finder)
 
-- Raised by: finder:u1:all
+- Raised by: finder:u2:all
 - Category: bug
-- Location: Dockerfile:6-6
-- Title: Planted problem number 3
+- Location: .github/workflows/ci.yml:17-17
+- Title: Planted problem number 2
 - Claim: This changed line introduces an unsafe operation.
 
-Dockerfile:6
+.github/workflows/ci.yml:17
 ```
-ADD requirements.txt .
+        run: echo "Testing ${{ github.event.pull_request.title }}"
 ```
 
-### c12 (scanner)
+### c9 (scanner)
 
-- Token: hadolint:DL3042
-- Message: Avoid use of cache directory with pip. Use `pip install --no-cache-dir <package>`
-- Location: Dockerfile:7
+- Token: hadolint:DL3007
+- Message: Using latest is prone to errors if the image will ever update. Pin the version explicitly to a release tag
+- Location: Dockerfile:1
 - Severity: minor
 - Category: maintainability
 
-### k6 (finder)
+### k1003 (finder)
 
-- Raised by: finder:u1:all
+- Raised by: finder:u2:all
 - Category: bug
-- Location: Dockerfile:7-7
-- Title: Planted problem number 12
+- Location: Dockerfile:1-1
+- Title: Planted problem number 9
 - Claim: This changed line introduces an unsafe operation.
 
-Dockerfile:7
+Dockerfile:1
 ```
-RUN pip install -r requirements.txt
+FROM python:latest
 ```
 
-### k7 (finder)
+### c10 (scanner)
 
-- Raised by: finder:u1:all
-- Category: bug
-- Location: Dockerfile:10-11
-- Title: Planted docker-root problem
-- Claim: This changed line introduces an unsafe operation.
+- Token: hadolint:DL3008
+- Message: Pin versions in apt get install. Instead of `apt-get install <package>` use `apt-get install <package>=<version>`
+- Location: Dockerfile:3
+- Severity: minor
+- Category: maintainability
 
-Dockerfile:11
-```
-CMD ["python", "-m", "flask", "--app", "app.server", "run", "--host", "0.0.0.0"]
-```
+### c11 (scanner)
+
+- Token: hadolint:DL3014
+- Message: Use the `-y` switch to avoid manual input `apt-get -y install <package>`
+- Location: Dockerfile:3
+- Severity: minor
+- Category: maintainability
+
+### c19 (scanner)
+
+- Token: hadolint:DL3009
+- Message: Delete the apt lists (/var/lib/apt/lists) after installing something
+- Location: Dockerfile:3
+- Severity: nitpick
+- Category: maintainability
 
 
 ## Fields for this session

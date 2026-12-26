@@ -97,10 +97,9 @@ describe("staged per-unit lenses", () => {
     const base = git(dir, "rev-parse", "HEAD");
     git(dir, "checkout", "-q", "-b", "feature");
 
-    // One >32 KB hunk in src/auth.ts exceeds GROUP_DIFF_BYTES (30 KB), so
-    // unitsOf puts README.md and src/auth.ts in separate units, while four
-    // code-lens triggers fill the global four-lens cap before doc-drift.
-    const filler = Array.from({ length: 420 }, (_, i) => `export const entry${i} = "${"x".repeat(70)}";`).join("\n");
+    // Docs never share a unit with source, so README.md and src/auth.ts are
+    // read apart, while four code-lens triggers fill the global four-lens cap
+    // before doc-drift.
     write(
       dir,
       "src/auth.ts",
@@ -114,7 +113,6 @@ describe("staged per-unit lenses", () => {
         "  });",
         "  return app;",
         "}",
-        filler,
         "",
       ].join("\n"),
     );
@@ -186,12 +184,11 @@ describe("staged per-unit lenses", () => {
     }
 
     const verifyBriefs = model.briefs.filter((b) => b.startsWith("# OpenQodex review brief: verify pass"));
-    expect(verifyBriefs.length).toBeGreaterThanOrEqual(2);
-    for (const brief of verifyBriefs) {
-      expect(brief).not.toContain("not listed in this brief");
-    }
-    expect(verifyBriefs.some((b) => b.includes("- Lens: doc-drift (floor 0.7)"))).toBe(true);
-    expect(verifyBriefs.some((b) => b.includes("- Lens: auth-missing-on-state-change-route (floor 0.75)"))).toBe(true);
+    // Both units' candidates share one batch, which knows both lenses.
+    expect(verifyBriefs).toHaveLength(1);
+    expect(verifyBriefs[0]).not.toContain("not listed in this brief");
+    expect(verifyBriefs[0]).toContain("- Lens: doc-drift (floor 0.7)");
+    expect(verifyBriefs[0]).toContain("- Lens: auth-missing-on-state-change-route (floor 0.75)");
   });
 
   it("sends config-default-drift to a schema unit and avoids brief_too_big with large instructions and heavy lenses (3, 4)", async () => {

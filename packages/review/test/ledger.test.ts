@@ -28,6 +28,8 @@
 // 11. A path a finder made up is read outside the snapshot.
 // 12. The ledger changes the review: a dropped candidate gains a field in
 //     reviewer.json, or a reader can edit the record.
+// 13. The files a plan with little time read less closely are named in neither
+//     the plan nor the report, or a plan with time enough names some.
 import { writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
@@ -39,7 +41,8 @@ import { TIMED_OUT } from "../src/agents/driver.js";
 import type { Turn } from "../src/agents/driver.js";
 import { RECONCILE_ROLE, runStagedReview } from "../src/stages.js";
 import type { ReconcileMerge, StagedArgs, StagedCheckpointData } from "../src/stages.js";
-import { MAX_BRIEF_BYTES, obligations, unitsOf } from "../src/units.js";
+import { MAX_BRIEF_BYTES } from "../src/units.js";
+import { perFile } from "./units-of.js";
 import { candidate, cleanupFixtures, disagreements, fixture, scanner, verdict } from "./staged-fixture.js";
 
 afterAll(() => {
@@ -73,6 +76,8 @@ type Script = {
   // How long a session takes to answer, by role.
   delay?: (role: string) => number;
   tune?: (args: StagedArgs) => void;
+  // Leaves the units to the review's own plan, instead of one a file.
+  planned?: boolean;
 };
 
 // Runs a review. Whatever the script, its ledger keeps the contract's rules
@@ -84,8 +89,7 @@ async function review(script: Script = {}) {
     writeFileSync(join(f.dir, file), LINES.map((n) => `operation ${n}\n`).join(""));
     f.change.coverage.set(file, makeLineSet(LINES));
   }
-  // Every line of every file was another one before. The rest of the fixture's
-  // diff stays: its length decides how the files split into units.
+  // Every line of every file was another one before.
   const all = (sign: string, was: string) => LINES.map((n) => `${sign}${was}operation ${n}\n`).join("");
   f.change.diffs = f.change.diffs!.map((d) => ({ path: d.path, text: d.text!.replace(/@@[^]*$/, `@@ -1,${LINES.length} +1,${LINES.length} @@\n${all("-", "old ")}${all("+", "")}`) }));
   f.scan.candidates.push(...(script.scanners ?? []));
@@ -119,7 +123,7 @@ async function review(script: Script = {}) {
     },
   };
   script.tune?.(args);
-  const r = await runStagedReview(args);
+  const r = await runStagedReview(script.planned ? args : perFile(args));
   const { events } = r.ledger;
   expect(validateLedger(events)).toEqual({ ok: true, errors: [] });
   expect(events.filter((e) => e.at === "placed").map((e) => e.id)).toEqual(r.verdicts.map((v) => v.id));
@@ -153,7 +157,7 @@ describe("every candidate, from its raise to its place", () => {
       },
     });
     const raised = { v: 1, at: "raised", kind: "finder", unit: "u1", pass: "all", session: "finder:u1:all", file_path: "a.ts", category: "bug", severity: "major", confidence: 0.8 };
-    const verdictOf = { v: 1, at: "verdict", session: "verifier:u1:1", severity: "major", confidence: 0.9, tier: "finding", duplicate_of: null, reason: "The changed operation accepts unsafe input." };
+    const verdictOf = { v: 1, at: "verdict", session: "verifier:1", severity: "major", confidence: 0.9, tier: "finding", duplicate_of: null, reason: "The changed operation accepts unsafe input." };
     expect(events).toEqual([
       { v: 1, seq: 1, at: "plan", units: [{ id: "u1", files: ["a.ts"], hunks: 1, diffBytes: expect.any(Number) }], mode: "standard" },
       { v: 1, seq: 2, at: "raised", id: "c1", mark: markOf("a.ts", 1, "maintainability", scanner("a.ts", "c1").token), kind: "scanner", unit: "u1", pass: null, session: null, file_path: "a.ts", line_number: 1, line_end: 1, category: "maintainability", title: "Unsafe operation", severity: "major" },
@@ -174,6 +178,19 @@ describe("every candidate, from its raise to its place", () => {
     ]);
   });
 
+  it("names the files the plan had to read less closely, in the plan and in the report", async () => {
+    const files = "abcdefgh".split("").map((name) => `${name}.ts`);
+    // One session at a time holds one unit of eight files, four hold two.
+    const planned = (sessions: number) => review({ files, planned: true, find: () => [], tune: (args) => { args.sessionConcurrency = sessions; } });
+    const crowded = await planned(1);
+    expect(crowded.at("plan")[0]).toMatchObject({ units: [{ files }], coarse: files });
+    expect(crowded.r.report.notes).toEqual(["To end in time, the review read 8 files less closely, in bigger groups than usual: a.ts, b.ts, c.ts, d.ts, e.ts (+3 more)."]);
+    const roomy = await planned(4);
+    expect(roomy.at("plan")[0]!.units.map((u) => u.files.length)).toEqual([4, 4]);
+    expect(roomy.at("plan")[0]).not.toHaveProperty("coarse");
+    expect(roomy.r.report.notes ?? []).toEqual([]);
+  });
+
   it("names the unit of a scanner candidate, or none when no unit holds its line", async () => {
     const { at, place } = await review({
       files: ["a.ts", "b.ts"],
@@ -181,8 +198,7 @@ describe("every candidate, from its raise to its place", () => {
       find: () => [],
       tune: (args) => {
         // The units are those of the two source files: the lockfile has none.
-        args.inventory = obligations(args.change, () => LINES.map((n) => `operation ${n}\n`).join(""));
-        args.units = unitsOf(args.change, args.inventory);
+        perFile(args);
         writeFileSync(join(args.snapshotDir, "lock.txt"), "operation 1\n");
         args.change.files.push({ path: "lock.txt", status: "modified", oldPath: null, binary: false });
         args.change.changedPaths.push("lock.txt");
@@ -191,7 +207,7 @@ describe("every candidate, from its raise to its place", () => {
     });
     expect(at("plan").map((e) => e.units.map((u) => u.id))).toEqual([["u1", "u2"]]);
     expect(at("raised").map((e) => [e.id, e.unit])).toEqual([["c1", "u2"], ["c2", null]]);
-    expect(at("verdict").map((e) => [e.id, e.session])).toEqual([["c1", "verifier:u2:1"], ["c2", "verifier:scan:1"]]);
+    expect(at("verdict").map((e) => [e.id, e.session])).toEqual([["c1", "verifier:1"], ["c2", "verifier:1"]]);
     expect(place("c2")).toEqual({ at: "placed", id: "c2", group: "finding", rule: "confirmed" });
   });
 
@@ -217,19 +233,24 @@ describe("every candidate, from its raise to its place", () => {
   });
 });
 
-describe("merges, each by the step that made it", () => {
-  const four = { files: ["a.ts", "b.ts"], find: (_: string, unit: ReviewUnit) => [raise(unit.files[0]!, 3, "Missing check"), raise(unit.files[0]!, 20, "Lost update")] };
+// Two problems in each of two files. The first file has four more, which fill
+// its verifier batch, so the second file's are read by another verifier.
+const TWO_BATCHES = {
+  files: ["a.ts", "b.ts"],
+  find: (_: string, unit: ReviewUnit) => [raise(unit.files[0]!, 3, "Missing check"), raise(unit.files[0]!, 20, "Lost update"), ...(unit.id === "u1" ? [30, 35, 40, 45].map((line) => raise(unit.files[0]!, line, `Problem ${line}`)) : [])],
+};
 
+describe("merges, each by the step that made it", () => {
   it("puts the reconciler's merges down to it, across batches and within one", async () => {
     const { at, place } = await review({
-      ...four,
+      ...TWO_BATCHES,
       merges: [{ keep: "k1", drop: "k1001", reason: "One helper fixes both." }, { keep: "k1", drop: "k2", reason: "One lock fixes both." }],
     });
     expect(at("merged").map(({ id, into, by, reason }) => [id, into, by, reason])).toEqual([
       ["k1001", "k1", "reconcile", "One helper fixes both."],
       ["k2", "k1", "reconcile", "One lock fixes both."],
     ]);
-    expect(at("verdict").map((e) => e.duplicate_of)).toEqual([null, null, null, null]);
+    expect(at("verdict").map((e) => [e.session, e.duplicate_of])).toEqual([...Array(6).fill(["verifier:1", null]), ...Array(2).fill(["verifier:2", null])]);
     expect(place("k1001")).toEqual({ at: "placed", id: "k1001", group: "hidden", rule: "duplicate", folded_into: "k1" });
   });
 
@@ -274,11 +295,11 @@ describe("a correction after the verifiers", () => {
       },
     });
     expect(at("verdict").map((e) => [e.id, e.verdict, e.duplicate_of, e.session])).toEqual([
-      ["c1", "refuted", null, "verifier:u1:1"],
-      ["k1", "confirmed", null, "verifier:u1:1"],
-      ["k2", "confirmed", "k1", "verifier:u1:1"],
-      ["c1", "confirmed", null, "verifier:u1:1:assembly1"],
-      ["k2", "confirmed", null, "verifier:u1:1:assembly1"],
+      ["c1", "refuted", null, "verifier:1"],
+      ["k1", "confirmed", null, "verifier:1"],
+      ["k2", "confirmed", "k1", "verifier:1"],
+      ["c1", "confirmed", null, "verifier:1:assembly1"],
+      ["k2", "confirmed", null, "verifier:1:assembly1"],
     ]);
     expect(place("k2")).toEqual({ at: "placed", id: "k2", group: "finding", rule: "confirmed" });
     expect(summarizeLedger(r.ledger.events)).toMatchObject({ merged: { verify: 0 }, verdicts: { confirmed: 3, refuted: 0 } });
@@ -293,10 +314,10 @@ describe("a correction after the verifiers", () => {
       },
     });
     expect(at("verdict").map((e) => [e.id, e.verdict, e.cause, e.session])).toEqual([
-      ["c1", "refuted", undefined, "verifier:u1:1"],
-      ["k1", "confirmed", undefined, "verifier:u1:1"],
-      ["c1", "confirmed", undefined, "verifier:u1:1:assembly1"],
-      ["k1", "confirmed", "already_there", "verifier:u1:1:assembly1"],
+      ["c1", "refuted", undefined, "verifier:1"],
+      ["k1", "confirmed", undefined, "verifier:1"],
+      ["c1", "confirmed", undefined, "verifier:1:assembly1"],
+      ["k1", "confirmed", "already_there", "verifier:1:assembly1"],
     ]);
     expect(at("verdict").map((e) => "cause" in e)).toEqual([false, false, false, true]);
     expect(place("k1")).toEqual({ at: "placed", id: "k1", group: "hidden", rule: "already_there" });
@@ -305,14 +326,13 @@ describe("a correction after the verifiers", () => {
 
   it("never takes the reconciler's merge for the verifier's word when verdicts are read again", async () => {
     const { at, place } = await review({
-      files: ["a.ts", "b.ts"],
+      ...TWO_BATCHES,
       // In the second file, so the first file's batch is never asked again.
       scanners: [scanner("b.ts", "c1")],
-      find: (_, unit) => [raise(unit.files[0]!, 3, "Missing check"), raise(unit.files[0]!, 20, "Lost update")],
       verify: wrongFile,
       merges: [{ keep: "k1", drop: "k2", reason: "One lock fixes both." }, { keep: "k1", drop: "k1002", reason: "One helper fixes both." }],
     });
-    expect(at("verdict").map((e) => [e.id, e.duplicate_of])).toEqual([["k1", null], ["k2", null], ["c1", null], ["k1001", null], ["k1002", null], ["c1", null]]);
+    expect(at("verdict").map((e) => [e.id, e.duplicate_of])).toEqual(["k1", "k2", "k3", "k4", "k5", "k6", "c1", "k1001", "k1002", "c1"].map((id) => [id, null]));
     expect(at("merged").map(({ id, into, by }) => [id, into, by])).toEqual([["k2", "k1", "reconcile"], ["k1002", "k1", "reconcile"]]);
     expect(place("k2")).toEqual({ at: "placed", id: "k2", group: "hidden", rule: "duplicate", folded_into: "k1" });
   });
@@ -323,7 +343,7 @@ describe("a correction after the verifiers", () => {
       verify: wrongFile,
       late: (role) => (role.includes(":assembly") ? "the reviewer used a tool it was not given" : null),
     });
-    expect(at("verdict").map((e) => [e.id, e.verdict, e.session])).toEqual([["c1", "refuted", "verifier:u1:1"], ["k1", "confirmed", "verifier:u1:1"]]);
+    expect(at("verdict").map((e) => [e.id, e.verdict, e.session])).toEqual([["c1", "refuted", "verifier:1"], ["k1", "confirmed", "verifier:1"]]);
     expect(place("c1")).toMatchObject({ group: "not_verified" });
     expect(summarizeLedger(r.ledger.events).verdicts).toEqual({ confirmed: 1, refuted: 0, unresolved: 0 });
   });
@@ -388,7 +408,7 @@ describe("the place of a candidate", () => {
 
 describe("a review that broke off", () => {
   it("still ends every candidate, and keeps the plan when no finder answered", async () => {
-    const slow = await review({ files: ["a.ts", "b.ts"], instead: (role) => (role.startsWith("verifier:u2") ? fails(TIMED_OUT) : undefined) });
+    const slow = await review({ ...TWO_BATCHES, instead: (role) => (role.startsWith("verifier:2") ? fails(TIMED_OUT) : undefined) });
     expect(slow.r.report.verdict).toBe("incomplete");
     expect(slow.steps("k1001").map((e) => e.at)).toEqual(["raised", "placed"]);
     expect(slow.place("k1")).toMatchObject({ group: "finding" });
@@ -397,7 +417,7 @@ describe("a review that broke off", () => {
   });
 
   it("leaves out what a verifier said when its session breached as it closed", async () => {
-    const { at, place } = await review({ late: (role) => (role === "verifier:u1:1" ? "the reviewer used a tool it was not given" : null) });
+    const { at, place } = await review({ late: (role) => (role === "verifier:1" ? "the reviewer used a tool it was not given" : null) });
     expect(at("verdict")).toEqual([]);
     expect(place("k1")).toEqual({ at: "placed", id: "k1", group: "not_verified", rule: "boundary_breach" });
   });

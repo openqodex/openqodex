@@ -134,6 +134,8 @@ export type ReviewOptions = {
   // a small change (AUTO_LIMITS). The push gate still requires the mode
   // review.stages sets.
   stages?: "one-step" | "staged" | "auto";
+  // --deep: review.deep for this run, on. The reviewer's effort stays.
+  deep?: boolean;
   // --reuse: reopen the last verified report with 0 tokens when change and policy match.
   reuse?: boolean;
   // --fresh: ignore any saved mid-review checkpoint and start fresh.
@@ -442,7 +444,7 @@ export async function runReview(o: ReviewOptions): Promise<number> {
     preparedRepo.markNoticeShown();
   };
   const instructionsRef = o.instructionsRef === undefined ? undefined : await resolveInstructionRef(repoRoot, o.instructionsRef);
-  const config: Config = o.blockOn === undefined ? loadedConfig : { ...loadedConfig, blockOnSeverity: o.blockOn };
+  const config: Config = { ...loadedConfig, ...(o.blockOn !== undefined ? { blockOnSeverity: o.blockOn } : {}), ...(o.deep ? { deep: true } : {}) };
   // A project with no reviewer list, reviewed without --reviewer: one note
   // in the receipt and the report names the pick and how to pin the list.
   // Not with --report-dir or --config, which read another settings file.
@@ -546,7 +548,7 @@ export async function runReview(o: ReviewOptions): Promise<number> {
   // and web setting, which they read whatever settings this run read. A
   // --reviewer, --reviewer-web or --config that differs writes no record,
   // so it never replaces one the checkout's settings earned.
-  let checkout: Config | null = config;
+  let checkout: Config | null = loadedConfig;
   let checkoutProblem: string | null = null;
   if (o.flags.config !== undefined || o.reportDir !== undefined) {
     try {
@@ -809,7 +811,9 @@ export async function runReview(o: ReviewOptions): Promise<number> {
           writeHomeReceipt(
             openqodexHomeDir(),
             repoRoot,
-            gateReceipt(out.report, status, shown, out.paths.html, config, {
+            // A --deep review does all an ordinary one does, so it counts for
+            // the project's own setting, deep or not.
+            gateReceipt(out.report, status, shown, out.paths.html, o.deep ? { ...config, deep: checkout?.deep } : config, {
               change,
               // Omit policy_hash on incomplete receipts (such as unavailable
               // runs that returned before instructions were loaded) so push

@@ -475,16 +475,16 @@ describe("retry once on silence stop in staged review (8)", () => {
   });
 
   it("8c. retries a silent verifier once and completes when attempt 2 answers, or fails incomplete after 1 retry", async () => {
-    const ok = stagedHarness(new Set(["verifier:u1:1"]));
+    const ok = stagedHarness(new Set(["verifier:1"]));
     const okRes = await runStagedReview(ok.args);
-    expect(ok.started.filter((role) => role.startsWith("verifier:u1:1"))).toEqual(["verifier:u1:1", "verifier:u1:1:retry1"]);
+    expect(ok.started.filter((role) => role.startsWith("verifier:1"))).toEqual(["verifier:1", "verifier:1:retry1"]);
     expect(okRes.missing).toEqual([]);
     expect(okRes.report.verdict).toBe("passed");
     expect(okRes.report.findings).toHaveLength(1);
 
-    const both = stagedHarness(new Set(["verifier:u1:1", "verifier:u1:1:retry1"]));
+    const both = stagedHarness(new Set(["verifier:1", "verifier:1:retry1"]));
     const bothRes = await runStagedReview(both.args);
-    expect(both.started.filter((role) => role.startsWith("verifier:u1:1"))).toEqual(["verifier:u1:1", "verifier:u1:1:retry1"]);
+    expect(both.started.filter((role) => role.startsWith("verifier:1"))).toEqual(["verifier:1", "verifier:1:retry1"]);
     expect(bothRes.report.verdict).toBe("incomplete");
     expect(bothRes.missing.some((line) => line.includes(SILENCE_TIMED_OUT))).toBe(true);
   });
@@ -494,15 +494,15 @@ describe("retry once on silence stop in staged review (8)", () => {
       answer.verdicts.forEach((v) => { v.verdict = "refuted"; });
       if (!role.includes(":assembly")) answer.verdicts.find((v) => v.id === "c1")!.file_path = "missing.txt";
     };
-    const ok = stagedHarness(new Set(["verifier:u1:1:assembly1"]), { withScanner: true, editVerify: triggerAssembly });
+    const ok = stagedHarness(new Set(["verifier:1:assembly1"]), { withScanner: true, editVerify: triggerAssembly });
     const okRes = await runStagedReview(ok.args);
-    expect(ok.started.filter((role) => role.includes(":assembly"))).toEqual(["verifier:u1:1:assembly1", "verifier:u1:1:assembly1:retry1"]);
+    expect(ok.started.filter((role) => role.includes(":assembly"))).toEqual(["verifier:1:assembly1", "verifier:1:assembly1:retry1"]);
     expect(okRes.missing).toEqual([]);
     expect(okRes.report.verdict).toBe("passed");
 
-    const both = stagedHarness(new Set(["verifier:u1:1:assembly1", "verifier:u1:1:assembly1:retry1"]), { withScanner: true, editVerify: triggerAssembly });
+    const both = stagedHarness(new Set(["verifier:1:assembly1", "verifier:1:assembly1:retry1"]), { withScanner: true, editVerify: triggerAssembly });
     const bothRes = await runStagedReview(both.args);
-    expect(both.started.filter((role) => role.includes(":assembly"))).toEqual(["verifier:u1:1:assembly1", "verifier:u1:1:assembly1:retry1"]);
+    expect(both.started.filter((role) => role.includes(":assembly"))).toEqual(["verifier:1:assembly1", "verifier:1:assembly1:retry1"]);
     expect(bothRes.report.verdict).toBe("incomplete");
     expect(bothRes.missing.some((line) => line.includes("were not verified"))).toBe(true);
   });

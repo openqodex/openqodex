@@ -131,7 +131,9 @@ import type { ModelSession, RetryClassifier, RetryPolicy } from "./model-loop.js
 import { FLOW_BLOCK_BYTES, NEIGHBOURHOOD_BLOCK_BYTES, buildNeighbourhood, citedBlock, contractsBlock, renderFlowBlock, renderNeighbourhoodBlock } from "./neighbourhood.js";
 import type { Neighbourhood } from "./neighbourhood.js";
 import { SURFACE_BLOCK_BYTES, renderSurfaceBlock } from "./surfaces.js";
-import { longestBrief, obligations, partBudget, unitsOf } from "./units.js";
+import { obligations, partBudget } from "./units.js";
+import { planReview } from "./plan.js";
+import type { ReviewPlan } from "./plan.js";
 import { fileProgress, REVIEW_SESSIONS_CONCURRENCY, runStagedReview } from "./stages.js";
 import type { CheckpointReviewer, StagedCheckpoint } from "./stages.js";
 import { createSessionPool } from "./session-pool.js";
@@ -1275,10 +1277,11 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
     const runNotes = (): string[] => [...(instructions.notes ?? []), ...intentNotes, ...prepNotes, ...(neighbourhood.partial ? [`Code around the change is partial: ${neighbourhood.partial}`] : [])];
     // A seat: its place, its name, and its own sessions, lines and records.
     // Side by side, a seat's lines carry its name, which a stand-in that
-    // takes the seat changes. The change is cut into parts once for all.
+    // takes the seat changes. The change is cut into parts and planned once
+    // for all.
     let unitsSaid = false;
     let stagedManifestSent = false;
-    let sharedParts: { inventory: ReturnType<typeof obligations>; units: ReturnType<typeof unitsOf> } | null = null;
+    let sharedParts: { inventory: ReturnType<typeof obligations>; plan: ReviewPlan } | null = null;
     const seatState = (seat: number | null, name: string, passed: PassedReviewer[], clockOf: PhaseClock): SeatState => {
       const prefix = () => (seat === null ? "" : `[${state.name}] `);
       const state: SeatState = {
@@ -1437,7 +1440,6 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
         }
         return selected;
       };
-      const changedFiles = new Set(change.files.map((f) => f.path));
       const makeFindBrief = (otherFilesOf: (unit: ReviewUnit) => ReadonlySet<string> | undefined) =>
         (unit: ReviewUnit, pass: import("@openqodex/core").FindPass, prior?: import("@openqodex/core").FindPrior) => {
           const others = otherFilesOf(unit);
@@ -1453,33 +1455,27 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
             lenses: unitLenses,
           };
         };
-      // During unit sizing, any changed file outside the candidate unit may
-      // land in another unit, giving an upper bound within the 24 KB budget.
-      const sizingFindBrief = makeFindBrief((unit) => {
-        if (unit.files.length === 0 || unit.files.length >= changedFiles.size) return undefined;
-        const own = new Set(unit.files);
-        const others = new Set<string>();
-        for (const file of changedFiles) if (!own.has(file)) others.add(file);
-        return others.size > 0 ? others : undefined;
-      });
-      // Each part is cut small enough to fit a brief beside the blocks every
-      // finder brief holds (the instructions, the context items, the graph),
-      // the most its own unit's code around the change and surface block can
-      // add, and the most its per-unit lenses can add.
+      // What a finder brief holds besides its unit's hunks: the blocks every
+      // finder brief has (the instructions, the context items, the graph), and
+      // the most the unit's own can add (the code around its files, its
+      // surface block and its lenses). Each part is cut small enough to fit
+      // a brief beside them, and the plan keeps their room free.
       const stageable = mode.staged && !prep.whole && refused === null;
-      const partBytes = stageable ? partBudget(Buffer.byteLength(longestBrief({ id: "u1", files: [], hunks: [], diffBytes: 0 }, sizingFindBrief, true), "utf8") + NEIGHBOURHOOD_BLOCK_BYTES + SURFACE_BLOCK_BYTES + MAX_UNIT_LENSES_BYTES) : undefined;
-      // Side by side, the parts depend on the change only: every seat takes
-      // the first seat's.
+      const sharedBytes = stageable ? Buffer.byteLength(makeFindBrief(() => undefined)({ id: "u1", files: [], hunks: [], diffBytes: 0 }, "all").text, "utf8") : 0;
+      const ownBytes = NEIGHBOURHOOD_BLOCK_BYTES + SURFACE_BLOCK_BYTES + MAX_UNIT_LENSES_BYTES;
+      // Side by side, the parts and the plan depend on the change only: every
+      // seat takes the first seat's. The seats share the sessions that run at once.
       const parts = ctx.seat !== null && sharedParts !== null ? sharedParts : (() => {
-        const inventory = stageable ? obligations(change, fragmentSnapshotText(prep.snapshot.tree), stagedDiffCache(change, p.secrets), partBytes) : [];
+        const inventory = stageable ? obligations(change, fragmentSnapshotText(prep.snapshot.tree), stagedDiffCache(change, p.secrets), partBudget(sharedBytes, ownBytes)) : [];
         // The single pass builds no inventory, but its pages still cut removed
         // lines into fragments. They need the run's one secrets list on record.
         if (inventory.length === 0) setFragmentSource(change, (path, from, to) => snapshotByteLines(prep.snapshot.tree, path, from, to), p.secrets);
-        return { inventory, units: unitsOf(change, inventory, (unit, both) => longestBrief(unit, sizingFindBrief, both)) };
+        const lanes = Math.max(1, Math.floor((inputs.sessionConcurrency ?? REVIEW_SESSIONS_CONCURRENCY) / (set?.length ?? 1)));
+        return { inventory, plan: planReview({ change, hunks: inventory, impact, lanes, deep: config.deep === true, capSeconds: inputs.timeoutMs / 1000, fixedBytes: sharedBytes + ownBytes }) };
       })();
       if (ctx.seat !== null) sharedParts = parts;
       // Each seat works on its own copy: a staged run notes on its parts.
-      const { inventory, units } = ctx.seat !== null ? structuredClone(parts) : parts;
+      const { inventory, plan: { units, coarse } } = ctx.seat !== null ? structuredClone(parts) : parts;
       const findBrief = makeFindBrief((unit) => {
         if (units.length <= 1) return undefined;
         const own = new Set(unit.files);
@@ -1537,7 +1533,7 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
           : undefined;
         const stagedRun = await runStagedReview({
           snapshotDir: prep.snapshot.tree, change, citationChange: full, scan, config, manifest: stagedManifest, secrets: p.secrets, deadline, now: deps.now, traced, model: model !== null, timedOut: inputs.timedOut, findTimedOut: inputs.findTimedOut, confidenceFloor: inputs.confidenceFloor, instructions: instructions.text, instructionFiles: instructions.files, impact, ...(inputs.sessionConcurrency !== undefined ? { sessionConcurrency: inputs.sessionConcurrency } : {}), ...(acquireSeatSlot ? { acquireSession: acquireSeatSlot } : {}), ...(stagedCheckpoint ? { checkpoint: stagedCheckpoint } : {}), say, stopped: () => stopped || unserved !== null || unchecked !== null,
-          inventory, units, findBrief,
+          inventory, units, coarse, findBrief,
           onUnits: (units) => ctx.emit({ type: "staged-units", units }),
           // The verifier also gets the code around every changed file its
           // candidates cite, the cited lines of every other file, and the

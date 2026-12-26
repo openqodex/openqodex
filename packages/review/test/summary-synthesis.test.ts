@@ -176,13 +176,11 @@ function makeSeededShuffle(seed: number) {
   };
 }
 
+// Source of so many lines, 13 KB whatever their number: a unit of its own.
+const ownUnit = (name: string, lines: number) => Array.from({ length: lines }, (_, i) => `export const ${name}_${i} = "${"x".repeat(Math.floor(13_000 / lines) - 40)}";`).join("\n") + "\n";
+
 describe("Issue #573: deterministic multi-unit summary synthesis", () => {
   it("leads with the 40-line auth change, then the 25-line second code file, never leading with import sort or .md across 4 units", async () => {
-    // Long enough for each of the two to be a unit of its own.
-    const pad = "x".repeat(1250);
-    const authLines = Array.from({ length: 40 }, (_, i) => `export const authRule_${i} = "${pad}";`).join("\n") + "\n";
-    const billingLines = Array.from({ length: 25 }, (_, i) => `export const billingRule_${i} = "${pad}";`).join("\n") + "\n";
-
     const { dir, change } = await makeGitChange(
       {
         "src/imports.ts": "import { b } from './b';\nimport { a } from './a';\n",
@@ -193,8 +191,8 @@ describe("Issue #573: deterministic multi-unit summary synthesis", () => {
       {
         "src/imports.ts": "import { a } from './a';\nimport { b } from './b';\n",
         ".changeset/release.md": "---\nopenqodex: patch\n---\n\nAdded release note.\n",
-        "src/auth.ts": authLines,
-        "src/billing.ts": billingLines,
+        "src/auth.ts": ownUnit("auth", 40),
+        "src/billing.ts": ownUnit("billing", 25),
       },
     );
 
@@ -207,7 +205,7 @@ describe("Issue #573: deterministic multi-unit summary synthesis", () => {
 
     const run = await runSummaryReview({ dir, change, summaryFor: (unit) => sentences[unit.files[0]!]! });
 
-    expect(run.plannedUnits.map((u) => u.files)).toEqual([[".changeset/release.md"], ["src/auth.ts"], ["src/billing.ts"], ["src/imports.ts"]]);
+    expect(run.plannedUnits.map((u) => u.files)).toEqual([["src/auth.ts"], ["src/billing.ts"], ["src/imports.ts"], [".changeset/release.md"]]);
     expect(run.result.report.summary).toBe(
       "Reviewed units u1, u2, u3, u4. Auth middleware enforces signed session tokens on admin routes. Billing worker retries failed webhook deliveries with exponential backoff. Import statements were sorted alphabetically. It also changes 1 other file.",
     );
@@ -242,7 +240,6 @@ describe("Issue #573: deterministic multi-unit summary synthesis", () => {
   });
 
   it("produces the exact same summary string across 10 random shuffles of unit completion order", async () => {
-    const pad = "y".repeat(1200);
     const { dir, change } = await makeGitChange(
       {
         "a-config.json": '{"a": 1}\n',
@@ -251,10 +248,10 @@ describe("Issue #573: deterministic multi-unit summary synthesis", () => {
         "d-queue.ts": "export const c = 1;\n",
       },
       {
-        "a-config.json": `{"a": "${pad.repeat(30)}"}\n`,
-        "b-auth.ts": Array.from({ length: 35 }, (_, i) => `export const auth_${i} = "${pad}";`).join("\n") + "\n",
-        "c-billing.ts": Array.from({ length: 20 }, (_, i) => `export const bill_${i} = "${pad}";`).join("\n") + "\n",
-        "d-queue.ts": Array.from({ length: 12 }, (_, i) => `export const queue_${i} = "${pad}";`).join("\n") + "\n",
+        "a-config.json": `{"a": "${"y".repeat(20_000)}"}\n`,
+        "b-auth.ts": ownUnit("auth", 35),
+        "c-billing.ts": ownUnit("bill", 20),
+        "d-queue.ts": ownUnit("queue", 12),
       },
     );
 
@@ -275,7 +272,7 @@ describe("Issue #573: deterministic multi-unit summary synthesis", () => {
         delayMs: (unit, pass) => delayByKey.get(`${unit.id}:${pass}`) ?? 0,
         summaryFor: (unit) => sentences[unit.files[0]!]!,
       });
-      expect(run.plannedUnits.map((u) => u.files)).toEqual([["a-config.json"], ["b-auth.ts"], ["c-billing.ts"], ["d-queue.ts"]]);
+      expect(run.plannedUnits.map((u) => u.files)).toEqual([["b-auth.ts"], ["c-billing.ts"], ["d-queue.ts"], ["a-config.json"]]);
       expect(run.result.report.summary, order.join(", ")).toBe(
         "Reviewed units u1, u2, u3, u4. Auth guard validates JWT audience claims. Billing ledger reconciles partial refunds. Queue consumer bounds retry backoff. It also changes 1 other file.",
       );

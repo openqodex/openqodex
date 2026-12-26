@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
-import { GLOBAL_CONFIDENCE_FLOOR, assembleStagedReport, hunkFragmentLabel, oldPathOf, redactSecrets, VERIFY_BATCH_SIZE, verifyPartDistance, hunksBlock, modelCoverage, leftSnapshot, readCoverage, requiredCandidates, severityRank, stagedDiffCache } from "@openqodex/core";
+import { GLOBAL_CONFIDENCE_FLOOR, assembleStagedReport, fileKind, hunkFragmentLabel, oldPathOf, redactSecrets, VERIFY_BATCH_SIZE, verifyPartDistance, hunksBlock, modelCoverage, leftSnapshot, readCoverage, requiredCandidates, severityRank, stagedDiffCache } from "@openqodex/core";
 import type { Candidate, Change, Config, FindAnswer, FindCandidate, FindPass, FindPrior, Hunk, HunkRef, ImpactSummary, InstructionFile, LedgerRecord, Report, ReviewerSessionRecord, ReviewerUsage, ReviewUnit, RunManifest, ScanResult, SelectedLens, SubmissionV2, TraceEntry, VerdictRecord, VerifyAnswer, VerifyBatch, VerifyCandidate, VerifyVerdict } from "@openqodex/core";
 import { MAX_CORRECTIONS, converse, deliverRanges, parseAnswer } from "./conversation.js";
 import { SILENCE_TIMED_OUT, TIMED_OUT } from "./agents/driver.js";
@@ -11,8 +11,10 @@ import { checkFindAnswer, checkVerifyAnswer } from "./evidence-check.js";
 import { isNonCodePath } from "./flow-context.js";
 import { createRunLedger } from "./ledger.js";
 import { fragmentSnapshotText } from "./line-fragments.js";
+import { listedPaths } from "./pipeline.js";
 import { lineCounter } from "./snapshot.js";
-import { MAX_BRIEF_BYTES, longestBrief, obligations, unitsOf, citedDigest } from "./units.js";
+import { MAX_BRIEF_BYTES, obligations, citedDigest, partBudget } from "./units.js";
+import { planReview } from "./plan.js";
 import { modelToolEntry } from "./model-loop.js";
 import { failureCause } from "./outcome.js";
 import type { StagedCause } from "./outcome.js";
@@ -35,14 +37,12 @@ export const RECONCILE_MAX_ITEMS = 80;
 export const DEEP_PASS_MIN_REMAINING_MS = 45_000;
 export const DEEP_PASS_TIMEOUT_MS = 180_000;
 
-const DEEP_PASS_NON_CODE =
-  /\.(?:md|markdown|mdx|txt|text|rst|adoc|asciidoc|org|json|jsonc|json5|ya?ml|toml|ini|cfg|conf|properties|lock|svg|css|scss|sass|less|html?|xml|csv|tsv|env)$|(?:^|\/)(?:LICEN[CS]E|COPYING|NOTICE|AUTHORS|CHANGELOG|README|\.(?:gitignore|gitattributes|gitmodules|editorconfig|dockerignore|npmignore|prettierignore|eslintignore|env))(?:\.[^/]*)?$/i;
-
+// The deep pass is a second look at source. Tests, docs and build files get one pass.
 export function shouldRunDeepPass(unit: ReviewUnit): boolean {
   if (unit.digest) return false;
   if (unit.hunks.every((h) => h.exempt)) return false;
   if (unit.files.length === 0) return false;
-  return unit.files.some((file) => !isNonCodePath(file) && !DEEP_PASS_NON_CODE.test(file));
+  return unit.files.some((file) => fileKind(file) === "source");
 }
 
 const isDeepFinderRole = (role: string): boolean => role.startsWith("finder:") && role.endsWith(":deep");
@@ -76,19 +76,13 @@ export type ReconcileAnswer = {
   merges: ReconcileMerge[];
 };
 
-const RECONCILE_DOC_PATH = /\.(?:md|markdown|mdx|rst|adoc|asciidoc|org)$|(?:^|\/)(?:README|CHANGELOG|CONTRIBUTING|MIGRATING|UPGRADING)(?:\.[^/]*)?$/i;
-
-export function isReconcileDocPath(path: string): boolean {
-  return RECONCILE_DOC_PATH.test(path);
-}
-
 export function shouldRunReconciliation(items: readonly ReconcileItem[]): boolean {
   if (!items.some((item) => item.kind === "finder")) return false;
   const batches = new Set(items.map((item) => item.batchId));
   if (batches.size < RECONCILE_MIN_BATCHES) return false;
   if (items.length >= RECONCILE_MIN_CONFIRMED) return true;
-  const docBatches = new Set(items.filter((item) => isReconcileDocPath(item.file_path)).map((item) => item.batchId));
-  const codeBatches = new Set(items.filter((item) => !isReconcileDocPath(item.file_path) && !isNonCodePath(item.file_path)).map((item) => item.batchId));
+  const docBatches = new Set(items.filter((item) => fileKind(item.file_path) === "docs").map((item) => item.batchId));
+  const codeBatches = new Set(items.filter((item) => fileKind(item.file_path) !== "docs").map((item) => item.batchId));
   if (docBatches.size === 0 || codeBatches.size === 0) return false;
   return docBatches.size > 1 || codeBatches.size > 1 || [...docBatches][0] !== [...codeBatches][0];
 }
@@ -346,6 +340,8 @@ export type StagedSession = Speaker & { close(): void | Promise<void>; kill?(): 
 export type StagedArgs = {
   inventory?: HunkRef[];
   units?: ReviewUnit[];
+  // With `units`: the files their plan read less closely (planReview).
+  coarse?: readonly string[];
   onUnits?: (units: ReviewUnit[]) => void;
   // Shared pool cap across live finder and verifier sessions. Defaults to
   // REVIEW_SESSIONS_CONCURRENCY (4); the CLI scales down to 3 on <= 8.5 GB laptops.
@@ -431,7 +427,7 @@ export type StagedSessionRecord = ReviewerSessionRecord & { dropped?: { title: s
 // record leaves it out.
 export type DroppedCandidate = NonNullable<StagedSessionRecord["dropped"]>[number] & { line_end?: number; category?: string; severity?: string; session?: string };
 // Collision-free sort key for staged sessions and verifier batches:
-// group 0 = finders, group 1 = unit verifiers, group 2 = out-of-unit scanner verifiers, group 3 = reconciler.
+// group 0 = finders, group 1 = verifiers in the order their batches were cut, group 2 = reconciler.
 type RunOrder = readonly [group: number, unitIndex: number, batchIndex: number, attempt: number, assembly: number, assemblyAttempt: number];
 const compareRunOrder = (a: RunOrder | number, b: RunOrder | number): number => {
   if (typeof a === "number" && typeof b === "number") return a - b;
@@ -695,15 +691,19 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
   const citationChange = args.citationChange ?? change;
   const read = fragmentSnapshotText(args.snapshotDir);
   const lineCount = lineCounter(args.snapshotDir);
-  const hunks = args.inventory ?? obligations(change, read, stagedDiffCache(change, args.secrets));
-  const units = args.units ?? unitsOf(change, hunks, (unit, both) => longestBrief(unit, args.findBrief, both));
+  // A caller that gives no inventory or no plan gets the ones the review makes.
+  const fixedBytes = args.inventory && args.units ? 0 : Buffer.byteLength(args.findBrief({ id: "u1", files: [], hunks: [], diffBytes: 0 }, "all").text, "utf8");
+  const hunks = args.inventory ?? obligations(change, read, stagedDiffCache(change, args.secrets), partBudget(fixedBytes));
+  const { units, coarse } = args.units
+    ? { units: args.units, coarse: args.coarse ?? [] }
+    : planReview({ change, hunks, impact: args.impact, lanes: args.sessionConcurrency ?? REVIEW_SESSIONS_CONCURRENCY, deep: config.deep === true, fixedBytes });
   for (const unit of units) if (unit.digest) {
     unit.digest.text = redactSecrets(unit.digest.text, args.secrets);
     unit.digest.omitted = unit.digest.omitted.map((o) => ({ ...o, why: redactSecrets(o.why, args.secrets) }));
   }
   args.onUnits?.(units);
   const ledger = createRunLedger({ read, secrets: args.secrets, fingerprints: scan.secretFingerprints });
-  ledger.plan(units, config.deep === true ? "deep" : "standard");
+  ledger.plan(units, config.deep === true ? "deep" : "standard", coarse);
   const startedAt = args.now();
   const findDeadline = startedAt + (args.deadline - startedAt) / 2;
   const fullTimedOut = args.timedOut ?? TIMED_OUT;
@@ -717,6 +717,7 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
   const notes = hunks.flatMap((h) => h.note ? [noteLine(h, h.note)] : []);
   const exemptCount = new Set(hunks.filter((h) => h.exempt).map((h) => h.part?.whole ?? h.id)).size;
   if (exemptCount > 0) notes.push(`Skipped ${exemptCount} trivial deletion ${exemptCount === 1 ? "range" : "ranges"} from the coverage check. Each one removes only blank lines or lines of a generated lockfile.`);
+  if (coarse.length > 0) notes.push(`To end in time, the review read ${coarse.length} ${coarse.length === 1 ? "file" : "files"} less closely, in bigger groups than usual: ${listedPaths(coarse)}.`);
   const isExemptUnit = (unit: ReviewUnit) => unit.hunks.length > 0 && unit.hunks.every((h) => h.exempt);
   const rounds: CorrectionRound[] = [];
   const closedRuns = new Map<Run, Promise<void>>();
@@ -870,10 +871,9 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
   const unitLenses = new Map<string, { name: string; confidenceFloor: number }>();
   try {
     const activeUnits = units.filter((unit) => !isExemptUnit(unit));
-    const fileOrder = new Map(change.files.map((f, i) => [f.path, i]));
     const requiredScanners = requiredCandidates(scan, config);
-    // Assign each scanner candidate to the active unit that owns its file/line,
-    // or to the out-of-unit scanner group (verified at time zero, Trap T8).
+    // Assign each scanner candidate to the active unit that owns its file/line.
+    // One that no unit holds waits for no finder: it is in the pool from the start.
     const unitScanners = new Map<string, Candidate[]>();
     const outOfUnitScanners: Candidate[] = [];
     for (const sc of requiredScanners) {
@@ -921,138 +921,143 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
       });
     };
 
-    const buildScopeVerifyBatches = (scopeId: string, group: number, unitIndex: number, scopeCandidates: VerifyCandidate[], digestUnit?: ReviewUnit): QueuedVerifyBatch[] => {
-      if (scopeCandidates.length === 0) return [];
-      const out: QueuedVerifyBatch[] = [];
-      const list = [...scopeCandidates].sort(
-        (a, b) =>
-          (fileOrder.get(candidateFile(a)) ?? Infinity) - (fileOrder.get(candidateFile(b)) ?? Infinity) ||
-          candidateFile(a).localeCompare(candidateFile(b)) ||
-          candidateLine(a) - candidateLine(b) ||
-          Number(a.kind === "finder") - Number(b.kind === "finder") ||
-          a.id.localeCompare(b.id),
-      );
-      const addBatch = (selected: VerifyCandidate[]) => {
-        const selectedFiles = [...new Set(selected.map(candidateFile))];
-        const batchHunks = hunks.filter((h) => selectedFiles.includes(h.path));
-        const batchDigest = digestUnit ?? (selectedFiles.length === 1 ? units.find((u) => u.digest && u.files.includes(selectedFiles[0]!)) : undefined);
-        const sizes = new Map(batchHunks.map((h) => [h.id, batchDigest ? 0 : Buffer.byteLength(hunksBlock(change, [h], args.secrets).text, "utf8") + 2]));
-        const parts = batchHunks.map((h) => ({ h, distance: verifyPartDistance(h, selected, change) }))
-          .sort((a, b) => (a.distance === 0 ? -2 : a.distance) - (b.distance === 0 ? -2 : b.distance));
-        const primaryFile = selectedFiles[0]!;
-        const batch: VerifyBatch = {
-          file: primaryFile,
-          ...(selectedFiles.length > 1 ? { files: selectedFiles } : {}),
-          ...(scopeId !== "scan" ? { unit: scopeId } : {}),
-          hunks: batchHunks,
-          candidates: selected,
-          shown: [],
-          ...(batchDigest ? {
-            digest: citedDigest(
-              units,
-              primaryFile,
-              selected.flatMap((c): [number, number][] => c.kind === "finder"
-                ? [[c.candidate.line_number, c.candidate.line_end ?? c.candidate.line_number], ...c.candidate.evidence.filter((e) => selectedFiles.includes(e.file_path) && !e.removed).map((e): [number, number] => [e.line_number, e.line_number])]
-                : [[c.candidate.lineStart, c.candidate.lineEnd]]),
-              [...selectedFiles, ...selected.flatMap((c) => c.kind === "finder" ? c.candidate.evidence.map((e) => e.file_path) : [])],
-            ),
-            citedText: selected.map((c) => {
-              const cFile = candidateFile(c);
-              const line = candidateLine(c);
-              const from = Math.max(1, line - 2);
-              const text = read.readLines?.(cFile, from, line + 2, 16 * 1024) ?? null;
-              return text === null ? `${cFile}:${line}: read the cited lines with your tools.` : `${cFile} lines ${from}-${line + 2} from the snapshot:\n${text.split("\n").map((row, i) => `${from + i}\t${row}`).join("\n")}`;
-            }).join("\n\n"),
-          } : {}),
-        };
-        let bytes = Buffer.byteLength(args.verifyBrief(batch).text, "utf8");
-        const own = parts.filter((p) => p.distance <= 0);
-        if (bytes + own.reduce((n, p) => n + sizes.get(p.h.id)!, 0) > MAX_BRIEF_BYTES) {
-          if (selected.length === 1) {
-            abandon(batch, "its candidate part and fixed blocks exceed MAX_BRIEF_BYTES", "brief_too_big");
-            return;
-          }
-          const middle = Math.ceil(selected.length / 2);
-          addBatch(selected.slice(0, middle));
-          addBatch(selected.slice(middle));
+    // ---------- the verifier pool ----------
+    // A verifier session reads six candidates, a few more when they sit on the
+    // same lines, whichever units raised them. So every candidate of the review
+    // goes through one pool. It is kept in the plan's order: the candidates on
+    // one file sit together, beside those on the files the graph links it to,
+    // and a file no unit holds comes last. A digest's candidates have a pool of
+    // their own, since their brief shows the digest in place of hunks.
+    const pendingVerifiers: QueuedVerifyBatch[] = [];
+    let batchesCut = 0;
+    const planOrder = new Map([...new Set(units.flatMap((u) => u.files))].map((path, i) => [path, i]));
+    const inPlanOrder = (a: VerifyCandidate, b: VerifyCandidate) =>
+      (planOrder.get(candidateFile(a)) ?? Infinity) - (planOrder.get(candidateFile(b)) ?? Infinity) ||
+      candidateFile(a).localeCompare(candidateFile(b)) ||
+      candidateLine(a) - candidateLine(b) ||
+      Number(a.kind === "finder") - Number(b.kind === "finder") ||
+      a.id.localeCompare(b.id);
+    const queueBatch = (selected: VerifyCandidate[], digestUnit: ReviewUnit | undefined): void => {
+      const selectedFiles = [...new Set(selected.map(candidateFile))];
+      const batchHunks = hunks.filter((h) => selectedFiles.includes(h.path));
+      const sizes = new Map(batchHunks.map((h) => [h.id, digestUnit ? 0 : Buffer.byteLength(hunksBlock(change, [h], args.secrets).text, "utf8") + 2]));
+      const parts = batchHunks.map((h) => ({ h, distance: verifyPartDistance(h, selected, change) }))
+        .sort((a, b) => (a.distance === 0 ? -2 : a.distance) - (b.distance === 0 ? -2 : b.distance));
+      const primaryFile = selectedFiles[0]!;
+      const batch: VerifyBatch = {
+        file: primaryFile,
+        ...(selectedFiles.length > 1 ? { files: selectedFiles } : {}),
+        hunks: batchHunks,
+        candidates: selected,
+        shown: [],
+        ...(digestUnit ? {
+          digest: citedDigest(
+            units,
+            primaryFile,
+            selected.flatMap((c): [number, number][] => c.kind === "finder"
+              ? [[c.candidate.line_number, c.candidate.line_end ?? c.candidate.line_number], ...c.candidate.evidence.filter((e) => selectedFiles.includes(e.file_path) && !e.removed).map((e): [number, number] => [e.line_number, e.line_number])]
+              : [[c.candidate.lineStart, c.candidate.lineEnd]]),
+            [...selectedFiles, ...selected.flatMap((c) => c.kind === "finder" ? c.candidate.evidence.map((e) => e.file_path) : [])],
+          ),
+          citedText: selected.map((c) => {
+            const cFile = candidateFile(c);
+            const line = candidateLine(c);
+            const from = Math.max(1, line - 2);
+            const text = read.readLines?.(cFile, from, line + 2, 16 * 1024) ?? null;
+            return text === null ? `${cFile}:${line}: read the cited lines with your tools.` : `${cFile} lines ${from}-${line + 2} from the snapshot:\n${text.split("\n").map((row, i) => `${from + i}\t${row}`).join("\n")}`;
+          }).join("\n\n"),
+        } : {}),
+      };
+      let bytes = Buffer.byteLength(args.verifyBrief(batch).text, "utf8");
+      const own = parts.filter((p) => p.distance <= 0);
+      if (bytes + own.reduce((n, p) => n + sizes.get(p.h.id)!, 0) > MAX_BRIEF_BYTES) {
+        if (selected.length === 1) {
+          abandon(batch, "its candidate part and fixed blocks exceed MAX_BRIEF_BYTES", "brief_too_big");
           return;
         }
-        let extraBytes = 0;
-        for (const { h, distance } of parts) {
-          const size = sizes.get(h.id)!;
-          if (distance <= 0) {
-            if (bytes + size > MAX_BRIEF_BYTES) continue;
-            bytes += size;
-            batch.shown!.push(h.id);
-            continue;
-          }
-          if (distance > VERIFY_NEARBY_HUNK_LINES) continue;
-          if (extraBytes + size > VERIFY_EXTRA_HUNK_BYTES) continue;
+        const middle = Math.ceil(selected.length / 2);
+        queueBatch(selected.slice(0, middle), digestUnit);
+        queueBatch(selected.slice(middle), digestUnit);
+        return;
+      }
+      let extraBytes = 0;
+      for (const { h, distance } of parts) {
+        const size = sizes.get(h.id)!;
+        if (distance <= 0) {
           if (bytes + size > MAX_BRIEF_BYTES) continue;
           bytes += size;
-          extraBytes += size;
           batch.shown!.push(h.id);
+          continue;
         }
-        const brief = args.verifyBrief(batch).text;
-        if (Buffer.byteLength(brief, "utf8") > MAX_BRIEF_BYTES) {
-          abandon(batch, "its rendered brief exceeds MAX_BRIEF_BYTES", "brief_too_big");
-          return;
+        if (distance > VERIFY_NEARBY_HUNK_LINES) continue;
+        if (extraBytes + size > VERIFY_EXTRA_HUNK_BYTES) continue;
+        if (bytes + size > MAX_BRIEF_BYTES) continue;
+        bytes += size;
+        extraBytes += size;
+        batch.shown!.push(h.id);
+      }
+      const brief = args.verifyBrief(batch).text;
+      if (Buffer.byteLength(brief, "utf8") > MAX_BRIEF_BYTES) {
+        abandon(batch, "its rendered brief exceeds MAX_BRIEF_BYTES", "brief_too_big");
+        return;
+      }
+      const n = ++batchesCut;
+      const fileDesc = selectedFiles.length === 1 ? primaryFile : `${primaryFile} (+${selectedFiles.length - 1} more)`;
+      pendingVerifiers.push({ batch, brief, roleBase: `verifier:${n}`, label: `Verifier ${n} for ${fileDesc}`, order: [1, 0, n - 1, 0, 0, 0] });
+    };
+    const nearby = (a: VerifyCandidate, b: VerifyCandidate) =>
+      candidateFile(a) === candidateFile(b) &&
+      Math.abs(candidateLine(b) - candidateLine(a)) <= NEAR_DUPLICATE_LINE_WINDOW;
+    // How many of the first candidates make the next batch.
+    const nextBatchSize = (list: readonly VerifyCandidate[]): number => {
+      let end = Math.min(VERIFY_BATCH_SIZE, list.length);
+      // A scanner and a finder claim on one file and line need one verifier to
+      // decide which is the duplicate. Nearby finder candidates (within 3 lines)
+      // also stay in one batch so the verifier can mark true duplicates via
+      // duplicate_of. Same-kind scanner claims on one line cut normally.
+      if (end < list.length && candidateFile(list[end - 1]!) === candidateFile(list[end]!)) {
+        if (candidateLine(list[end - 1]!) === candidateLine(list[end]!)) {
+          let first = end - 1;
+          let last = end + 1;
+          while (first > 0 && candidateFile(list[first - 1]!) === candidateFile(list[end]!) && candidateLine(list[first - 1]!) === candidateLine(list[end]!)) first--;
+          while (last < list.length && candidateFile(list[last]!) === candidateFile(list[end]!) && candidateLine(list[last]!) === candidateLine(list[end]!)) last++;
+          if (list.slice(first, last).some((c) => c.kind !== list[first]!.kind)) end = last;
         }
-        const batchNum = out.length + 1;
-        const roleBase = `verifier:${scopeId}:${batchNum}`;
-        const fileDesc = selectedFiles.length === 1 ? primaryFile : `${primaryFile} (+${selectedFiles.length - 1} more)`;
-        out.push({ batch, brief, roleBase, label: `Verifier ${scopeId}:${batchNum} for ${fileDesc}`, order: [group, unitIndex, batchNum - 1, 0, 0, 0] });
-      };
-      // Partition into digest-only and non-digest groups when scanning out-of-unit
-      // files so a digest file never mixes with a regular file in one batch.
-      const groups: VerifyCandidate[][] = digestUnit
-        ? [list]
-        : (() => {
-            const regular: VerifyCandidate[] = [];
-            const byDigest = new Map<string, VerifyCandidate[]>();
-            for (const c of list) {
-              const file = candidateFile(c);
-              const d = units.find((u) => u.digest && u.files.includes(file));
-              if (d) {
-                const g = byDigest.get(d.id) ?? [];
-                g.push(c);
-                byDigest.set(d.id, g);
-              } else regular.push(c);
-            }
-            return [...(regular.length ? [regular] : []), ...byDigest.values()];
-          })();
-      const nearby = (a: VerifyCandidate, b: VerifyCandidate) =>
-        candidateFile(a) === candidateFile(b) &&
-        Math.abs(candidateLine(b) - candidateLine(a)) <= NEAR_DUPLICATE_LINE_WINDOW;
-      for (const group of groups) {
-        for (let i = 0; i < group.length;) {
-          let end = Math.min(i + VERIFY_BATCH_SIZE, group.length);
-          // A scanner and a finder claim on one file and line need one verifier to
-          // decide which is the duplicate. Nearby finder candidates (within 3 lines)
-          // also stay in one batch so the verifier can mark true duplicates via
-          // duplicate_of. Same-kind scanner claims on one line cut normally.
-          if (end < group.length && candidateFile(group[end - 1]!) === candidateFile(group[end]!)) {
-            if (candidateLine(group[end - 1]!) === candidateLine(group[end]!)) {
-              let first = end - 1;
-              let last = end + 1;
-              while (first > i && candidateFile(group[first - 1]!) === candidateFile(group[end]!) && candidateLine(group[first - 1]!) === candidateLine(group[end]!)) first--;
-              while (last < group.length && candidateFile(group[last]!) === candidateFile(group[end]!) && candidateLine(group[last]!) === candidateLine(group[end]!)) last++;
-              if (group.slice(first, last).some((c) => c.kind !== group[first]!.kind)) end = last;
-            }
-            if (end < group.length && nearby(group[end - 1]!, group[end]!) && (group[end - 1]!.kind === "finder" || group[end]!.kind === "finder")) {
-              let first = end - 1;
-              let last = end + 1;
-              while (first > i && nearby(group[first - 1]!, group[first]!) && (group[first - 1]!.kind === "finder" || group[first]!.kind === "finder")) first--;
-              while (last < group.length && nearby(group[last - 1]!, group[last]!) && (group[last - 1]!.kind === "finder" || group[last]!.kind === "finder")) last++;
-              if (last - i <= VERIFY_BATCH_SIZE + 2) end = last;
-              else if (first > i) end = first;
-            }
-          }
-          addBatch(group.slice(i, end));
-          i = end;
+        if (end < list.length && nearby(list[end - 1]!, list[end]!) && (list[end - 1]!.kind === "finder" || list[end]!.kind === "finder")) {
+          let first = end - 1;
+          let last = end + 1;
+          while (first > 0 && nearby(list[first - 1]!, list[first]!) && (list[first - 1]!.kind === "finder" || list[first]!.kind === "finder")) first--;
+          while (last < list.length && nearby(list[last - 1]!, list[last]!) && (list[last - 1]!.kind === "finder" || list[last]!.kind === "finder")) last++;
+          if (last <= VERIFY_BATCH_SIZE + 2) end = last;
+          else if (first > 0) end = first;
         }
       }
-      return out;
+      return end;
+    };
+    const pools = new Map<ReviewUnit | undefined, VerifyCandidate[]>();
+    // Adds candidates to the pool and queues each batch they fill, and with
+    // `rest` what is left as well.
+    const intoPool = (candidates: readonly VerifyCandidate[], rest: boolean): void => {
+      for (const c of candidates) {
+        const digestUnit = units.find((u) => u.digest && u.files.includes(candidateFile(c)));
+        const list = pools.get(digestUnit);
+        if (list) list.push(c); else pools.set(digestUnit, [c]);
+      }
+      for (const [digestUnit, list] of pools) {
+        list.sort(inPlanOrder);
+        while (list.length >= VERIFY_BATCH_SIZE || (rest && list.length > 0)) queueBatch(list.splice(0, nextBatchSize(list)), digestUnit);
+      }
+    };
+    // The units' candidates enter the pool in the plan's order, whichever finder
+    // ends first, so the same answers always make the same batches.
+    const readUnits = new Map<number, VerifyCandidate[]>();
+    let admitted = 0;
+    const admitInOrder = (index: number, candidates: VerifyCandidate[]): void => {
+      readUnits.set(index, candidates);
+      for (let next = readUnits.get(admitted); next !== undefined; next = readUnits.get(admitted)) {
+        admitted++;
+        intoPool(next, admitted === activeUnits.length);
+      }
     };
 
     const verifyCheck = (
@@ -1139,11 +1144,9 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
       unitHasFragments: boolean;
     };
     const pendingDeepFinders: QueuedDeepFinder[] = [];
-    const pendingVerifiers: QueuedVerifyBatch[] = [];
-    // Trap T8: scanner suspects outside every active unit start at time zero.
-    if (outOfUnitScanners.length > 0) {
-      pendingVerifiers.push(...buildScopeVerifyBatches("scan", 2, 0, outOfUnitScanners.map((c) => ({ id: c.id, kind: "scanner" as const, candidate: c }))));
-    }
+    // Trap T8: suspects no unit holds are read at once when they fill a batch,
+    // or when there is no finder to wait for.
+    intoPool(outOfUnitScanners.map((c) => ({ id: c.id, kind: "scanner" as const, candidate: c })), activeUnits.length === 0);
 
     let inFlight = 0;
     let fatalError: unknown = null;
@@ -1210,7 +1213,7 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
       }
     };
 
-    const queueUnitVerifyBatches = (
+    const poolUnitCandidates = (
       unit: ReviewUnit,
       index: number,
       pass1Answer: FindAnswer | null,
@@ -1222,13 +1225,8 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
       );
       const unitFinderCandidates = unitFindings.length > 0 ? buildUnitFinderCandidates(unitFindings, index) : [];
       unitFinderCandidatesByIndex.set(index, unitFinderCandidates);
-      const unitScannerCandidates = (unitScanners.get(unit.id) ?? []).map((c) => ({ id: c.id, kind: "scanner" as const, candidate: c }));
-      const combined: VerifyCandidate[] = [...unitFinderCandidates, ...unitScannerCandidates];
-      if (combined.length > 0) {
-        const unitBatches = buildScopeVerifyBatches(unit.id, 1, index, combined, unit.digest ? unit : undefined);
-        pendingVerifiers.push(...unitBatches);
-        wake();
-      }
+      admitInOrder(index, [...unitFinderCandidates, ...(unitScanners.get(unit.id) ?? []).map((c) => ({ id: c.id, kind: "scanner" as const, candidate: c }))]);
+      wake();
     };
 
     const runFinderUnit = async (unit: ReviewUnit, index: number): Promise<void> => {
@@ -1532,7 +1530,7 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
             pendingDeepFinders.push({ unit, index, answer, resumedUnit, expectedHunkIds, unitHasFragments });
             wake();
           } else {
-            queueUnitVerifyBatches(unit, index, answer, null);
+            poolUnitCandidates(unit, index, answer, null);
           }
         }
       }
@@ -1745,7 +1743,7 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
           }
         }
       } finally {
-        queueUnitVerifyBatches(unit, index, answer, deepAnswer);
+        poolUnitCandidates(unit, index, answer, deepAnswer);
       }
     };
 
@@ -1965,7 +1963,7 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
         const remaining = args.deadline - args.now();
         if (stopped("verify") || breach !== null || remaining <= RECONCILE_HEADROOM_MS) return [];
         const budgetMs = Math.min(RECONCILE_TIMEOUT_MS, remaining - RECONCILE_HEADROOM_MS);
-        run = start(RECONCILE_ROLE, [3, 0, 0, 0, 0, 0], "Reconciler", brief);
+        run = start(RECONCILE_ROLE, [2, 0, 0, 0, 0, 0], "Reconciler", brief);
         run.talk.startedAt = args.now();
         run.talk.rounds = 1;
         let timer: NodeJS.Timeout | undefined;
@@ -2053,8 +2051,14 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
     const coverageNotes = units.flatMap((unit) => unit.digest && digested.has(unit.id)
       ? [`structural summary coverage (${unit.digest.kind}): ${unit.hunks.filter((h) => unit.digest!.processed.includes(h.id)).map((h) => `${h.path}:${h.start}-${h.end}`).join(", ")}`]
       : []);
+    // The report lists its findings in the change's own order, whatever order
+    // the plan read them in.
+    const place = new Map(citationChange.files.map((f, i) => [f.path, i]));
+    const placeOf = (v: VerifyVerdict) => place.get(v.file_path) ?? place.size;
     const assemble = () => {
-      const answers = new Map(verified.flatMap((o) => o.answer.verdicts.map((verdict) => ({ verdict, by: o.run.role }))).map((a, rank) => [a.verdict.id, { ...a, rank }]));
+      const answered = verified.flatMap((o) => o.answer.verdicts.map((verdict) => ({ verdict, by: o.run.role })))
+        .sort((a, b) => placeOf(a.verdict) - placeOf(b.verdict) || a.verdict.line_number - b.verdict.line_number);
+      const answers = new Map(answered.map((a, rank) => [a.verdict.id, { ...a, rank }]));
       return assembleStagedReport({
         change: citationChange,
         scan,

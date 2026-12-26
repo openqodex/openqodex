@@ -230,6 +230,12 @@ describe("summarizeLedger", () => {
     expect(isLedgerRecord({ version: LEDGER_SCHEMA_VERSION, events: inOrder(plan, missingPass, placed("k1")) })).toBe(false);
   });
 
+  it("takes a plan that names the files it read less closely, and refuses names that are not text", () => {
+    const takes = (coarse: unknown) => isLedgerRecord({ version: LEDGER_SCHEMA_VERSION, events: inOrder({ ...plan, coarse } as LedgerEvent) });
+    expect(takes(["src/cart.ts"])).toBe(true);
+    expect([takes("src/cart.ts"), takes([1]), takes(null)]).toEqual([false, false, false]);
+  });
+
   it("counts nothing in an empty ledger", () => {
     expect(summarizeLedger([])).toEqual({
       raised: { total: 0, byKind: { finder: 0, scanner: 0 }, byPass: {} },

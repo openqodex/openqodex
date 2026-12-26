@@ -46,6 +46,10 @@
 //     or is not told that a verifier judges its doubts and that an empty list
 //     is an answer.
 // 32. A block that moved in front of another still points "above" at it.
+// 33. A unit of tests, docs or build files is not asked what goes wrong in
+//     that kind, or a unit of source is asked about another kind.
+// 34. A source unit does not name the changed tests of its code, passes them
+//     off as its own files, or has their diff pasted into it.
 import { describe, expect, it } from "vitest";
 import { buildFindBrief, buildVerifyBrief, FINDER_CONFIDENCE_FLOOR, hunkRows, setFragmentSource, verifyPartDistance } from "./brief-staged.js";
 import type { StagedBriefArgs, VerifyBatch } from "./brief-staged.js";
@@ -885,6 +889,32 @@ describe("what the verifier is asked about the cause and the proof", () => {
   });
 });
 
+describe("what a unit holds", () => {
+  const passOf = (text: string) => text.slice(text.indexOf("\n## Your pass\n"));
+
+  it.each([
+    ["test", "This unit holds tests.", /assertions.*fixtures.*regression/],
+    ["docs", "This unit holds docs or lockfiles.", /claims.*commands.*lockfile/],
+    ["build", "This unit holds build and config files.", /build.*deploy.*dependencies/],
+  ] as const)("33. asks a unit of %s files what goes wrong in that kind", (kind, opening, asked) => {
+    const row = passOf(buildFindBrief(args(), { ...unit, kind }, "all").text).split("\n").find((line) => line.includes(opening));
+    expect(row).toMatch(asked);
+    for (const other of [unit, { ...unit, kind: "source" as const }]) expect(buildFindBrief(args(), other, "all").text).not.toContain(opening);
+  });
+
+  it("34. names the changed tests of a source unit's code, and pastes none of their lines", () => {
+    const testDiff = "diff --git a/tests/test_search.py b/tests/test_search.py\n--- a/tests/test_search.py\n+++ b/tests/test_search.py\n@@ -3 +3 @@\n-    assert search('a') == []\n+    assert search('a') == ['a']\n";
+    const withTests = makeChange({ diffs: [{ path: "app/search.py", text: searchDiff }, { path: "tests/test_search.py", text: testDiff }] });
+    const { text, diffFiles } = buildFindBrief(args({ change: withTests }), { ...unit, kind: "source", relatedTests: ["tests/test_search.py", "tests/test_items.py"] }, "all");
+    const block = /\n## Your unit\n([\s\S]*?)\n### /.exec(text)![1]!;
+    expect(block).toContain("reviewed in another unit: tests/test_search.py, tests/test_items.py.");
+    expect(block.split("\n").filter((line) => line.startsWith("- "))).toEqual(["- app/search.py"]);
+    expect(diffFiles).toEqual(new Set(["app/search.py"]));
+    expect(text).not.toContain("assert search");
+    expect(buildFindBrief(args(), { ...unit, kind: "source" }, "all").text).not.toContain("reviewed in another unit");
+  });
+});
+
 describe("the layers of a staged brief", () => {
   const target: RunTarget = { spec: "feature", base_ref: "main", base_source: "--base", base_sha: "a".repeat(40), merge_base: "a".repeat(40), head_sha: "b".repeat(40), repo_root: "/tmp/repo", checkout: "/tmp/target" };
   // What a review gives every one of its briefs.
@@ -912,8 +942,8 @@ describe("the layers of a staged brief", () => {
     ["finder first", batch, { impactBlock: "## What this change reaches\n\nsearch() is called from app/api.py:3." }],
     ["scanner first", { ...batch, candidates: [...batch.candidates].reverse() }, {}],
     ["evidence in another file", { ...batch, candidates: [finder("k7", ["finder:u1:deep"], { evidence: [{ file_path: "app/api.py", line_number: 3, quote: "search(request)" }] })] }, { neighbourhoodBlock: callers }],
-    ["two files", { file: "app/search.py", files: ["app/search.py", "app/settings.py"], unit: "u2", hunks: [...unit.hunks, ...settings.hunks], candidates: [finder("k2", ["finder:u2:all"], { file_path: "app/settings.py", line_number: 1 })] }, { surfaceBlock: "## Docs and surfaces this change touches\n\nREADME.md:3" }],
-    ["digest", { file: "data/items.json", unit: "u5", hunks: units[4]![1].hunks, digest: units[4]![1].digest, citedText: "data/items.json:7 {}", candidates: [finder("k3", ["finder:u5:all"], { file_path: "data/items.json", line_number: 7 })] }, {}],
+    ["two files", { file: "app/search.py", files: ["app/search.py", "app/settings.py"], hunks: [...unit.hunks, ...settings.hunks], candidates: [finder("k2", ["finder:u2:all"], { file_path: "app/settings.py", line_number: 1 })] }, { surfaceBlock: "## Docs and surfaces this change touches\n\nREADME.md:3" }],
+    ["digest", { file: "data/items.json", hunks: units[4]![1].hunks, digest: units[4]![1].digest, citedText: "data/items.json:7 {}", candidates: [finder("k3", ["finder:u5:all"], { file_path: "data/items.json", line_number: 7 })] }, {}],
   ];
   const prior: FindPrior = { candidates: [{ file_path: "app/search.py", line_number: 14, title: "Query built from request input", claim: "The query includes request input directly." }] };
   const passes: FindPass[] = ["all", "deep", "local", "contracts"];

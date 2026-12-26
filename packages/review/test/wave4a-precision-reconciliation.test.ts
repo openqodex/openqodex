@@ -16,7 +16,8 @@ import {
   verifyBatchCheckpointKey,
 } from "../src/stages.js";
 import type { ReconcileItem, StagedArgs, StagedCheckpointData } from "../src/stages.js";
-import { cleanupFixtures, candidate, fixture, reply, scanner, verdict } from "./staged-fixture.js";
+import { cleanupFixtures, candidate, fixture, reply, scanner, sixOn, verdict } from "./staged-fixture.js";
+import { perFile } from "./units-of.js";
 
 afterAll(cleanupFixtures);
 
@@ -131,7 +132,7 @@ describe("Lever 1: 2/1/1 active correction round (at most 1 round, never voids)"
     expect(r.missing).toEqual([]);
     expect(r.report.findings).toHaveLength(1);
     expect(r.report.findings[0]!.problem).toBe("First sentence. Second sentence.");
-    const verifyRounds = r.rounds.filter((rd) => rd.by === "verifier:u1:1");
+    const verifyRounds = r.rounds.filter((rd) => rd.by === "verifier:1");
     expect(verifyRounds).toHaveLength(1);
     expect(verifyRounds[0]!.errors[0]).toContain("has 3 sentences; the limit is 2");
   });
@@ -150,10 +151,10 @@ describe("Lever 1: 2/1/1 active correction round (at most 1 round, never voids)"
     expect(r.report.verdict).toBe("passed");
     expect(r.report.findings).toHaveLength(1);
     expect(r.report.findings[0]!.problem).toBe("First sentence. Second sentence. Third sentence.");
-    const verifySession = r.sessions.find((s) => s.role === "verifier:u1:1");
+    const verifySession = r.sessions.find((s) => s.role === "verifier:1");
     expect(verifySession?.rounds).toBe(2);
     expect(verifySession?.failure).toBeNull();
-    expect(r.rounds.filter((rd) => rd.by === "verifier:u1:1")).toHaveLength(1);
+    expect(r.rounds.filter((rd) => rd.by === "verifier:1")).toHaveLength(1);
   });
 
   it("does not trigger a correction round for word-count-only notes on title or problem", async () => {
@@ -169,7 +170,7 @@ describe("Lever 1: 2/1/1 active correction round (at most 1 round, never voids)"
     const r = await runStagedReview(f.args);
     expect(r.missing).toEqual([]);
     expect(r.report.findings).toHaveLength(1);
-    expect(r.rounds.filter((rd) => rd.by === "verifier:u1:1")).toHaveLength(0);
+    expect(r.rounds.filter((rd) => rd.by === "verifier:1")).toHaveLength(0);
   });
 
   it("resumes a checkpointed verifier cleanly even if its saved problem has 3 sentences", async () => {
@@ -300,6 +301,14 @@ describe("Lever 3: post-verification causal reconciliation helpers", () => {
       ]),
     ).toBe(true);
 
+    // 2 batches with 1 doc + 1 build file across different batches -> run
+    expect(
+      shouldRunReconciliation([
+        item({ id: "k1", batchId: "verifier:u1:1", file_path: "package.json" }),
+        item({ id: "k1001", batchId: "verifier:u2:1", file_path: "docs/install.txt" }),
+      ]),
+    ).toBe(true);
+
     // 1 doc + 1 code in the SAME batch, and nothing in a 2nd batch -> skip
     expect(
       shouldRunReconciliation([
@@ -385,9 +394,17 @@ describe("Lever 3: post-verification causal reconciliation helpers", () => {
 });
 
 describe("Lever 3: end-to-end post-verification causal reconciliation in runStagedReview", () => {
+  // The first file fills a verifier batch, so what the other files raise is
+  // read in the second one.
+  const fullFirst = (answer: FindAnswer, unit: ReviewUnit) => (unit.id === "u1" ? { ...answer, candidates: sixOn(unit.files[0]!) } : answer);
+  // Only the first of the six is confirmed.
+  const oneOfSix = (answer: VerifyAnswer) => ({ ...answer, verdicts: answer.verdicts.map((v) => (/^Defect [2-6]$/.test(v.title) ? { ...v, verdict: "refuted" as const } : v)) });
+
   it("merges cross-batch finder duplicates, preserves dropped location in survivor evidence, and records duplicate outcome in verdicts", async () => {
     const f = setup({
       files: ["a.ts", "b.ts", "c.ts", "d.ts"],
+      onFind: fullFirst,
+      onVerify: oneOfSix,
       onReconcile: () => ({
         version: "reconcile-1",
         change_id: f.change.shortId,
@@ -397,7 +414,7 @@ describe("Lever 3: end-to-end post-verification causal reconciliation in runStag
         ],
       }),
     });
-    const r = await runStagedReview(f.args);
+    const r = await runStagedReview(perFile(f.args));
     expect(r.missing).toEqual([]);
     expect(f.openedRoles).toContain(RECONCILE_ROLE);
     expect(r.report.findings.map((item) => item.file_path)).toEqual(["a.ts", "c.ts", "d.ts"]);
@@ -415,9 +432,11 @@ describe("Lever 3: end-to-end post-verification causal reconciliation in runStag
     const f = setup({
       files: ["a.ts", "b.ts", "c.ts", "d.ts"],
       onFind: (answer, unit) => {
-        if (unit.files[0] === "a.ts") answer.candidates = [];
+        // With the suspect on a.ts these fill the first batch.
+        if (unit.files[0] === "a.ts") answer.candidates = sixOn("a.ts").slice(1);
         return answer;
       },
+      onVerify: oneOfSix,
       onReconcile: () => ({
         version: "reconcile-1",
         change_id: f.change.shortId,
@@ -430,7 +449,7 @@ describe("Lever 3: end-to-end post-verification causal reconciliation in runStag
       }),
     });
     f.scan.candidates.push(scanner("a.ts", "c1"));
-    const r = await runStagedReview(f.args);
+    const r = await runStagedReview(perFile(f.args));
     expect(r.missing).toEqual([]);
     expect(r.required).toBe(1);
     expect(r.disposed).toBe(1);
@@ -444,13 +463,15 @@ describe("Lever 3: end-to-end post-verification causal reconciliation in runStag
   it("triggers reconciliation for cross-batch doc-to-code findings even with only 2 total findings", async () => {
     const f = setup({
       files: ["app.ts", "README.md"],
+      onFind: fullFirst,
+      onVerify: oneOfSix,
       onReconcile: () => ({
         version: "reconcile-1",
         change_id: f.change.shortId,
         merges: [{ keep: "k1", drop: "k1001", reason: "Doc finding restates the code defect in app.ts." }],
       }),
     });
-    const r = await runStagedReview(f.args);
+    const r = await runStagedReview(perFile(f.args));
     expect(r.missing).toEqual([]);
     expect(f.openedRoles).toContain(RECONCILE_ROLE);
     expect(r.report.findings.map((item) => item.file_path)).toEqual(["app.ts"]);
@@ -459,19 +480,25 @@ describe("Lever 3: end-to-end post-verification causal reconciliation in runStag
   });
 
   it("skips reconciliation when fewer than 2 batches or fewer than 4 code-only items", async () => {
-    const f = setup({ files: ["a.ts", "b.ts"] });
-    const r = await runStagedReview(f.args);
-    expect(r.missing).toEqual([]);
-    expect(f.openedRoles).not.toContain(RECONCILE_ROLE);
-    expect(r.report.findings).toHaveLength(2);
+    const twoItems = setup({ files: ["a.ts", "b.ts"], onFind: fullFirst, onVerify: oneOfSix });
+    const oneBatch = setup({ files: ["a.ts", "b.ts", "c.ts", "d.ts"] });
+    for (const [f, verifiers, found] of [[twoItems, 2, 2], [oneBatch, 1, 4]] as const) {
+      const r = await runStagedReview(perFile(f.args));
+      expect(r.missing).toEqual([]);
+      expect(f.openedRoles.filter((role) => role.startsWith("verifier:"))).toHaveLength(verifiers);
+      expect(f.openedRoles).not.toContain(RECONCILE_ROLE);
+      expect(r.report.findings).toHaveLength(found);
+    }
   });
 
   it("fails open on invalid JSON from the reconciler without marking the review incomplete", async () => {
     const f = setup({
       files: ["a.ts", "b.ts", "c.ts", "d.ts"],
+      onFind: fullFirst,
+      onVerify: oneOfSix,
       onReconcile: () => "this is not valid json at all",
     });
-    const r = await runStagedReview(f.args);
+    const r = await runStagedReview(perFile(f.args));
     expect(r.missing).toEqual([]);
     expect(r.report.verdict).toBe("passed");
     expect(r.report.findings).toHaveLength(4);
@@ -479,10 +506,12 @@ describe("Lever 3: end-to-end post-verification causal reconciliation in runStag
   });
 
   it("fails open when the reconciler throws or times out without setting timedOut or incomplete", async () => {
-    const f = setup({ files: ["a.ts", "b.ts", "c.ts", "d.ts"] });
+    const f = setup({ files: ["a.ts", "b.ts", "c.ts", "d.ts"], onFind: fullFirst, onVerify: oneOfSix });
     const baseOpen = f.args.openSession;
+    let reconcilers = 0;
     f.args.openSession = (role) => {
       if (role === RECONCILE_ROLE) {
+        reconcilers++;
         return {
           send: async () => ({
             finalText: "",
@@ -497,7 +526,8 @@ describe("Lever 3: end-to-end post-verification causal reconciliation in runStag
       }
       return baseOpen(role);
     };
-    const r = await runStagedReview(f.args);
+    const r = await runStagedReview(perFile(f.args));
+    expect(reconcilers).toBe(1);
     expect(r.missing).toEqual([]);
     expect(r.causes).toEqual([]);
     expect(r.report.verdict).toBe("passed");
@@ -512,6 +542,7 @@ describe("Lever 3: end-to-end post-verification causal reconciliation in runStag
           answer.candidates = [
             { ...candidate("a.ts", "Bug 1"), line_number: 1, evidence: [{ file_path: "a.ts", line_number: 1, quote: "unsafe operation" }] },
             { ...candidate("a.ts", "Bug 2"), line_number: 10, evidence: [{ file_path: "a.ts", line_number: 10, quote: "unsafe operation" }] },
+            ...sixOn("a.ts").slice(2),
           ];
         }
         return answer;
@@ -521,7 +552,7 @@ describe("Lever 3: end-to-end post-verification causal reconciliation in runStag
           const c = batch.candidates.find((item) => item.id === v.id)!;
           if (c.kind === "finder") v.line_number = c.candidate.line_number;
         }
-        return answer;
+        return oneOfSix(answer);
       },
       onReconcile: () => ({
         version: "reconcile-1",
@@ -535,7 +566,7 @@ describe("Lever 3: end-to-end post-verification causal reconciliation in runStag
       path: "a.ts",
       text: "diff --git a/a.ts b/a.ts\n@@ -1 +1 @@\n-old\n+unsafe operation\n@@ -10 +10 @@\n-old\n+unsafe operation\n",
     };
-    const r = await runStagedReview(f.args);
+    const r = await runStagedReview(perFile(f.args));
     expect(r.missing).toEqual([]);
     const survivor = r.report.findings.find((item) => item.file_path === "a.ts" && item.line_number === 1)!;
     expect(survivor.evidence).toBeUndefined();
@@ -555,7 +586,7 @@ describe("Lever 3: end-to-end post-verification causal reconciliation in runStag
       },
     });
     const r = await runStagedReview(f.args);
-    expect(f.openedRoles.filter((role) => role.startsWith("verifier:"))).toEqual(["verifier:u1:1"]);
+    expect(f.openedRoles.filter((role) => role.startsWith("verifier:"))).toEqual(["verifier:1"]);
     expect(r.missing).toEqual([]);
     expect(r.causes).toEqual([]);
     expect(r.report.findings).toHaveLength(1);
@@ -593,7 +624,7 @@ describe("Lever 3: end-to-end post-verification causal reconciliation in runStag
       };
     };
     const r = await runStagedReview(f.args);
-    expect(f.openedRoles.filter((role) => role.startsWith("verifier:"))).toEqual(["verifier:u1:1"]);
+    expect(f.openedRoles.filter((role) => role.startsWith("verifier:"))).toEqual(["verifier:1"]);
     expect(r.missing).toEqual([]);
     expect(r.causes).toEqual([]);
     expect(r.report.findings).toHaveLength(1);

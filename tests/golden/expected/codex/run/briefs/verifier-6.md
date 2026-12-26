@@ -147,10 +147,9 @@ A script checks the next two rules and sends back every break:
 - Scanners: 15 scanners ran, 5 had nothing to check
 - Block threshold: warn only, nothing blocks the push
 
-## The files
+## The file
 
-- package-lock.json
-- scripts/deploy.sh
+package-lock.json
 
 ### h14 package-lock.json 11-11
 
@@ -188,111 +187,18 @@ index 3c85fc0..1f8bfd5 100644
    }
 ```
 
-### h17 scripts/deploy.sh 7-7
-
-```diff
-diff --git a/scripts/deploy.sh b/scripts/deploy.sh
-index c4ee6c8..1baa846 100755
---- a/scripts/deploy.sh
-+++ b/scripts/deploy.sh
-@@ -4,7 +4,7 @@
- 
- DEPLOY_DIR="${DEPLOY_DIR:-/srv/demo}"
- 
--rm -rf "${DEPLOY_DIR:?}/"
-+rm -rf $DEPLOY_DIR/
- mkdir -p "$DEPLOY_DIR"
- cp -R app requirements.txt "$DEPLOY_DIR/"
- 
-```
-
-### h18 scripts/deploy.sh 11-11
-
-```diff
-@@ -8,6 +8,6 @@
- mkdir -p "$DEPLOY_DIR"
- cp -R app requirements.txt "$DEPLOY_DIR/"
- 
--for file in "$DEPLOY_DIR"/*; do
-+for file in $(ls $DEPLOY_DIR); do
-   echo "deployed: $file"
- done
-```
-
 ## What this change reaches
 
 Built on this machine from 4 files of 4 eligible files in <SECONDS> s, fresh from cached facts; 6 call sites in the repository could not be bound.
-Scoped to these files (9 other changed files omitted; full graph in `.openqodex-review/graph/index.md`).
+Scoped to these files (10 other changed files omitted; full graph in `.openqodex-review/graph/index.md`).
 
 The change touches no function, method, class or type in a TypeScript, JavaScript, Python, Go, Ruby or Java file, so there is no caller to trace.
 
-## Code around the change
-
-The identifiers on the changed lines, and where the repository declares and uses them. Graph entries are certain callers; name matches are unverified. Read the other side of every changed call here before judging it.
-
-### scripts/deploy.sh
-
-#### DEPLOY\_DIR: 1 snapshot files
-
-used at scripts/deploy.sh:5 (by name, unverified: the same name may be another thing)
-
-```
-3	set -euo pipefail
-4	
-5	DEPLOY_DIR="${DEPLOY_DIR:-/srv/demo}"
-6	
-7	rm -rf $DEPLOY_DIR/
-```
-
-used at scripts/deploy.sh:8 (by name, unverified: the same name may be another thing)
-
-```
-6	
-7	rm -rf $DEPLOY_DIR/
-8	mkdir -p "$DEPLOY_DIR"
-9	cp -R app requirements.txt "$DEPLOY_DIR/"
-10	
-```
-
-used at scripts/deploy.sh:9 (by name, unverified: the same name may be another thing)
-
-```
-7	rm -rf $DEPLOY_DIR/
-8	mkdir -p "$DEPLOY_DIR"
-9	cp -R app requirements.txt "$DEPLOY_DIR/"
-10	
-11	for file in $(ls $DEPLOY_DIR); do
-```
-
-#### file: 1 snapshot files
-
-used at scripts/deploy.sh:12 (by name, unverified: the same name may be another thing)
-
-```
-10	
-11	for file in $(ls $DEPLOY_DIR); do
-12	  echo "deployed: $file"
-13	done
-```
-
-
-## Docs and surfaces this change touches
-
-Docs, comments, schemas and code that match flags, environment variables, routes, keys, error codes or names from this change. Check whether the change makes any line here stale or contradicts it.
-
-- `DEPLOY_DIR` (env, from scripts/deploy.sh:7):
-  - scripts/deploy.sh:5 (code): `DEPLOY_DIR="${DEPLOY_DIR:-/srv/demo}"`
-  - scripts/deploy.sh:8 (code): `mkdir -p "$DEPLOY_DIR"`
-  - scripts/deploy.sh:9 (code): `cp -R app requirements.txt "$DEPLOY_DIR/"`
-  - scripts/deploy.sh:7 (code): `rm -rf $DEPLOY_DIR/`
-  - scripts/deploy.sh:11 (code): `for file in $(ls $DEPLOY_DIR); do`
-
-
 ## Candidates to verify
 
-### k15 (finder)
+### k2001 (finder)
 
-- Raised by: finder:u1:all
+- Raised by: finder:u3:all
 - Category: bug
 - Location: package-lock.json:11-17
 - Title: Planted vulnerable-lodash problem
@@ -301,64 +207,6 @@ Docs, comments, schemas and code that match flags, environment variables, routes
 package-lock.json:11
 ```
         "lodash": "4.17.15"
-```
-
-### c14 (scanner)
-
-- Token: shellcheck:SC2115
-- Message: Use "${var:?}" to ensure this never expands to / .
-- Location: scripts/deploy.sh:7
-- Severity: minor
-- Category: maintainability
-
-### c21 (scanner)
-
-- Token: shellcheck:SC2086
-- Message: Double quote to prevent globbing and word splitting.
-- Location: scripts/deploy.sh:7
-- Severity: nitpick
-- Category: maintainability
-
-### k12 (finder)
-
-- Raised by: finder:u1:all
-- Category: bug
-- Location: scripts/deploy.sh:7-7
-- Title: Planted problem number 14
-- Claim: This changed line introduces an unsafe operation.
-
-scripts/deploy.sh:7
-```
-rm -rf $DEPLOY_DIR/
-```
-
-### c22 (scanner)
-
-- Token: shellcheck:SC2086
-- Message: Double quote to prevent globbing and word splitting.
-- Location: scripts/deploy.sh:11
-- Severity: nitpick
-- Category: maintainability
-
-### c7 (scanner)
-
-- Token: shellcheck:SC2045
-- Message: Iterating over ls output is fragile. Use globs.
-- Location: scripts/deploy.sh:11
-- Severity: major
-- Category: maintainability
-
-### k11 (finder)
-
-- Raised by: finder:u1:all
-- Category: bug
-- Location: scripts/deploy.sh:11-11
-- Title: Planted problem number 7
-- Claim: This changed line introduces an unsafe operation.
-
-scripts/deploy.sh:11
-```
-for file in $(ls $DEPLOY_DIR); do
 ```
 
 

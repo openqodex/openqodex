@@ -25,7 +25,8 @@ import { DiffStore, buildFindBrief, buildVerifyBrief, cleanupDiffs, readCoverage
 import type { FindAnswer, HunkRef, ReviewUnit, VerifyBatch } from "@openqodex/core";
 import { makeLineSet } from "../../../tests/line-set.mjs";
 import { jsonDigest, storeSections } from "../src/digest.js";
-import { MAX_BRIEF_BYTES, citedDigest, longestBrief, obligations, unitsOf } from "../src/units.js";
+import { MAX_BRIEF_BYTES, citedDigest, obligations } from "../src/units.js";
+import { unitsOf } from "./units-of.js";
 import { runStagedReview } from "../src/stages.js";
 import { fragmentSnapshotText } from "../src/line-fragments.js";
 import { expectLinearRepeated, growthTests, repeatedCpuMs } from "../../graph/src/test-timing.js";
@@ -183,7 +184,7 @@ it("plans every store page so that both finder briefs fit, the longer contracts 
   // As in a real review, the contracts pass carries its own callers block,
   // so its brief is longer than the local one by more than its pass text.
   const find = (unit: ReviewUnit, pass: import("@openqodex/core").FindPass) => buildFindBrief({ ...shared, neighbourhoodBlock: pass === "all" || pass === "contracts" ? "caller of a changed declaration\n".repeat(400) : "" }, unit, pass);
-  const units = unitsOf(f.change, obligations(f.change, fragmentSnapshotText(f.dir)), (unit, both) => longestBrief(unit, find, both));
+  const units = unitsOf(f.change, obligations(f.change, fragmentSnapshotText(f.dir)), (unit) => find(unit, "all").text);
   expect(units.length).toBeGreaterThan(1);
   expect(units.every((u) => u.digest?.kind === "store")).toBe(true);
   // The pages are packed to the bound, so the merged brief with callers decides.

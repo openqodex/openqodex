@@ -63,7 +63,8 @@ import { reviewerError } from "../src/agents/driver.js";
 import type { ReviewerDriver, Turn } from "../src/agents/driver.js";
 import { removeTempDirs, tempDir } from "../../../tests/temp-dirs.mjs";
 import { git, SQL, write } from "./scope-fixture.js";
-import { candidate, cleanupFixtures, fixture, scanner, verdict } from "./staged-fixture.js";
+import { candidate, cleanupFixtures, fixture, scanner, sixOn, verdict } from "./staged-fixture.js";
+import { perFile } from "./units-of.js";
 
 afterAll(() => {
   cleanupFixtures();
@@ -79,15 +80,15 @@ type Brief = { unit?: ReviewUnit; batch?: VerifyBatch; pass?: string };
 // A session that waits (`hold`) answers once released or killed.
 // `edit` changes a verifier's good answer, by role; `extra` adds tool calls
 // to a session's answer, by role. `late`: the breach a session's driver
-// reports after its last answer, by role.
-function harness(first: (role: string) => Turn | "hold" | undefined, opts: { traced?: boolean; files?: string[]; edit?: (role: string, answer: VerifyAnswer) => void; extra?: (role: string) => Turn["calls"]; late?: (role: string) => string | null } = {}) {
+// reports after its last answer, by role. `raise`: what a finder raises on a file.
+function harness(first: (role: string) => Turn | "hold" | undefined, opts: { traced?: boolean; files?: string[]; raise?: typeof sixOn; edit?: (role: string, answer: VerifyAnswer) => void; extra?: (role: string) => Turn["calls"]; late?: (role: string) => string | null } = {}) {
   const f = fixture(opts.files);
   const started: string[] = [];
   const killed: string[] = [];
   const releases: (() => void)[] = [];
   const good = (brief: Brief, role: string): Turn => {
     if (brief.unit) {
-      const answer: FindAnswer = { version: "find-3", change_id: f.change.id, unit: brief.unit.id, examined: brief.unit.hunks.map((h) => h.id), summary: "The operation changed.", candidates: brief.pass === "all" || brief.pass === "local" ? [candidate(brief.unit.files[0]!)] : [] };
+      const answer: FindAnswer = { version: "find-3", change_id: f.change.id, unit: brief.unit.id, examined: brief.unit.hunks.map((h) => h.id), summary: "The operation changed.", candidates: brief.pass === "all" || brief.pass === "local" ? (opts.raise ?? ((file) => [candidate(file)]))(brief.unit.files[0]!) : [] };
       return answerTurn(answer);
     }
     const answer: VerifyAnswer = { version: "verify-1", change_id: f.change.id, verdicts: brief.batch!.candidates.map((c) => verdict(c)) };
@@ -127,7 +128,7 @@ const SEARCH = "the reviewer used a tool it was not given (search_web)";
 
 it("T18. a finder's first attempt breaches: no retry, siblings killed, no verifier, the breach is missing work", async () => {
   const h = harness((role) => role === "finder:u1:all" ? failTurn(SEARCH) : role.startsWith("finder:") ? "hold" : undefined, { files: ["a.txt", "b.txt", "c.txt", "d.txt"] });
-  const r = await runStagedReview(h.args);
+  const r = await runStagedReview(perFile(h.args));
   expect(h.started).not.toContain("finder:u1:all:retry1");
   expect(h.started.some((role) => role.startsWith("verifier:"))).toBe(false);
   // The three other finders were live when the breach came back.
@@ -139,13 +140,13 @@ it("T18. a finder's first attempt breaches: no retry, siblings killed, no verifi
 });
 
 it("T19. a verifier's first attempt breaches: no retry, live verifiers killed, no later verifier starts", async () => {
-  // Four files with pool size 3: three verifiers live at once, fourth never starts.
-  const h = harness((role) => role === "verifier:u1:1" ? failTurn("the reviewer read outside the snapshot (/etc/passwd, outside the review copy)") : role.startsWith("verifier:") ? "hold" : undefined, { files: ["a.txt", "b.txt", "c.txt", "d.txt"] });
+  // Four full batches with pool size 3: three verifiers live at once, fourth never starts.
+  const h = harness((role) => role === "verifier:1" ? failTurn("the reviewer read outside the snapshot (/etc/passwd, outside the review copy)") : role.startsWith("verifier:") ? "hold" : undefined, { files: ["a.txt", "b.txt", "c.txt", "d.txt"], raise: sixOn });
   h.args.sessionConcurrency = 3;
-  const r = await runStagedReview(h.args);
-  expect(h.started).not.toContain("verifier:u1:1:retry1");
+  const r = await runStagedReview(perFile(h.args));
+  expect(h.started).not.toContain("verifier:1:retry1");
   const verifiers = h.started.filter((role) => role.startsWith("verifier:"));
-  expect(verifiers).toContain("verifier:u1:1");
+  expect(verifiers).toContain("verifier:1");
   expect(verifiers.length).toBeLessThanOrEqual(3);
   expect(h.killed.some((role) => role.startsWith("verifier:") || role.startsWith("finder:"))).toBe(true);
   expect(r.missing[0]).toBe("the reviewer read outside the snapshot (/etc/passwd, outside the review copy)");
@@ -209,9 +210,9 @@ it("8. an assembly correction that reads outside stops the review, and the verdi
 
 it("9. a verifier that breaches after its last answer halts the review, and none of its verdicts counts", async () => {
   const late = "the reviewer used a tool it was not given (run_command)";
-  const h = harness(() => undefined, { files: ["a.txt"], late: (role) => (role === "verifier:u1:1" ? late : null) });
+  const h = harness(() => undefined, { files: ["a.txt"], late: (role) => (role === "verifier:1" ? late : null) });
   const r = await runStagedReview(h.args);
-  expect(h.started).not.toContain("verifier:u1:1:retry1");
+  expect(h.started).not.toContain("verifier:1:retry1");
   expect(r.missing[0]).toBe(late);
   expect(r.causes[0]).toEqual({ cause: "boundary_breach" });
   expect(r.report.verdict).toBe("incomplete");
@@ -222,7 +223,7 @@ it("9. a verifier that breaches after its last answer halts the review, and none
 
 it("10. a late breach on a verifier that holds a scanner candidate ends the review incomplete, never a throw", async () => {
   const late = "the reviewer's output was not read to its end";
-  const h = harness(() => undefined, { files: ["a.txt"], late: (role) => (role === "verifier:u1:1" ? late : null) });
+  const h = harness(() => undefined, { files: ["a.txt"], late: (role) => (role === "verifier:1" ? late : null) });
   h.f.scan.candidates.push(scanner("a.txt"));
   const r = await runStagedReview(h.args);
   expect(r.missing[0]).toBe(late);

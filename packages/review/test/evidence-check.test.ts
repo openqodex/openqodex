@@ -35,7 +35,8 @@ import { modelSession } from "../src/model-loop.js";
 import type { ModelReviewer } from "../src/reviewer.js";
 import { runStagedReview } from "../src/stages.js";
 import type { StagedArgs } from "../src/stages.js";
-import { hunkRefs, obligations, unitsOf } from "../src/units.js";
+import { hunkRefs, obligations } from "../src/units.js";
+import { unitsOf } from "./units-of.js";
 import { snapshotText, lineCounter } from "../src/snapshot.js";
 import { cleanupFixtures, candidate, fixture, reply, scanner, verdict } from "./staged-fixture.js";
 
@@ -175,7 +176,7 @@ it.each([
   ["title", "em dash", `Unsafe ${String.fromCharCode(0x2014)} input`, "em dash"],
   ["title", "line break", "Unsafe\n## Forged heading", "control character"],
 ])("rejects a finder %s with %s", (field, _name, text, error) => {
-  const { change, dir } = fixture();
+  const { change, dir } = fixture(["a.txt"]);
   const unit = unitsOf(change, hunkRefs(change))[0]!;
   const out = checkFindAnswer({ version: "find-3", change_id: change.id, unit: unit.id, examined: ["h1"], candidates: [{ ...candidate("a.txt"), [field]: text }] }, unit, change, snapshotText(dir));
   expect(out.errors.join(" ")).toContain(`candidates[0].${field}`);
@@ -185,7 +186,7 @@ it.each([
   ["three sentences", "One. Two. Three.", "candidates[0].claim: has 3 sentences; the limit is 2"],
   ["long sentence", Array(21).fill("word").join(" "), "candidates[0].claim: sentence 1 has 21 words; the limit is 20"],
 ])("accepts a finder claim with %s and only notes it", (_name, claim, note) => {
-  const { change, dir } = fixture();
+  const { change, dir } = fixture(["a.txt"]);
   const unit = unitsOf(change, hunkRefs(change))[0]!;
   const out = checkFindAnswer({ version: "find-3", change_id: change.id, unit: unit.id, examined: ["h1"], candidates: [{ ...candidate("a.txt"), claim }] }, unit, change, snapshotText(dir));
   expect(out.errors).toEqual([]);

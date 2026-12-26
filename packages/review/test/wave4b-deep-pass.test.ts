@@ -19,6 +19,7 @@ import type { StagedArgs, StagedCheckpointData } from "../src/stages.js";
 import { fixtureModel } from "./fixture-model.js";
 import { git } from "./repos.js";
 import { cleanupFixtures, candidate, fixture, reply, verdict } from "./staged-fixture.js";
+import { perFile } from "./units-of.js";
 import { removeTempDirs, tempDir } from "../../../tests/temp-dirs.mjs";
 
 afterAll(() => {
@@ -150,7 +151,7 @@ describe("shouldRunDeepPass", () => {
     ...extra,
   });
 
-  it("skips docs, config, lock, style, markup, dotfiles, digests, and exempt-only units", () => {
+  it("skips units of docs, lockfiles, build files and tests, digests, and exempt-only units", () => {
     const skippedFiles = [
       "README.md",
       "docs/guide.markdown",
@@ -167,10 +168,6 @@ describe("shouldRunDeepPass", () => {
       "pnpm-lock.yaml",
       "Cargo.lock",
       "logo.svg",
-      "styles/main.css",
-      "styles/main.scss",
-      "styles/main.less",
-      "index.html",
       "pom.xml",
       "data.csv",
       ".env",
@@ -179,11 +176,18 @@ describe("shouldRunDeepPass", () => {
       ".editorconfig",
       "LICENSE",
       "LICENSE.md",
+      "Dockerfile",
+      "infra/main.tf",
+      "infra/vars.hcl",
+      "scripts/ci.sh",
+      "scripts/ci.bash",
+      "src/app.test.ts",
+      "test/app.exs",
     ];
     for (const file of skippedFiles) {
       expect(shouldRunDeepPass(unitOf([file])), file).toBe(false);
     }
-    expect(shouldRunDeepPass(unitOf(["README.md", "package.json", "styles.css"]))).toBe(false);
+    expect(shouldRunDeepPass(unitOf(["README.md", "package.json", "src/app.test.ts"]))).toBe(false);
     expect(
       shouldRunDeepPass(
         unitOf(["src/app.ts"], {
@@ -201,11 +205,10 @@ describe("shouldRunDeepPass", () => {
     ).toBe(false);
   });
 
-  it("runs on real code files, test files, extensionless scripts, and mixed units containing code", () => {
+  it("runs on source files, styles and pages included, extensionless scripts, and mixed units holding source", () => {
     const codeFiles = [
       "src/app.ts",
       "src/app.tsx",
-      "src/app.test.ts",
       "lib/util.js",
       "lib/util.jsx",
       "lib/util.mjs",
@@ -228,15 +231,10 @@ describe("shouldRunDeepPass", () => {
       "Sources/App.swift",
       "src/App.scala",
       "migrations/001.sql",
-      "scripts/ci.sh",
-      "scripts/ci.bash",
-      "infra/main.tf",
-      "infra/vars.hcl",
       "src/App.vue",
       "src/App.svelte",
       "src/Page.astro",
       "lib/app.ex",
-      "test/app.exs",
       "src/app.erl",
       "src/core.clj",
       "lib/main.dart",
@@ -250,7 +248,10 @@ describe("shouldRunDeepPass", () => {
       "src/main.mli",
       "src/Main.hs",
       "scripts/deploy",
-      "Dockerfile",
+      "styles/main.css",
+      "styles/main.scss",
+      "styles/main.less",
+      "index.html",
     ];
     for (const file of codeFiles) {
       expect(shouldRunDeepPass(unitOf([file])), file).toBe(true);
@@ -380,7 +381,7 @@ describe("Wave 4B selective deep pass in runStagedReview", () => {
     expect(r.missing).toEqual([]);
     expect(r.causes).toEqual([]);
     expect(r.report.verdict).toBe("passed");
-    expect(r.sessions.map((s) => s.role)).toEqual(["finder:u1:all", "finder:u1:deep", "verifier:u1:1"]);
+    expect(r.sessions.map((s) => s.role)).toEqual(["finder:u1:all", "finder:u1:deep", "verifier:1"]);
 
     const deepBrief = f.seenFindBriefs.find((b) => b.pass === "deep");
     expect(deepBrief).toBeDefined();
@@ -439,7 +440,7 @@ describe("Wave 4B selective deep pass in runStagedReview", () => {
     const f = setup({ files: ["app.ts"], deadlineMs: 2 * DEEP_PASS_MIN_REMAINING_MS - 10_000 });
     const r = await runStagedReview(f.args);
     expect(r.missing).toEqual([]);
-    expect(r.sessions.map((s) => s.role)).toEqual(["finder:u1:all", "verifier:u1:1"]);
+    expect(r.sessions.map((s) => s.role)).toEqual(["finder:u1:all", "verifier:1"]);
     expect(f.openedRoles).not.toContain("finder:u1:deep");
   });
 
@@ -447,7 +448,7 @@ describe("Wave 4B selective deep pass in runStagedReview", () => {
     const f = setup({ files: ["README.md"], deadlineMs: 600_000 });
     const r = await runStagedReview(f.args);
     expect(r.missing).toEqual([]);
-    expect(r.sessions.map((s) => s.role)).toEqual(["finder:u1:all", "verifier:u1:1"]);
+    expect(r.sessions.map((s) => s.role)).toEqual(["finder:u1:all", "verifier:1"]);
     expect(f.openedRoles).not.toContain("finder:u1:deep");
   });
 
@@ -519,7 +520,7 @@ describe("Wave 4B selective deep pass in runStagedReview", () => {
     expect(r2.missing).toEqual([]);
     expect(r2.report.findings).toHaveLength(2);
     expect(f2.openedRoles).toEqual([]);
-    expect(r2.sessions.map((s) => s.role)).toEqual(["finder:u1:all", "finder:u1:deep", "verifier:u1:1"]);
+    expect(r2.sessions.map((s) => s.role)).toEqual(["finder:u1:all", "finder:u1:deep", "verifier:1"]);
     // Touch disk check just to ensure snapshot dir stayed valid.
     writeFileSync(join(f1.dir, ".noop"), "");
   });
@@ -542,9 +543,8 @@ describe("Wave 4B selective deep pass in runStagedReview", () => {
       },
     });
     advanceFn = f.advance;
-    // Force two distinct units so u2 waits behind u1 in the single-worker pool.
-    f.args.maxUnitBytes = 1;
-    const r = await runStagedReview(f.args);
+    // Two units, so u2 waits behind u1 in the single-worker pool.
+    const r = await runStagedReview(perFile(f.args));
     expect(r.missing).toEqual([]);
     expect(r.causes).toEqual([]);
     expect(r.report.verdict).toBe("passed");
@@ -563,8 +563,7 @@ describe("Wave 4B selective deep pass in runStagedReview", () => {
         authorize: ({ reviewer }) => !reviewer.endsWith(":deep"),
       },
     });
-    f.args.maxUnitBytes = 1;
-    const r = await runStagedReview(f.args);
+    const r = await runStagedReview(perFile(f.args));
     expect(r.missing).toEqual([]);
     expect(r.causes).toEqual([]);
     expect(r.report.verdict).toBe("passed");
@@ -663,8 +662,8 @@ describe("Wave 4B selective deep pass in runStagedReview", () => {
       expect(r.causes, label).toEqual([]);
       expect(r.report.verdict, label).toBe("passed");
       expect(r.report.findings, label).toHaveLength(1);
-      expect(f.openedRoles, label).toEqual(["finder:u1:all", "verifier:u1:1"]);
-      expect(r.sessions.map((s) => s.role), label).toEqual(["finder:u1:all", "verifier:u1:1"]);
+      expect(f.openedRoles, label).toEqual(["finder:u1:all", "verifier:1"]);
+      expect(r.sessions.map((s) => s.role), label).toEqual(["finder:u1:all", "verifier:1"]);
       expect(f.openedRoles.some((role) => role.endsWith(":deep")), label).toBe(false);
     }
   });
@@ -706,8 +705,8 @@ describe("Wave 4B selective deep pass in runStagedReview", () => {
     };
     const rStdFromDeep = await runStagedReview(sFromDeep.args);
     expect(rStdFromDeep.missing).toEqual([]);
-    expect(sFromDeep.openedRoles).toEqual(["verifier:u1:1"]);
-    expect(rStdFromDeep.sessions.map((s) => s.role)).toEqual(["finder:u1:all", "verifier:u1:1"]);
+    expect(sFromDeep.openedRoles).toEqual(["verifier:1"]);
+    expect(rStdFromDeep.sessions.map((s) => s.role)).toEqual(["finder:u1:all", "verifier:1"]);
     expect(rStdFromDeep.report.findings.map((finding) => finding.title)).toEqual(["Unsafe operation"]);
 
     // 2. Deep on -> deep off when Pass 2 added zero candidates:
@@ -734,7 +733,7 @@ describe("Wave 4B selective deep pass in runStagedReview", () => {
     const rStdMatch = await runStagedReview(sMatchHash.args);
     expect(rStdMatch.missing).toEqual([]);
     expect(sMatchHash.openedRoles).toEqual([]);
-    expect(rStdMatch.sessions.map((s) => s.role)).toEqual(["finder:u1:all", "verifier:u1:1"]);
+    expect(rStdMatch.sessions.map((s) => s.role)).toEqual(["finder:u1:all", "verifier:1"]);
     expect(rStdMatch.report.findings).toHaveLength(1);
 
     // 3. Deep off -> deep on:
@@ -767,7 +766,7 @@ describe("Wave 4B selective deep pass in runStagedReview", () => {
     };
     const rDeepNew = await runStagedReview(dFromStdNew.args);
     expect(rDeepNew.missing).toEqual([]);
-    expect(dFromStdNew.openedRoles).toEqual(["finder:u1:deep", "verifier:u1:1"]);
+    expect(dFromStdNew.openedRoles).toEqual(["finder:u1:deep", "verifier:1"]);
     expect(rDeepNew.report.findings.map((finding) => finding.title)).toContain("Fresh deep after standard");
 
     const dFromStdSame = setup({ files: ["app.ts"], deep: true });
@@ -955,7 +954,7 @@ describe("optional-pass budget refusals and second-reviewer gate in reviewChange
         secondReviewer: second,
         budget: {
           deadlineMs: 120_000,
-          authorize: ({ reviewer }) => reviewer !== "verifier:u1:1",
+          authorize: ({ reviewer }) => reviewer !== "verifier:1",
         },
       },
     );

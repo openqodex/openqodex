@@ -10,7 +10,8 @@ import { buildFindBrief, buildVerifyBrief } from "@openqodex/core";
 import type { HunkRef, ReviewUnit } from "@openqodex/core";
 import { makeLineSet } from "../../../tests/line-set.mjs";
 import { jsonDigest, recognise, storeDigest } from "../src/digest.js";
-import { MAX_BRIEF_BYTES, obligations, unitsOf } from "../src/units.js";
+import { MAX_BRIEF_BYTES, obligations } from "../src/units.js";
+import { unitsOf } from "./units-of.js";
 import { cleanupFixtures, fixture, candidate } from "./staged-fixture.js";
 
 afterAll(cleanupFixtures);

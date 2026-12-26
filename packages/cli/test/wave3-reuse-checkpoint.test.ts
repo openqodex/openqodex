@@ -334,9 +334,9 @@ describe("Wave 3.2b: --reuse, --fresh, and cross-run finding diffs", () => {
   }, 60_000);
 
   it("saves mid-review checkpoint on incomplete staged run, resumes on re-run, deletes on complete, and resets+re-saves with --fresh", async () => {
-    // Make two large-enough files (~45 KB each) so staged review splits them into 2 units (u1 and u2).
-    writeFileSync(join(s.repo, "a.ts"), `${Array.from({ length: 700 }, (_, i) => `export const a_${i} = "${"x".repeat(55)}";`).join("\n")}\n`);
-    writeFileSync(join(s.repo, "b.ts"), `${Array.from({ length: 700 }, (_, i) => `export const b_${i} = "${"y".repeat(55)}";`).join("\n")}\n`);
+    // Two files of ~12 KB, too much for one unit: a.ts is u1 and b.ts is u2.
+    writeFileSync(join(s.repo, "a.ts"), `${Array.from({ length: 150 }, (_, i) => `export const a_${i} = "${"x".repeat(55)}";`).join("\n")}\n`);
+    writeFileSync(join(s.repo, "b.ts"), `${Array.from({ length: 150 }, (_, i) => `export const b_${i} = "${"y".repeat(55)}";`).join("\n")}\n`);
 
     const { global } = parseFlags(["--cwd", s.repo, "--no-color", "--no-install"], {});
 
@@ -627,8 +627,8 @@ describe("Wave 3.2b: --reuse, --fresh, and cross-run finding diffs", () => {
         `version: 1\nreview:\n  deep: ${deep}\n  reviewers:\n    - tool: claude\n      model: opus\n      effort: medium\n`,
       );
     };
-    writeFileSync(join(s.repo, "a.ts"), `${Array.from({ length: 700 }, (_, i) => `export const a_${i} = "${"x".repeat(55)}";`).join("\n")}\n`);
-    writeFileSync(join(s.repo, "b.ts"), `${Array.from({ length: 700 }, (_, i) => `export const b_${i} = "${"y".repeat(55)}";`).join("\n")}\n`);
+    writeFileSync(join(s.repo, "a.ts"), `${Array.from({ length: 150 }, (_, i) => `export const a_${i} = "${"x".repeat(55)}";`).join("\n")}\n`);
+    writeFileSync(join(s.repo, "b.ts"), `${Array.from({ length: 150 }, (_, i) => `export const b_${i} = "${"y".repeat(55)}";`).join("\n")}\n`);
 
     const { global } = parseFlags(["--cwd", s.repo, "--no-color", "--no-install"], {});
 

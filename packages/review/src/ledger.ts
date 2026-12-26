@@ -40,8 +40,8 @@ export function createRunLedger(args: { read: FragmentRead; secrets: string[]; f
   };
 
   return {
-    plan(units: readonly ReviewUnit[], mode: string): void {
-      events.push({ at: "plan", units: units.map((u) => ({ id: u.id, files: u.files.map(clean), hunks: u.hunks.length, diffBytes: u.diffBytes })), mode });
+    plan(units: readonly ReviewUnit[], mode: string, coarse: readonly string[]): void {
+      events.push({ at: "plan", units: units.map((u) => ({ id: u.id, files: u.files.map(clean), hunks: u.hunks.length, diffBytes: u.diffBytes })), mode, ...(coarse.length > 0 ? { coarse: coarse.map(clean) } : {}) });
     },
 
     scannerRaised(c: Candidate, unit: string | null): void {

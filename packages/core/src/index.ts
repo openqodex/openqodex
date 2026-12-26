@@ -43,5 +43,6 @@ export * from "./instruction-files.js";
 export * from "./ledger.js";
 
 export { isShippedInstructionFile, stripInstructionSections } from "./instruction-sections.js";
-export { isGeneratedLockfilePath } from "./file-kinds.js";
+export { fileKind, isGeneratedLockfilePath, isTestFilePath } from "./file-kinds.js";
+export type { FileKind } from "./file-kinds.js";
 export { reviewSessionConcurrency, scannerConcurrency } from "./hardware.js";

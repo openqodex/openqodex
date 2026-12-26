@@ -17,6 +17,7 @@
 // project or of its language elsewhere not read, or a cut at it. The review's packet reads the uncut
 // lists from the graph, never from this summary.
 import { dirname } from "node:path";
+import { isTestFilePath } from "@openqodex/core";
 import type { Change, ImpactCut, ImpactEdge, ImpactKind, ImpactPath, ImpactSummary, ImpactSymbol, ImpactUnknown } from "@openqodex/core";
 import { langOf } from "./capture/inventory.js";
 import { frameworkImpact } from "./frameworks/impact.js";
@@ -35,10 +36,9 @@ const FAN_OUT_CUTS = 10; // capped dispatch sites named per symbol
 export const SUMMARY_CONSUMERS = 200; // consumers of a public name the summary keeps
 const NEAR_SHOWN = 40;
 
-const TEST_PATH = /(^|\/)(tests?|__tests__|spec|specs|testdata|fixtures?)\/|[._-](test|spec)\.[^/]+$|_test\.go$|(^|\/)test_[^/]+\.py$|_spec\.rb$|(Test|Tests|TestCase|IT|ITCase)\.java$|(^|\/)(Test|IT)[A-Z][^/]*\.java$/;
-
+// A test to the graph is what the shared file kinds call one.
 export function isTestPath(path: string): boolean {
-  return TEST_PATH.test(path);
+  return isTestFilePath(path);
 }
 
 // Folders between two files: 0 for the same folder.

@@ -4,6 +4,7 @@ import { DELIVERY_ROW_BYTES, deliveryRow, fragmentLabel, hunkFragmentLabel, line
 import type { ByteLine } from "./delivery.js";
 import { secretTexts } from "./redact.js";
 import { DiffReadLimit, diffEntry, diffHunks, diffIndex, diffText, removedRuns } from "./diff.js";
+import type { FileKind } from "./file-kinds.js";
 import { GLOBAL_CONFIDENCE_FLOOR, POSSIBLE_CONFIDENCE_FLOOR, scannerCategory } from "./finalize.js";
 import { redactSecrets, redactSecretsKeepingLines } from "./redact.js";
 import type { Change, Config, ContextItem, DeletionPoint, FindAnswer, FindPass, FindPrior, HunkRef, InstructionFile, ReviewUnit, RunTarget, ScanResult, SelectedLens, VerifyAnswer, VerifyCandidate } from "./types.js";
@@ -37,11 +38,11 @@ export type StagedBriefArgs = {
 // what is kept; finalize's floor applies to the verifier's confidence.
 export const FINDER_CONFIDENCE_FLOOR = POSSIBLE_CONFIDENCE_FLOOR;
 
-// One verifier batch: up to VERIFY_BATCH_SIZE candidates from one unit
-// (or from out-of-unit scanner findings), spanning one or more files.
+// One verifier batch: up to VERIFY_BATCH_SIZE candidates, whichever units
+// raised them, spanning one or more files.
 // The scheduler measures the full rendered brief and sets `shown` to the ids
 // it can carry. Other parts retain their tool-read headings.
-export type VerifyBatch = { file: string; files?: string[]; unit?: string; hunks: HunkRef[]; candidates: VerifyCandidate[]; shown?: string[]; digest?: ReviewUnit["digest"]; citedText?: string };
+export type VerifyBatch = { file: string; files?: string[]; hunks: HunkRef[]; candidates: VerifyCandidate[]; shown?: string[]; digest?: ReviewUnit["digest"]; citedText?: string };
 export const VERIFY_BATCH_SIZE = 6;
 
 const batchFiles = (batch: VerifyBatch): string[] => batch.files?.length ? batch.files : [batch.file];
@@ -83,13 +84,13 @@ export function buildFindBrief(args: StagedBriefArgs, unit: ReviewUnit, pass: Fi
     findWork(args.hasGraph === true, hasRepoRules),
     findAnswerBlock(),
     ...reviewBlocks(args, "find"),
-    ["## Your unit", "", `Unit: ${unit.id}`, "", ...unit.files.map((file) => `- ${file}`)].join("\n"),
+    unitBlock(unit),
     hunks.text,
     args.impactBlock ?? "",
     args.neighbourhoodBlock ?? "",
     args.surfaceBlock ?? "",
     lensBlock(args.lenses, false, true),
-    passBlock(pass, hasRepoRules, callers),
+    passBlock(pass, hasRepoRules, callers, unit.kind),
     unit.digest ? "A structural summary replaces the lines of a file a parser understood. Judge the shape, the values, the counts and the outliers, and open any range with your tools when the summary leaves a question open." : "",
     pass === "deep" ? priorBlock(prior, args.secrets) : "",
     findFields(args.change, unit, pass),
@@ -943,8 +944,22 @@ function priorBlock(prior: FindPrior | undefined, secrets: string[]): string {
   return lines.join("\n");
 }
 
+// The changed tests of a source unit are named only: their unit holds the diff.
+const unitBlock = ({ id, files, relatedTests = [] }: ReviewUnit): string => [
+  "## Your unit", "", `Unit: ${id}`, "",
+  ...files.map((file) => `- ${file}`),
+  ...(relatedTests.length > 0 ? ["", `Changed tests of this code, reviewed in another unit: ${relatedTests.join(", ")}. Open one when it answers a question.`] : []),
+].join("\n");
+
+// What goes wrong in a unit that holds no source.
+const KIND_QUESTIONS: Partial<Record<FileKind, string>> = {
+  test: "- This unit holds tests. Look for assertions that no longer check the behaviour, fixtures that no longer fit the code, and edits that hide a regression.",
+  docs: "- This unit holds docs or lockfiles. Look for claims the code contradicts, commands that no longer work, and a lockfile that no longer fits its manifest.",
+  build: "- This unit holds build and config files. Look for a broken build or deploy, and for dependencies that are missing, wrong or incompatible.",
+};
+
 // `callers`: the brief quotes the callers of the changed declarations.
-function passBlock(pass: FindPass, hasRepoRules: boolean, callers: boolean): string {
+function passBlock(pass: FindPass, hasRepoRules: boolean, callers: boolean, kind: FileKind = "source"): string {
   const conventionsLine = hasRepoRules
     ? "- Conventions: check explicit rules from the repository instructions and convention files. Skip naming, wording, style and test-coverage nits unless those files ask for them."
     : "- Conventions: skip naming, wording, style and test-coverage nits; focus on behaviour and contracts.";
@@ -980,6 +995,7 @@ function passBlock(pass: FindPass, hasRepoRules: boolean, callers: boolean): str
     "",
     `Pass: ${pass}`,
     "",
+    ...(KIND_QUESTIONS[kind] ? [KIND_QUESTIONS[kind]] : []),
     ...bullets,
     ...(pass === "deep" ? ["", "Pass 1 already read every hunk of this unit. Spend your budget strictly on checking the four blind spots above for genuinely new defects Pass 1 missed."] : []),
     ...(callers ? ["", 'Then read "Callers of the changed declarations". It quotes the code at each caller: check that each still fits the change.'] : []),

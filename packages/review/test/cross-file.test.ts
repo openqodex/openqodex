@@ -277,8 +277,8 @@ describe("cross-file evidence in the staged review", () => {
     expect(contracts).toContain("src/greet.ts:4");
     expect(around).not.toContain("src/greet.ts:4");
 
-    // Multi-unit PR: force two separate units via two large changed files and verify each unit's impactBlock is scoped.
-    const filler = (tag: string) => Array.from({ length: 1800 }, (_, i) => `export const ${tag}_${i} = "${"x".repeat(70)}";`).join("\n");
+    // Multi-unit PR: two changed files too long to share a unit. Verify each unit's impactBlock is scoped.
+    const filler = (tag: string) => Array.from({ length: 60 }, (_, i) => `export const ${tag}_${i} = "${"x".repeat(70)}";`).join("\n");
     const base: Record<string, string> = {
       "src/alpha.ts": `export function alphaFn(): number { return 1; }\n${filler("a")}\n`,
       "src/beta.ts": `export function betaFn(): number { return 2; }\n${filler("b")}\n`,

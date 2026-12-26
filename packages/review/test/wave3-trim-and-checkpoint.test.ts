@@ -15,7 +15,7 @@ import {
 } from "../src/stages.js";
 import type { StagedArgs, StagedCheckpointData } from "../src/stages.js";
 import { MAX_BRIEF_BYTES, obligations } from "../src/units.js";
-import { candidate, cleanupFixtures, fixture, reply, verdict } from "./staged-fixture.js";
+import { candidate, cleanupFixtures, fixture, reply, sixOn, verdict } from "./staged-fixture.js";
 
 afterAll(cleanupFixtures);
 
@@ -180,6 +180,7 @@ describe("Wave 3.1b: verifier hunk trimming and mandatory deleted-evidence sizin
 
   it("treats distance === -1 deleted-evidence hunks as mandatory own parts and splits batches instead of silently dropping them", async () => {
     // Two candidates in one unit on normal-length multi-line hunks:
+    // (in a shell script: source would be cut into 14 KB parts)
     // - Candidate 1 (at line 1) cites a ~95 KB pure-deletion hunk (distance === -1).
     // - Candidate 2 (at line 30) is on a ~95 KB pure-addition hunk (distance === 0).
     // - Fixed instructions take ~95 KB.
@@ -195,29 +196,29 @@ describe("Wave 3.1b: verifier hunk trimming and mandatory deleted-evidence sizin
       if (answer.version === "find-3") {
         answer.candidates = [
           {
-            ...candidate("del.ts", "Guard removed"),
+            ...candidate("del.sh", "Guard removed"),
             line_number: 1,
-            evidence: [{ file_path: "del.ts", line_number: 2, quote: "removed_guard_0", removed: true as const }],
+            evidence: [{ file_path: "del.sh", line_number: 2, quote: "removed_guard_0", removed: true as const }],
           },
           {
-            ...candidate("del.ts", "Added handler issue"),
+            ...candidate("del.sh", "Added handler issue"),
             line_number: 30,
-            evidence: [{ file_path: "del.ts", line_number: 30, quote: "added_handler_0" }],
+            evidence: [{ file_path: "del.sh", line_number: 30, quote: "added_handler_0" }],
           },
         ];
       }
       return answer;
-    }, ["del.ts"]);
+    }, ["del.sh"]);
 
-    writeFileSync(join(f.dir, "del.ts"), `${fileLines.join("\n")}\n`);
+    writeFileSync(join(f.dir, "del.sh"), `${fileLines.join("\n")}\n`);
     f.change.coverage.set(
-      "del.ts",
+      "del.sh",
       makeLineSet([1, ...Array.from({ length: addedLines.length }, (_, i) => 30 + i)]),
     );
-    f.change.deletionPoints.set("del.ts", [{ after: 1, lines: removedLines.length, anchors: [1, 2] }]);
+    f.change.deletionPoints.set("del.sh", [{ after: 1, lines: removedLines.length, anchors: [1, 2] }]);
     f.change.diffs = [
       {
-        path: "del.ts",
+        path: "del.sh",
         text: [
           `@@ -1,${removedLines.length + 1} +1,1 @@`,
           " const anchor = 1;",
@@ -230,7 +231,7 @@ describe("Wave 3.1b: verifier hunk trimming and mandatory deleted-evidence sizin
     // Build real obligations and keep them in one unit so both candidates enter one addBatch([k1, k2]) call.
     const inv = obligations(f.change, fragmentSnapshotText(f.dir), stagedDiffCache(f.change, []));
     f.args.inventory = inv;
-    f.args.units = [{ id: "u1", files: ["del.ts"], hunks: inv, diffBytes: 100 }];
+    f.args.units = [{ id: "u1", files: ["del.sh"], hunks: inv, diffBytes: 100 }];
     const shared = {
       change: f.change,
       scan: f.scan,
@@ -331,7 +332,9 @@ describe("Wave 3.2a: Issue #571 mid-review checkpoint and resume", () => {
       { id: "u2", files: ["b.txt"], hunks: [{ id: "h2", path: "b.txt", start: 1, end: 1, deletion: false }], diffBytes: 20 },
     ];
 
+    // a.txt fills batch 1, so b.txt's candidate is in batch 2.
     const run1 = makeSetup((answer, _req, brief) => {
+      if (answer.version === "find-3" && brief.unit?.id === "u1") return { ...answer, candidates: sixOn("a.txt") };
       if (answer.version === "verify-1" && brief.batch?.file === "b.txt") {
         throw new Error("simulated verifier failure on batch 2");
       }
@@ -351,7 +354,7 @@ describe("Wave 3.2a: Issue #571 mid-review checkpoint and resume", () => {
     expect(res1.report.verdict).toBe("incomplete");
     expect(savedCheckpoint!.finders).toHaveLength(2);
     expect(savedCheckpoint!.verifiers).toHaveLength(1);
-    expect(savedCheckpoint!.verifiers[0]!.roleBase).toBe("verifier:u1:1");
+    expect(savedCheckpoint!.verifiers[0]!.roleBase).toBe("verifier:1");
 
     const run2 = makeSetup(undefined, files);
     run2.change.id = run1.change.id;
@@ -364,8 +367,9 @@ describe("Wave 3.2a: Issue #571 mid-review checkpoint and resume", () => {
     const res2 = await runStagedReview(run2.args);
     expect(res2.missing).toEqual([]);
     expect(res2.report.verdict).not.toBe("incomplete");
-    // Both finders and verifier:u1:1 were resumed; only verifier:u2:1 opened live.
-    expect(run2.openedRoles).toEqual(["verifier:u2:1"]);
+    // Both finders and verifier:1 were resumed; only verifier:2 opened live,
+    // and the reconciler that reads what the two batches confirmed.
+    expect(run2.openedRoles).toEqual(["verifier:2", "verifier:reconcile"]);
     expect(run2.says).toContain("Resumed 2 completed finder passes from checkpoint");
     expect(run2.says).toContain("Resumed 1 completed verifier batch from checkpoint");
   });
@@ -508,9 +512,9 @@ describe("Wave 3.2a: Issue #571 mid-review checkpoint and resume", () => {
     const c2 = { id: "k1", kind: "finder" as const, candidate: candidate("a.txt", "Bug B"), foundBy: ["finder:u1:all"] };
     const batchA: VerifyBatch = { file: "a.txt", hunks: [], candidates: [c1] };
     const batchB: VerifyBatch = { file: "a.txt", hunks: [], candidates: [c2] };
-    expect(verifyBatchCheckpointKey(batchA, "verifier:u1:1")).toBe(verifyBatchCheckpointKey(batchA, "verifier:u1:1"));
-    expect(verifyBatchCheckpointKey(batchA, "verifier:u1:1")).not.toBe(verifyBatchCheckpointKey(batchB, "verifier:u1:1"));
-    expect(verifyBatchCheckpointKey(batchA, "verifier:u1:1")).not.toBe(verifyBatchCheckpointKey(batchA, "verifier:u1:2"));
+    expect(verifyBatchCheckpointKey(batchA, "verifier:1")).toBe(verifyBatchCheckpointKey(batchA, "verifier:1"));
+    expect(verifyBatchCheckpointKey(batchA, "verifier:1")).not.toBe(verifyBatchCheckpointKey(batchB, "verifier:1"));
+    expect(verifyBatchCheckpointKey(batchA, "verifier:1")).not.toBe(verifyBatchCheckpointKey(batchA, "verifier:2"));
   });
 
   it("refuses to save a finder pass when hunks remain undelivered or when the unit has byte fragments", async () => {

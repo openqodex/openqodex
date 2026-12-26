@@ -9,8 +9,9 @@ export const LEDGER_SCHEMA_VERSION = 1;
 
 export type LedgerEvent =
   // The units the change was split into, and "deep" when the config asks for
-  // deep reviews, else "standard".
-  | { v: 1; seq: number; at: "plan"; units: { id: string; files: string[]; hunks: number; diffBytes: number }[]; mode: string }
+  // deep reviews, else "standard". `coarse` is there when some files were read
+  // less closely, in bigger groups than usual, to end in time.
+  | { v: 1; seq: number; at: "plan"; units: { id: string; files: string[]; hunks: number; diffBytes: number }[]; mode: string; coarse?: string[] }
   // A candidate as it was raised, before anyone checked it. `unit` is null
   // when no unit holds its line, `pass` and `session` are null for a scanner.
   | {
@@ -102,6 +103,7 @@ function isLedgerEvent(value: unknown): value is LedgerEvent {
   if (e.at === "plan") {
     return (
       typeof e.mode === "string" &&
+      (e.coarse === undefined || (Array.isArray(e.coarse) && e.coarse.every((f) => typeof f === "string"))) &&
       Array.isArray(e.units) &&
       e.units.every((u) => typeof u === "object" && u !== null && typeof (u as Record<string, unknown>).id === "string" && Array.isArray((u as Record<string, unknown>).files) && (u as { files: unknown[] }).files.every((f) => typeof f === "string") && typeof (u as Record<string, unknown>).hunks === "number" && typeof (u as Record<string, unknown>).diffBytes === "number")
     );

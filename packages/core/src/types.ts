@@ -1,3 +1,4 @@
+import type { FileKind } from "./file-kinds.js";
 import type { LineSet } from "./line-set.js";
 import type { ReviewerEntry } from "./reviewers.js";
 import { entryLabel } from "./reviewers.js";
@@ -753,9 +754,15 @@ export type HunkRef = {
 
 // A find unit: one changed file, or a group of small files whose diffs stay
 // under the unit size bound, or one slice of a large file. Every hunk of the
-// change belongs to exactly one unit.
+// change belongs to exactly one unit. `kind`: what all its files are, absent
+// on a digest unit. A source unit also has a `risk`, from the code graph's
+// facts alone, and names the changed tests of its files (`relatedTests`),
+// which another unit holds.
 export type ReviewUnit = {
   id: string; files: string[]; hunks: HunkRef[]; diffBytes: number;
+  kind?: FileKind;
+  risk?: "high" | "normal";
+  relatedTests?: string[];
   digest?: { id: string; kind: "json" | "store"; text: string; processed: string[]; omitted: { path: string; lines: [number, number]; why: string }[] };
 };
 

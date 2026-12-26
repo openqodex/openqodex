@@ -304,7 +304,7 @@ describe("4. every result path is honest", () => {
 
   it("refusing only finder:u2* calls returns verified findings, incomplete budget_refused, retryable false, and the missed units", async () => {
     const r = repo();
-    const lines = Array.from({ length: 1200 }, (_, i) => `export const value${i + 1} = ${i + 1};`).join("\n") + "\n";
+    const lines = Array.from({ length: 420 }, (_, i) => `export const value${i + 1} = ${i + 1};`).join("\n") + "\n";
     writeFileSync(join(r.dir, "z1.ts"), lines);
     writeFileSync(join(r.dir, "z2.ts"), lines);
     git(r.dir, "add", "z1.ts", "z2.ts");
@@ -325,8 +325,8 @@ describe("4. every result path is honest", () => {
   it("6. a review whose finders were refused part way names its finished and unfinished files, a file split across two units among the unfinished", async () => {
     const r = repo();
     const lines = (n: number, name: string) => Array.from({ length: n }, (_, i) => `export const ${name}${i + 1} = ${i + 1};`).join("\n") + "\n";
-    writeFileSync(join(r.dir, "late.ts"), lines(1200, "late"));
-    writeFileSync(join(r.dir, "split.ts"), lines(6000, "split"));
+    writeFileSync(join(r.dir, "late.ts"), lines(440, "late"));
+    writeFileSync(join(r.dir, "split.ts"), lines(880, "split"));
     git(r.dir, "add", "late.ts", "split.ts");
     git(r.dir, "commit", "-qm", "Add a file of one unit and a file of two");
     // Each finder brief's unit and the ranges of split.ts it holds.
@@ -338,14 +338,14 @@ describe("4. every result path is honest", () => {
       if (unit) splitRanges.set(unit, [...brief.matchAll(/^### h\d+ split\.ts (\d+)-(\d+)/gm)].map((m) => [Number(m[1]), Number(m[2])]));
       return inner.complete(request);
     } };
-    // The units are db/x.sql, late.ts, split.ts in two parts, then src/math.ts.
-    const result = await review({ ...r, head: git(r.dir, "rev-parse", "HEAD") }, { model, authorize: (call) => !/^finder:u[45]:/.test(call.reviewer) });
+    // The units are db/x.sql, late.ts, then split.ts in two parts, the second with src/math.ts.
+    const result = await review({ ...r, head: git(r.dir, "rev-parse", "HEAD") }, { model, authorize: (call) => !call.reviewer.startsWith("finder:u4:") });
     honest(result);
     expect(result.status).toBe("incomplete");
-    expect(result.incomplete).toMatchObject({ cause: "budget_refused", units: ["u4", "u5"] });
+    expect(result.incomplete).toMatchObject({ cause: "budget_refused", units: ["u4"] });
     // u3 finished and held only the first part of split.ts; u4 held the rest.
     expect(splitRanges.get("u3")!.length).toBeGreaterThan(0);
-    expect(Math.max(...splitRanges.get("u3")!.map(([, end]) => end!))).toBeLessThan(6000);
+    expect(Math.max(...splitRanges.get("u3")!.map(([, end]) => end!))).toBeLessThan(880);
     // The verifier still ran after the refusal: db/x.sql's scanner candidate
     // has its disposition, so the file is finished.
     expect(result.dispositions.map((d) => d.file)).toContain("db/x.sql");
@@ -354,15 +354,15 @@ describe("4. every result path is honest", () => {
   });
 
   it("7. a file whose candidate no verifier ruled on is unfinished, and a sibling whose candidates were all ruled on is finished", async () => {
-    // Pad db/x.sql so db/x.sql (u1, scanner candidate) and src/math.ts
-    // (u2, finder candidate) sit in separate units; failing db/x.sql's
-    // verifier leaves its candidate without a verdict while src/math.ts finishes.
+    // Six scanner candidates on db/x.sql fill a verifier batch, so the finder's
+    // candidate on src/math.ts is in the next. Failing the first leaves db/x.sql
+    // without verdicts while src/math.ts finishes.
     const r = repo();
     const sqlPath = join(r.dir, "db/x.sql");
-    const pad = Array.from({ length: 1500 }, (_, i) => `-- padding line ${i + 1} for unit separation`).join("\n");
-    writeFileSync(sqlPath, `${readFileSync(sqlPath, "utf8")}\n${pad}\n`);
+    const pad = Array.from({ length: 10 }, (_, i) => `-- padding line ${i + 1}`).join("\n");
+    writeFileSync(sqlPath, Array(6).fill(`${readFileSync(sqlPath, "utf8")}\n${pad}\n`).join(""));
     git(r.dir, "add", "db/x.sql");
-    git(r.dir, "commit", "-qm", "Grow db/x.sql into its own unit");
+    git(r.dir, "commit", "-qm", "Repeat the statement six times");
     const inner = provider(false, [SUBTRACTION]);
     const model: ModelReviewer = { ...inner, async complete(request) {
       const brief = request.messages.find((m) => m.role === "user")!.text;
@@ -381,7 +381,7 @@ describe("4. every result path is honest", () => {
 
   it("8. finders that ran out of time part way leave the unit they did not answer unfinished", async () => {
     const r = repo();
-    writeFileSync(join(r.dir, "late.ts"), Array.from({ length: 1200 }, (_, i) => `export const late${i + 1} = ${i + 1};`).join("\n") + "\n");
+    writeFileSync(join(r.dir, "late.ts"), Array.from({ length: 440 }, (_, i) => `export const late${i + 1} = ${i + 1};`).join("\n") + "\n");
     git(r.dir, "add", "late.ts");
     git(r.dir, "commit", "-qm", "Add a file of its own unit");
     // The finders of the unit holding late.ts never answer: the find

@@ -9,7 +9,8 @@ import { buildFindBrief, buildVerifyBrief } from "@openqodex/core";
 import type { FindAnswer, HunkRef, ReviewUnit, VerifyBatch } from "@openqodex/core";
 import { makeLineSet } from "../../../tests/line-set.mjs";
 import { jsonSections } from "../src/digest.js";
-import { MAX_BRIEF_BYTES, obligations, unitsOf } from "../src/units.js";
+import { MAX_BRIEF_BYTES, obligations } from "../src/units.js";
+import { unitsOf } from "./units-of.js";
 import { runStagedReview } from "../src/stages.js";
 import { cleanupFixtures, fixture, candidate, verdict } from "./staged-fixture.js";
 // The 30,000 file test took about 400 ms measured alone; its bound is ten times that.

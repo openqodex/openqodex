@@ -53,7 +53,9 @@ export type { DeepenForReviewOptions, DeepenForReviewResult, FinderShareOptions 
 export { serverScope } from "./scoped.js";
 export type { ScopedParts, ServerScope } from "./scoped.js";
 
-export { GROUP_DIFF_BYTES, MAX_UNIT_DIFF_BYTES, MAX_BRIEF_BYTES, obligations, hunkRefs, unitsOf } from "./units.js";
+export { GROUP_DIFF_BYTES, MAX_UNIT_DIFF_BYTES, MAX_BRIEF_BYTES, obligations, hunkRefs } from "./units.js";
+export { planReview } from "./plan.js";
+export type { PlanBudget, PlanInput, ReviewPlan } from "./plan.js";
 export { checkEvidence, checkFindAnswer, checkVerifyAnswer } from "./evidence-check.js";
 export { createRunLedger } from "./ledger.js";
 export type { RunLedger } from "./ledger.js";

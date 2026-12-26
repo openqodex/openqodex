@@ -1104,7 +1104,7 @@ STRIPE_KEY = "[redacted]"
 - Severity: minor
 - Category: security
 
-### k14 (finder)
+### k3 (finder)
 
 - Raised by: finder:u1:all
 - Category: bug
@@ -1117,7 +1117,7 @@ app/search.py:14
     cur.execute(f"SELECT id, name, price FROM items WHERE name = '{q}'")
 ```
 
-### k16 (finder)
+### k4 (finder)
 
 - Raised by: finder:u1:all
 - Category: bug
@@ -1162,7 +1162,7 @@ app/server.py:23
 - Severity: minor
 - Category: maintainability
 
-### k13 (finder)
+### k2 (finder)
 
 - Raised by: finder:u1:all
 - Category: bug

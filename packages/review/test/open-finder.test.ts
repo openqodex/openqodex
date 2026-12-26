@@ -36,10 +36,11 @@ import { git } from "./repos.js";
 
 afterAll(removeTempDirs);
 
-// Each changed file gets about 36 KB of new code in two places, so it is a unit
+// Each changed file gets about 9 KB of new code in two places, so it is a unit
 // of its own with two hunks. Only src/pay.ts has a caller, which the change
-// leaves alone, so only its briefs quote one.
-const PAD = "x".repeat(880);
+// leaves alone, so only its briefs quote one, and it is read first: u1 is
+// src/pay.ts, u2 src/cart.ts and u3 src/mail.ts.
+const PAD = "x".repeat(200);
 const KEPT = Array.from({ length: 12 }, (_, i) => `// Kept line ${i + 1}.`);
 const added = (name: string, from: number) => Array.from({ length: 20 }, (_, i) => `export const ${name}${from + i} = "${PAD}";`);
 const LAST_ITEM = "export const lastItem = (items: number[]): number => items[items.length]!;";
@@ -73,6 +74,8 @@ const doubt = (file_path: string, line_number: number, quote: string, title: str
 });
 const PAY = doubt("src/pay.ts", 1, LAST_ITEM, "Read past the last item");
 const CART = doubt("src/cart.ts", 40, "export const cart27", "Cart row without a check");
+// With these src/pay.ts fills a verifier batch, and src/cart.ts gets the next.
+const PAY_ROWS = [6, 10, 14, 18, 36].map((line) => doubt("src/pay.ts", line, `export const pay${line < 22 ? line - 2 : line - 14} =`, `Pay row ${line} without a check`));
 const MADE_UP = doubt("src/pay.ts", 2, "return items[items.length];", "Quote nobody wrote");
 const onlyIn = (path: string, answer: Record<string, unknown>): Find => ({ file }) => (file === path ? answer : {});
 
@@ -85,6 +88,7 @@ function answerTo(brief: string, round: number, find: Find): unknown {
     const asked = { brief, unit: /^Unit: (u\d+)$/m.exec(brief)![1]!, pass: /^Pass: (\w+)$/m.exec(brief)![1]!, file: hunks[0]![2]!, hunks: hunks.map((h) => h[1]!), round };
     return { version: "find-3", change_id, unit: asked.unit, examined: asked.hunks, candidates: [], ...find(asked) };
   }
+  if (brief.startsWith("# OpenQodex post-verification reconciliation")) return { version: "reconcile-1", change_id: /"change_id": "([0-9a-f]{12})"/.exec(brief)?.[1], merges: [] };
   const verdicts = [...brief.matchAll(/^### (k\d+) \(finder\)\n([\s\S]*?)(?=^### |^## )/gm)].map(([, id, block]): VerifyVerdict => {
     const [, file_path, line] = /^- Location: (.+?):(\d+)/m.exec(block!)!;
     return {
@@ -150,7 +154,7 @@ async function review(find: Find, { deep = false, checkpoint }: { deep?: boolean
 }
 
 const ALL = ["finder:u1:all", "finder:u2:all", "finder:u3:all"];
-const RETRIED = [...ALL, "finder:u3:all:retry1"];
+const RETRIED = [...ALL, "finder:u1:all:retry1"].sort();
 
 // The brief up to a heading, which must be there.
 const upTo = (brief: string, heading: string): string => {
@@ -161,35 +165,35 @@ const upTo = (brief: string, heading: string): string => {
 
 describe("a review with the open finder answer", () => {
   it("1, 7. takes doubts to the verifier and an empty list as an answer, and starts the briefs of a role alike", async () => {
-    const r = await review(({ file, pass }) => (pass === "deep" ? { examined: [] } : { candidates: [PAY, CART].filter((c) => c.file_path === file) }), { deep: true });
+    const r = await review(({ file, pass }) => (pass === "deep" ? { examined: [] } : { candidates: [PAY, ...PAY_ROWS, CART].filter((c) => c.file_path === file) }), { deep: true });
     expect(r.corrections).toEqual([]);
     expect(r.missing).toEqual([]);
-    expect(r.findings).toEqual([CART.title, PAY.title]);
+    expect(r.findings).toEqual([PAY, ...PAY_ROWS, CART].map((c) => c.title).sort());
     const deep = ["finder:u1:deep", "finder:u2:deep", "finder:u3:deep"];
-    expect(r.sessions).toEqual([...ALL, ...deep, "verifier:u1:1", "verifier:u3:1"].sort());
+    expect(r.sessions).toEqual([...ALL, ...deep, "verifier:1", "verifier:2", "verifier:reconcile"].sort());
 
     // The units differ in what surrounds them, not only in their diff.
     const callers = "It quotes the code at each caller";
-    expect(r.briefs["finder:u3:all"]).toContain(callers);
-    expect(r.briefs["finder:u1:all"]).not.toContain(callers);
+    expect(r.briefs["finder:u1:all"]).toContain(callers);
+    expect(r.briefs["finder:u2:all"]).not.toContain(callers);
     const shared = upTo(r.briefs["finder:u1:all"]!, "## Your unit");
     for (const heading of ["## How to work", "## Answer", "## This change", "## Instructions from this repo's owners"]) expect(shared).toContain(`\n${heading}\n`);
     for (const role of [...ALL, ...deep]) expect(upTo(r.briefs[role]!, "## Your unit"), role).toBe(shared);
     for (const unit of ["u1", "u2", "u3"]) expect(upTo(r.briefs[`finder:${unit}:deep`]!, "## Your pass"), unit).toBe(upTo(r.briefs[`finder:${unit}:all`]!, "## Your pass"));
-    expect(upTo(r.briefs["verifier:u3:1"]!, "## The file")).toBe(upTo(r.briefs["verifier:u1:1"]!, "## The file"));
+    expect(upTo(r.briefs["verifier:2"]!, "## The file")).toBe(upTo(r.briefs["verifier:1"]!, "## The file"));
   }, 120_000);
 
   it.each<[string, (ids: string[]) => string[], RegExp]>([
     ["leaves out a hunk", (ids) => ids.slice(1), /^hunk h5 of src\/pay\.ts:1-21 was not examined$/],
     ["lists a hunk twice", (ids) => [...ids, "h5"], /^examined: hunk h5 is listed more than once$/],
-    ["names a hunk of another unit", (ids) => [...ids, "h1"], /^hunk h1 is not in unit u3$/],
+    ["names a hunk of another unit", (ids) => [...ids, "h1"], /^hunk h1 is not in unit u1$/],
   ])("2. sends back an answer that %s, and never counts its unit as read", async (_name, examined, error) => {
     const r = await review(({ file, hunks }) => (file === "src/pay.ts" ? { examined: examined(hunks) } : {}));
     expect(r.corrections).toContainEqual(expect.stringMatching(error));
     expect(r.sessions).toEqual(RETRIED);
     expect(r.report.verdict).toBe("incomplete");
-    expect(r.missing.join("\n")).toContain("unit u3 was not examined by all");
-    expect(r.missing.join("\n")).not.toMatch(/unit u[12] /);
+    expect(r.missing.join("\n")).toContain("unit u1 was not examined by all");
+    expect(r.missing.join("\n")).not.toMatch(/unit u[23] /);
   }, 120_000);
 
   it("3. never shows the verifier a made-up quote, and leaves the hunk it was the only candidate on unread", async () => {
@@ -200,7 +204,7 @@ describe("a review with the open finder answer", () => {
     expect(r.rejected).toEqual(["evidence not found"]);
     expect(r.report.verdict).toBe("incomplete");
     expect(r.missing).toEqual([
-      "unit u3 was not examined by all: every candidate raised on h5 failed a check",
+      "unit u1 was not examined by all: every candidate raised on h5 failed a check",
       "hunk h5 of src/pay.ts:1-21 was not examined by the all pass",
       "1 changed range was not examined",
       "src/pay.ts:1-21 (part 1 of 1)",
@@ -211,8 +215,8 @@ describe("a review with the open finder answer", () => {
     const r = await review(onlyIn("src/pay.ts", { candidates: [MADE_UP, PAY] }));
     expect(r.missing).toEqual([]);
     expect(r.findings).toEqual([PAY.title]);
-    expect(r.sessions).toEqual([...ALL, "verifier:u3:1"]);
-    expect(r.briefs["verifier:u3:1"]).not.toContain(MADE_UP.title);
+    expect(r.sessions).toEqual([...ALL, "verifier:1"]);
+    expect(r.briefs["verifier:1"]).not.toContain(MADE_UP.title);
     expect(r.rejected).toEqual(["evidence not found"]);
   }, 120_000);
 
@@ -256,7 +260,7 @@ describe("a review with the open finder answer", () => {
 
     // The same answers as the older version saved them, for the units named.
     const older = (units: string[]) => ({ ...kept, finders: kept.finders.map((f) => (units.includes(f.unitId) ? { ...f, answer: { ...f.answer, ...old(f.hunkIds) } } : f)) }) as unknown as StagedCheckpointData;
-    for (const units of [["u3"], ["u1", "u2", "u3"]]) {
+    for (const units of [["u1"], ["u1", "u2", "u3"]]) {
       const r = await resumed(older(units));
       expect(r.sessions).toEqual(units.flatMap((unit) => [`finder:${unit}:all`, `finder:${unit}:deep`]));
       expect(r.missing).toEqual([]);
