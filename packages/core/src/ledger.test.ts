@@ -226,6 +226,8 @@ describe("summarizeLedger", () => {
     expect(isLedgerRecord({ events: [{ at: "plan" }] })).toBe(false);
     expect(isLedgerRecord({ version: LEDGER_SCHEMA_VERSION, events: inOrder(plan, raised("k1")) })).toBe(false);
     expect(isLedgerRecord({ version: 2, events: inOrder(plan) })).toBe(false);
+    const missingPass = { ...raised("k1"), pass: undefined } as unknown as LedgerEvent;
+    expect(isLedgerRecord({ version: LEDGER_SCHEMA_VERSION, events: inOrder(plan, missingPass, placed("k1")) })).toBe(false);
   });
 
   it("counts nothing in an empty ledger", () => {

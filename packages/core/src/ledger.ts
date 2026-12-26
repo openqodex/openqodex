@@ -90,6 +90,9 @@ const VALID_MERGES = new Set(["prefold", "verify", "reconcile", "assemble"]);
 const VALID_VERDICTS = new Set(["confirmed", "refuted", "unresolved"]);
 const VALID_STAGES = new Set(["finder_evidence", "verify_evidence", "scope"]);
 
+const stringOrNull = (value: unknown): value is string | null => value === null || typeof value === "string";
+const numberOrNull = (value: unknown): value is number | null => value === null || typeof value === "number";
+
 function isLedgerEvent(value: unknown): value is LedgerEvent {
   if (typeof value !== "object" || value === null) return false;
   const e = value as Record<string, unknown>;
@@ -99,15 +102,37 @@ function isLedgerEvent(value: unknown): value is LedgerEvent {
     return (
       typeof e.mode === "string" &&
       Array.isArray(e.units) &&
-      e.units.every((u) => typeof u === "object" && u !== null && typeof (u as Record<string, unknown>).id === "string" && Array.isArray((u as Record<string, unknown>).files) && typeof (u as Record<string, unknown>).hunks === "number" && typeof (u as Record<string, unknown>).diffBytes === "number")
+      e.units.every((u) => typeof u === "object" && u !== null && typeof (u as Record<string, unknown>).id === "string" && Array.isArray((u as Record<string, unknown>).files) && (u as { files: unknown[] }).files.every((f) => typeof f === "string") && typeof (u as Record<string, unknown>).hunks === "number" && typeof (u as Record<string, unknown>).diffBytes === "number")
     );
   }
   if (typeof e.id !== "string" || e.id.length === 0) return false;
-  if (e.at === "raised") return typeof e.mark === "string" && (e.kind === "finder" || e.kind === "scanner") && typeof e.file_path === "string" && typeof e.line_number === "number" && typeof e.title === "string";
+  if (e.at === "raised") {
+    return (
+      typeof e.mark === "string" &&
+      (e.kind === "finder" || e.kind === "scanner") &&
+      stringOrNull(e.unit) &&
+      stringOrNull(e.pass) &&
+      stringOrNull(e.session) &&
+      typeof e.file_path === "string" &&
+      typeof e.line_number === "number" &&
+      typeof e.title === "string"
+    );
+  }
   if (e.at === "rejected") return typeof e.stage === "string" && VALID_STAGES.has(e.stage) && typeof e.reason === "string";
   if (e.at === "merged") return typeof e.into === "string" && typeof e.by === "string" && VALID_MERGES.has(e.by);
-  if (e.at === "verdict") return typeof e.verdict === "string" && VALID_VERDICTS.has(e.verdict);
-  return typeof e.group === "string" && VALID_GROUPS.has(e.group) && typeof e.rule === "string";
+  if (e.at === "verdict") {
+    return (
+      stringOrNull(e.session) &&
+      typeof e.verdict === "string" &&
+      VALID_VERDICTS.has(e.verdict) &&
+      stringOrNull(e.severity) &&
+      numberOrNull(e.confidence) &&
+      stringOrNull(e.tier) &&
+      stringOrNull(e.duplicate_of) &&
+      stringOrNull(e.reason)
+    );
+  }
+  return typeof e.group === "string" && VALID_GROUPS.has(e.group) && typeof e.rule === "string" && (e.folded_into === undefined || stringOrNull(e.folded_into));
 }
 
 /** True only when `value` is a complete, valid ledger written by OpenQodex. */

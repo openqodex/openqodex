@@ -281,7 +281,8 @@ export type SavedFinderPass = {
   briefCarried: HunkRef[];
   digestCarried: HunkRef[];
   delivered: HunkRef[];
-  dropped?: { title: string; file_path: string; line_number?: number; confidence: number; reason: string; line_end?: number; category?: string; severity?: string }[];
+  dropped?: { title: string; file_path: string; line_number?: number; confidence: number; reason: string; line_end?: number; category?: string; severity?: string; session?: string }[];
+  candidateSessions?: string[];
 };
 export type SavedVerifyBatch = {
   key: string;
@@ -757,6 +758,7 @@ const restoreDropped = (saved: NonNullable<SavedFinderPass["dropped"]>): Dropped
     line_end: typeof d.line_end === "number" ? d.line_end : undefined,
     category: typeof d.category === "string" ? d.category : undefined,
     severity: typeof d.severity === "string" ? d.severity : undefined,
+    ...(typeof d.session === "string" ? { session: d.session } : {}),
   }));
 
 export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
@@ -1412,6 +1414,12 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
             closedRuns.set(run, Promise.resolve());
             runs.push(run);
             answer = checked.answer;
+            if (Array.isArray(savedCandidate.candidateSessions) && savedCandidate.candidateSessions.length === answer.candidates.length) {
+              for (const [ci, c] of answer.candidates.entries()) {
+                const s = savedCandidate.candidateSessions[ci];
+                if (typeof s === "string") candidateSessions.set(c, s);
+              }
+            }
             findings.push({ run, answer, passRole });
             savedFinders.set(`${unit.id}\0${passRole}`, {
               unitId: unit.id,
@@ -1422,6 +1430,7 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
               digestCarried: resolvedDigestCarried,
               delivered: resolvedDelivered,
               ...(savedCandidate.dropped?.length ? { dropped: savedCandidate.dropped } : {}),
+              ...(savedCandidate.candidateSessions?.length === answer.candidates.length ? { candidateSessions: savedCandidate.candidateSessions } : {}),
             });
             resumedFinders++;
             resumedUnit = true;
@@ -1537,6 +1546,7 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
               seenDelivered.add(u.id);
               deliveredRefs.push(u);
             }
+            const savedSessions = answer.candidates.map((c) => candidateSessions.get(c) ?? acceptedRun!.role);
             savedFinders.set(`${unit.id}\0${passRole}`, {
               unitId: unit.id,
               passRole,
@@ -1546,6 +1556,7 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
               digestCarried: acceptedRun.digestCarried,
               delivered: deliveredRefs,
               ...(acceptedRun.dropped?.length ? { dropped: acceptedRun.dropped } : {}),
+              ...(savedSessions.length > 0 ? { candidateSessions: savedSessions } : {}),
             });
             persistCheckpoint();
           }
