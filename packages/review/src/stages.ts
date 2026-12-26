@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
-import { FINDER_CONFIDENCE_FLOOR, GLOBAL_CONFIDENCE_FLOOR, hunkFragmentLabel, isScannerOrigin, matchesGlob, oldPathOf, redactByFingerprint, redactSecrets, VERIFY_BATCH_SIZE, verifyPartDistance, hunksBlock, checkSubmission, findingKey, modelCoverage, leftSnapshot, readCoverage, requiredCandidates, severityRank, stagedDiffCache } from "@openqodex/core";
-import type { Candidate, Change, Config, FindAnswer, FindCandidate, FindPass, FindPrior, FindingV2, Hunk, HunkRef, InstructionFile, LedgerRecord, Report, ReportFinding, ReviewerSessionRecord, ReviewerUsage, ReviewUnit, RunManifest, ScanResult, SelectedLens, SubmissionV2, TraceEntry, VerifyAnswer, VerifyBatch, VerifyCandidate, VerifyVerdict } from "@openqodex/core";
+import { GLOBAL_CONFIDENCE_FLOOR, assembleStagedReport, hunkFragmentLabel, oldPathOf, redactSecrets, VERIFY_BATCH_SIZE, verifyPartDistance, hunksBlock, modelCoverage, leftSnapshot, readCoverage, requiredCandidates, severityRank, stagedDiffCache } from "@openqodex/core";
+import type { Candidate, Change, Config, FindAnswer, FindCandidate, FindPass, FindPrior, Hunk, HunkRef, InstructionFile, LedgerRecord, Report, ReviewerSessionRecord, ReviewerUsage, ReviewUnit, RunManifest, ScanResult, SelectedLens, SubmissionV2, TraceEntry, VerdictRecord, VerifyAnswer, VerifyBatch, VerifyCandidate, VerifyVerdict } from "@openqodex/core";
 import { MAX_CORRECTIONS, converse, deliverRanges, parseAnswer } from "./conversation.js";
 import { SILENCE_TIMED_OUT, TIMED_OUT } from "./agents/driver.js";
 import type { Turn } from "./agents/driver.js";
@@ -10,7 +10,6 @@ import type { Conversation, CorrectionRound, Speaker } from "./conversation.js";
 import { checkFindAnswer, checkVerifyAnswer } from "./evidence-check.js";
 import { isNonCodePath } from "./flow-context.js";
 import { createRunLedger } from "./ledger.js";
-import type { Unshown } from "./ledger.js";
 import { fragmentSnapshotText } from "./line-fragments.js";
 import { lineCounter } from "./snapshot.js";
 import { MAX_BRIEF_BYTES, longestBrief, obligations, unitsOf, citedDigest } from "./units.js";
@@ -24,9 +23,6 @@ import type { CallRecord, ReviewerRole, ToolLogEntry } from "./usage.js";
 export const REVIEW_SESSIONS_CONCURRENCY = 4;
 export const FINDERS_CONCURRENCY = REVIEW_SESSIONS_CONCURRENCY;
 export const VERIFIERS_CONCURRENCY = 3;
-// Unresolved finder candidates at or above this confidence are surfaced in
-// report.possible (non-blocking) instead of low_confidence.
-export const UNRESOLVED_POSSIBLE_FLOOR = 0.6;
 // Verifier hunk trimming bounds: unrelated non-own hunks farther than this
 // many lines from every candidate in the batch, or past this extra byte
 // budget, are omitted from batch.shown and listed by range for tool-read.
@@ -422,17 +418,6 @@ export type StagedResult = {
   // Whether any finder or verifier session gave an answer that passed its
   // checks. The summary is written either way.
   answered: boolean;
-};
-// A candidate the verifiers were given (or a near-duplicate finder candidate
-// folded into one before verification), its verdict with the reason, and what
-// the review then did with it. `by` and `verdict` are null when no verifier
-// answered for it (`not_verified`, or a pre-verification fold). `folded_into`
-// names the candidate a duplicate was folded into, when there was one.
-export type VerdictOutcome = "finding" | "possible" | "low_confidence" | "observation" | "observation_omitted" | "below_threshold" | "rule_disabled" | "refuted" | "duplicate" | "unresolved" | "not_verified";
-export type VerdictRecord = {
-  id: string; kind: VerifyCandidate["kind"]; raised_by: string[]; title: string; file_path: string; line_number: number;
-  by: string | null; verdict: VerifyVerdict["verdict"] | null; reason: string | null; duplicate_of: string | null; folded_into: string | null;
-  severity: VerifyVerdict["severity"] | null; confidence: number | null; tier: VerifyVerdict["tier"] | null; outcome: VerdictOutcome;
 };
 export type StagedSessionRecord = ReviewerSessionRecord & { dropped?: { title: string; file_path: string; line_number: number; reason: string; confidence: number }[] };
 // The same with the rest of what the ledger says of a candidate. A session's
@@ -2101,10 +2086,6 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
     const reconciledMerges = await runReconcilePass(reconcileItems);
     ledger.reconciled(reconciledMerges);
     let reconciledDrops = breach === null && reconciledMerges.length > 0 ? applyReconcileMerges(verified, reconciledMerges, reconcileFloor) : new Map<string, { keep: string; reason: string; file_path: string; line_number: number }>();
-    const sourceOf = (c: VerifyCandidate) => c.kind === "scanner" ? c.candidate.token : c.candidate.lens ? `lens:${c.candidate.lens}` : null;
-    const findingOf = (v: VerifyVerdict, c: VerifyCandidate): FindingV2 => {
-      return { severity: v.severity, category: v.category, confidence: v.confidence, file_path: v.file_path, line_number: v.line_number, ...(v.line_end !== undefined ? { line_end: v.line_end } : {}), title: v.title, problem: v.problem, consequence: v.consequence, fix: v.fix, suggested_change: v.suggested_change ?? null, source: sourceOf(c), candidate: c.kind === "scanner" ? c.id : null, ...(v.rule ? { rule: v.rule } : {}) };
-    };
     // Files with no hunk (a binary, a rename or a mode change) are left out, so
     // they never add "It also changes 1 other file." to a one-topic review.
     const summary = synthesizeSummary({ units, findings, changedFiles: [...new Set(units.flatMap((u) => u.hunks.map((h) => h.path)))] });
@@ -2117,41 +2098,48 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
       }
     }
     const effectiveManifest: RunManifest = manifestLenses.length === args.manifest.lenses.length ? args.manifest : { ...args.manifest, lenses: manifestLenses };
+    // Only finder runs whose unit completed an accepted pass credit coverage.
+    // A finder that started and then timed out or failed never examined its
+    // ranges, so crediting its briefCarried would undercount unread ranges.
+    const finished = new Set(units.filter((u) => !incompleteUnits.has(u.id) && (isExemptUnit(u) || findings.some((f) => f.passRole === `finder:${u.id}:all`) || (["local", "contracts"] as const).every((pass) => findings.some((f) => f.passRole === `finder:${u.id}:${pass}`)))).map((u) => u.id));
+    const accepted = new Set(findings.map((f) => f.run));
+    const sent = runs.filter((r) => accepted.has(r) && (r.unit === undefined || finished.has(r.unit) || incompleteUnits.has(r.unit)) && (r.session.sentRounds ?? r.talk.rounds) > 0).sort((a, b) => compareRunOrder(a.order, b.order));
+    const digested = new Set(sent.filter((r) => r.digestCarried.length).map((r) => r.unit));
+    const coverageNotes = units.flatMap((unit) => unit.digest && digested.has(unit.id)
+      ? [`structural summary coverage (${unit.digest.kind}): ${unit.hunks.filter((h) => unit.digest!.processed.includes(h.id)).map((h) => `${h.path}:${h.start}-${h.end}`).join(", ")}`]
+      : []);
     const assemble = () => {
-      const submission: SubmissionV2 = { version: 2, change_id: citationChange.id, summary, findings: [], dropped: [] };
-      const findingOwners: Verified[] = [];
-      const droppedOwners: Verified[] = [];
-      const items: { v: VerifyVerdict; c: VerifyCandidate; owner: Verified; finding: FindingV2 }[] = [];
-      for (const owner of verified) for (const v of owner.answer.verdicts) {
-        const c = owner.batch.candidates.find((c) => c.id === v.id)!;
-        if (unverified.has(c.id)) continue;
-        if (v.verdict === "confirmed") {
-          // Observations pass the same judge before being taken out of the
-          // verdict. This also accounts for confirmed scanner observations.
-          const finding = findingOf(v, c);
-          submission.findings.push(finding);
-          findingOwners.push(owner);
-          items.push({ v, c, owner, finding });
-        } else if (v.verdict === "refuted" && c.kind === "scanner") {
-          submission.dropped.push({ candidate: c.id, reason: v.reason, file_path: v.file_path, line_number: v.line_number });
-          droppedOwners.push(owner);
-        }
-      }
-      const filteredScan = { ...scan, candidates: scan.candidates.filter((c) => !unverified.has(c.id)) };
-      const checked = checkSubmission({ change: citationChange, scan: filteredScan, manifest: effectiveManifest, config, submission, lineCount, confidenceFloor: args.confidenceFloor, instructionFiles: args.instructionFiles, verified: true });
-      const visible = checked.ok ? checkSubmission({ change: citationChange, scan: filteredScan, manifest: effectiveManifest, config: { ...config, severityThreshold: "info" }, submission, lineCount, confidenceFloor: args.confidenceFloor, instructionFiles: args.instructionFiles, verified: true }) : null;
-      return { submission, findingOwners, droppedOwners, items, checked, visible };
+      const answers = new Map(verified.flatMap((o) => o.answer.verdicts.map((verdict) => ({ verdict, by: o.run.role }))).map((a, rank) => [a.verdict.id, { ...a, rank }]));
+      return assembleStagedReport({
+        change: citationChange,
+        scan,
+        manifest: effectiveManifest,
+        config,
+        confidenceFloor: args.confidenceFloor,
+        instructionFiles: args.instructionFiles,
+        lineCount,
+        summary,
+        candidates: allCandidates.map((candidate) => ({
+          candidate,
+          folded: foldedBySurvivorId.get(candidate.id),
+          answer: answers.get(candidate.id),
+          unverified: unverified.get(candidate.id),
+          isolated: isolatedStuckScanners.has(candidate.id),
+          reconciled: reconciledDrops.get(candidate.id),
+        })),
+        dropped: runs.flatMap((r) => r.dropped ?? []),
+        notes,
+        coverageNotes,
+        incomplete: missing.length > 0 || timedOut !== null || breach !== null,
+        generatedAt: new Date().toISOString(),
+      });
     };
     let built = assemble();
-    while (!built.checked.ok) {
+    while (!built.ok) {
       const errors = new Map<Verified, string[]>();
-      for (const error of built.checked.errors) {
-        const finding = /findings\[(\d+)\]/.exec(error);
-        const dropped = /dropped\[(\d+)\]/.exec(error);
-        const id = finding ? built.items[Number(finding[1])]?.c.id : dropped ? built.submission.dropped[Number(dropped[1])]?.candidate : /candidate ([ck]\d+)/.exec(error)?.[1];
+      for (const { id, text } of built.errors) {
         const owner = verified.find((o) => o.batch.candidates.some((c) => c.id === id));
-        const named = (id ? error.replace(/(?:findings|dropped)\[\d+\]/, `candidate ${id}`) : error).replace(/^\d+\.\s+/, "");
-        for (const target of owner ? [owner] : verified) errors.set(target, [...(errors.get(target) ?? []), named]);
+        for (const target of owner ? [owner] : verified) errors.set(target, [...(errors.get(target) ?? []), text]);
       }
       if (errors.size === 0) break;
       await pool([...errors], concurrency, async ([owner, problems]) => {
@@ -2223,454 +2211,16 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
       }
       built = assemble();
     }
-    if (!built.checked.ok) throw new Error(`staged assembly could not be checked: ${built.checked.errors.join("; ")}`);
-    const report = built.checked.report;
-    const shownKeys = new Set(report.findings.map(findingKey));
-    const keyOf = (item: typeof built.items[number]) => findingKey({ ...item.finding, line_end: item.finding.line_end ?? item.finding.line_number, candidate: item.finding.candidate ?? null });
-    const lowConfidenceOf = (f: FindingV2) => {
-      if (f.source && config.disabledRules.some((glob) => matchesGlob(f.source!, glob))) return null;
-      const lens = f.source?.startsWith("lens:") ? effectiveManifest.lenses.find((l) => l.name === f.source!.slice("lens:".length)) : undefined;
-      const floor = Math.max(args.confidenceFloor ?? GLOBAL_CONFIDENCE_FLOOR, lens?.confidenceFloor ?? 0);
-      if (f.confidence >= floor) return null;
-      return { title: redactByFingerprint(f.title, scan.secretFingerprints), file_path: redactByFingerprint(f.file_path, scan.secretFingerprints), confidence: f.confidence, floor };
-    };
-    // A key a shown finding owns stays a finding, whatever tier another item
-    // with that key was given, at the highest severity of its finding-tier
-    // items that count (at or above the floor): an observation sharing the
-    // key never sets it.
-    const countedSeverity = new Map<string, ReportFinding["severity"]>();
-    for (const item of built.items) {
-      const key = keyOf(item);
-      if (item.v.tier !== "finding" || !shownKeys.has(key) || lowConfidenceOf(item.finding) !== null) continue;
-      const best = countedSeverity.get(key);
-      if (best === undefined || severityRank(item.finding.severity) > severityRank(best)) countedSeverity.set(key, item.finding.severity);
-    }
-    const keepObservation = (f: ReportFinding): boolean =>
-      shownKeys.has(findingKey(f)) || !isScannerOrigin(f) || Boolean(f.rule);
-    const shownFindingTierKeys = new Set(countedSeverity.keys());
-    const observationKeys = new Set(built.items.filter((item) => item.v.tier === "observation").map(keyOf).filter((key) => !shownFindingTierKeys.has(key)));
-    const shownObservationKeys = new Set((built.visible?.ok ? built.visible.report.findings : report.findings)
-      .filter((f) => observationKeys.has(findingKey(f)) && keepObservation(f))
-      .sort((a, b) => severityRank(b.severity) - severityRank(a.severity) || (b.confidence ?? 0) - (a.confidence ?? 0)).slice(0, 12).map(findingKey));
-    const duplicateKeys = new Set<string>();
-    // Survivors that are only observations while a kept duplicate is shown as a finding.
-    const supersededKeys = new Set<string>();
-    const byId = new Map(built.items.map((item) => [item.c.id, item]));
-    // The shown item each folded duplicate was folded into.
-    const foldedInto = new Map<string, typeof built.items[number]>();
-    for (const item of built.items) {
-      const key = keyOf(item);
-      // An observation never folds away a key a shown finding owns, so a
-      // shown finding folds only into another shown finding.
-      if (item.v.tier === "observation" && shownFindingTierKeys.has(key)) continue;
-      // Along a chain of duplicates, the first link that is shown folds this item.
-      let target = item;
-      let folded = false;
-      const seen = new Set<string>();
-      while (target.v.duplicate_of && !seen.has(target.c.id)) {
-        seen.add(target.c.id);
-        const next = byId.get(target.v.duplicate_of);
-        if (!next) break;
-        target = next;
-        const targetKey = keyOf(target);
-        // A finding-tier link is shown only when its key counts: a below-floor
-        // finding whose key an observation shares is no place to fold into.
-        const shown = target.v.tier === "finding" ? shownFindingTierKeys.has(targetKey) : item.v.tier === "observation" && shownObservationKeys.has(targetKey);
-        if (targetKey !== key && shown) { folded = true; break; }
-      }
-      if (folded) { duplicateKeys.add(key); foldedInto.set(key, target); }
-      else if (target !== item) {
-        const targetKey = keyOf(target);
-        if (targetKey !== key && item.v.tier === "finding" && target.v.tier === "observation" && shownKeys.has(key) && observationKeys.has(targetKey)) supersededKeys.add(targetKey);
-      }
-    }
-    // Keys can fold in a cycle when two items share a key (A1 into B, B
-    // into A2), which would fold every key in it away: the cycle's first key
-    // the report shows stays.
-    for (const start of foldedInto.keys()) {
-      const path: string[] = [];
-      let key = start;
-      while (foldedInto.has(key) && !path.includes(key)) { path.push(key); key = keyOf(foldedInto.get(key)!); }
-      if (!path.includes(key)) continue;
-      const cycle = new Set(path.slice(path.indexOf(key)));
-      const keep = report.findings.map(findingKey).find((k) => cycle.has(k)) ?? key;
-      foldedInto.delete(keep);
-      duplicateKeys.delete(keep);
-    }
-    // A counted key folded into another gives the survivor its counted
-    // severity when higher, so a folded major still blocks.
-    const raised = new Map<string, ReportFinding["severity"]>();
-    for (const [key, into] of foldedInto) {
-      const severity = countedSeverity.get(key);
-      if (severity === undefined) continue;
-      let target = keyOf(into);
-      while (foldedInto.has(target)) target = keyOf(foldedInto.get(target)!);
-      const best = raised.get(target) ?? countedSeverity.get(target);
-      if (best === undefined || severityRank(severity) > severityRank(best)) raised.set(target, severity);
-    }
-    const observations: ReportFinding[] = [];
-    // A counted finding an observation sharing its key lifted over the
-    // threshold is hidden at its own severity, and counted as hidden.
-    const listed = (severity: ReportFinding["severity"]) => severityRank(severity) >= severityRank(config.severityThreshold) || config.blockOnSeverity !== null && severityRank(severity) >= severityRank(config.blockOnSeverity);
-    report.findings = report.findings.flatMap((f) => {
-      const key = findingKey(f);
-      if (duplicateKeys.has(key)) return [];
-      const severity = raised.get(key) ?? countedSeverity.get(key);
-      if (severity && severityRank(severity) < severityRank(f.severity) && !listed(severity)) { report.below_threshold++; return []; }
-      const entry = { ...f, ...(severity ? { severity } : {}) };
-      if (observationKeys.has(key)) { if (!supersededKeys.has(key)) observations.push(entry); return []; }
-      return [entry];
-    });
-    const hiddenScannerObservationKeys = new Set<string>();
-    if (built.visible?.ok) for (const f of built.visible.report.findings) {
-      const key = findingKey(f);
-      if (!observationKeys.has(key) || duplicateKeys.has(key) || supersededKeys.has(key)) continue;
-      if (!keepObservation(f)) { hiddenScannerObservationKeys.add(key); continue; }
-      if (!observations.some((o) => findingKey(o) === key)) observations.push({ ...f });
-    }
-    observations.sort((a, b) => severityRank(b.severity) - severityRank(a.severity) || (b.confidence ?? 0) - (a.confidence ?? 0));
-    report.below_threshold = Math.max(0, report.below_threshold - observations.filter((o) => !shownKeys.has(findingKey(o))).length);
-    report.observations = observations.slice(0, 12);
-    report.observations_omitted = Math.max(0, observations.length - 12);
-    // A shown member owns its whole duplicate chain, in either direction.
-    const neighbours = new Map<string, Set<string>>();
-    for (const item of built.items) {
-      const target = item.v.duplicate_of ? byId.get(item.v.duplicate_of) : undefined;
-      if (!target) continue;
-      const key = keyOf(item);
-      const targetKey = keyOf(target);
-      if (!neighbours.has(key)) neighbours.set(key, new Set());
-      if (!neighbours.has(targetKey)) neighbours.set(targetKey, new Set());
-      neighbours.get(key)!.add(targetKey);
-      neighbours.get(targetKey)!.add(key);
-    }
-    const owned = new Set([...report.findings, ...observations].map(findingKey));
-    const ownComponent = (keys: Set<string>, start: string[]) => {
-      const pending = [...start];
-      for (const key of start) keys.add(key);
-      for (let i = 0; i < pending.length; i++) for (const key of neighbours.get(pending[i]!) ?? []) {
-        if (keys.has(key)) continue;
-        keys.add(key);
-        pending.push(key);
-      }
-    };
-    ownComponent(owned, [...owned]);
-    const matchesLow = (low: Report["low_confidence"][number], entry: Report["low_confidence"][number]) => low.title === entry.title && low.file_path === entry.file_path && low.confidence === entry.confidence && low.floor === entry.floor;
-    const removeLow = (entry: Report["low_confidence"][number]) => {
-      const index = report.low_confidence.findIndex((low) => matchesLow(low, entry));
-      if (index !== -1) report.low_confidence.splice(index, 1);
-    };
-    const shownPossibleKeys = new Set(report.possible.map(findingKey));
-    // Account for under-floor observations even below the severity threshold.
-    // Do not use the visible check to restore possible defects.
-    const lowObservationKeys = new Set<string>();
-    for (const item of built.items) {
-      const key = keyOf(item);
-      if (item.v.tier !== "observation" || !observationKeys.has(key) || lowObservationKeys.has(key)) continue;
-      const entry = lowConfidenceOf(item.finding);
-      if (!entry) continue;
-      lowObservationKeys.add(key);
-      if (duplicateKeys.has(key) || owned.has(key)) {
-        if (!shownPossibleKeys.has(key)) removeLow(entry);
-        continue;
-      }
-      // wording: session
-      const reason = "observation under the floor";
-      const existing = report.low_confidence.find((low) => matchesLow(low, entry));
-      if (existing) existing.reason = reason;
-      else report.low_confidence.push({ ...entry, reason });
-    }
-    const possibleOwned = new Set(owned);
-    report.possible = report.possible
-      .filter((f) => !observationKeys.has(findingKey(f)))
-      .sort((a, b) => severityRank(b.severity) - severityRank(a.severity) || (b.confidence ?? 0) - (a.confidence ?? 0))
-      .filter((f) => {
-        const key = findingKey(f);
-        if (possibleOwned.has(key)) return false;
-        ownComponent(possibleOwned, [key]);
-        return true;
-      });
-    for (const item of built.items) {
-      const key = keyOf(item);
-      if (item.v.tier !== "finding" || shownPossibleKeys.has(key) || !possibleOwned.has(key) && !duplicateKeys.has(key)) continue;
-      const entry = lowConfidenceOf(item.finding);
-      if (entry) removeLow(entry);
-    }
-    // A confirmed finder candidate keeps the lines in other files its
-    // evidence cites and its verdict names in `relied_on`. A finding whose
-    // evidence is all in its own file, or on removed lines, is left as it was.
-    // A folded duplicate's lines go to the shown item it was folded into.
-    const crossFile = new Map<string, NonNullable<ReportFinding["evidence"]>>();
-    const sameFileMerged = new Map<string, Set<number>>();
-    const rootOwnerOf = (item: typeof built.items[number]) => {
-      let owner = item;
-      const seen = new Set<string>();
-      while (foldedInto.has(keyOf(owner)) && !seen.has(keyOf(owner))) {
-        seen.add(keyOf(owner));
-        owner = foldedInto.get(keyOf(owner))!;
-      }
-      return owner;
-    };
-    for (const item of built.items) {
-      const owner = rootOwnerOf(item);
-      const kept = crossFile.get(keyOf(owner)) ?? [];
-      if (item.c.kind === "finder") {
-        const relied = item.v.relied_on ?? [];
-        for (const e of item.c.candidate.evidence) if (!e.removed && e.file_path !== owner.finding.file_path && relied.some((r) => r.file_path === e.file_path && r.line_number === e.line_number) && !kept.some((k) => k.file_path === e.file_path && k.line_number === e.line_number)) kept.push({ file_path: e.file_path, line_number: e.line_number });
-      }
-      const reconciled = reconciledDrops.get(item.c.id);
-      if (reconciled && owner !== item) {
-        const loc = { file_path: redactByFingerprint(item.v.file_path, scan.secretFingerprints), line_number: item.v.line_number };
-        if (loc.file_path !== owner.finding.file_path) {
-          if (!kept.some((k) => k.file_path === loc.file_path && k.line_number === loc.line_number)) {
-            kept.push(loc);
-          }
-        } else if (loc.line_number !== owner.finding.line_number) {
-          const lines = sameFileMerged.get(keyOf(owner)) ?? new Set<number>();
-          lines.add(loc.line_number);
-          sameFileMerged.set(keyOf(owner), lines);
-        }
-      }
-      if (kept.length) crossFile.set(keyOf(owner), kept);
-    }
-    const withEvidence = (f: ReportFinding): ReportFinding => {
-      const key = findingKey(f);
-      const evidence = crossFile.get(key);
-      const sameLines = sameFileMerged.get(key);
-      const extraNotes = sameLines && sameLines.size > 0
-        ? [`Also at ${sameLines.size === 1 ? "line" : "lines"} ${[...sameLines].sort((a, b) => a - b).join(", ")}`]
-        : [];
-      if (!evidence && extraNotes.length === 0) return f;
-      return {
-        ...f,
-        ...(evidence ? { evidence } : {}),
-        ...(extraNotes.length > 0 ? { notes: [...(f.notes ?? []), ...extraNotes] } : {}),
-      };
-    };
-    report.findings = report.findings.map(withEvidence);
-    report.possible = report.possible.map(withEvidence);
-    report.observations = report.observations?.map(withEvidence);
-    const hiddenIsolatedScanners = new Set<string>();
-    report.not_reviewed = [];
-    for (const c of requiredCandidates(scan, config)) {
-      if (!unverified.has(c.id)) continue;
-      if (isolatedStuckScanners.has(c.id)) {
-        if (!listed(c.reviewSeverity)) {
-          hiddenIsolatedScanners.add(c.id);
-          report.below_threshold++;
-          continue;
-        }
-        notes.push(`Unchecked scanner candidate ${c.id} (${c.filePath}:${c.lineStart}): the verifier exhausted its correction rounds.`);
-      }
-      report.not_reviewed.push(c);
-    }
-    const unresolvedPossibleIds = new Set<string>();
-    // For the ledger: the unresolved candidate shown under each key, and for
-    // one that is not shown the key another owns, or null for a disabled rule.
-    const unresolvedByKey = new Map<string, string>();
-    const unresolvedHidden = new Map<string, string | null>();
-    const allVerdictsById = new Map(verified.flatMap((o) => o.answer.verdicts.map((v) => [v.id, v] as const)));
-    for (const c of allCandidates) {
-      if (c.kind !== "finder") continue;
-      const verdict = allVerdictsById.get(c.id);
-      const isUnverified = unverified.has(c.id);
-      if (!isUnverified && verdict?.verdict !== "unresolved") continue;
-      if (!isUnverified && verdict?.verdict === "unresolved" && c.candidate.confidence >= UNRESOLVED_POSSIBLE_FLOOR) {
-        const source = sourceOf(c);
-        if (source && config.disabledRules.some((glob) => matchesGlob(source, glob))) { unresolvedHidden.set(c.id, null); continue; }
-        const item: ReportFinding = {
-          origin: "agent",
-          severity: c.candidate.severity,
-          category: c.candidate.category,
-          confidence: c.candidate.confidence,
-          file_path: redactByFingerprint(c.candidate.file_path, scan.secretFingerprints),
-          line_number: c.candidate.line_number,
-          line_end: c.candidate.line_end ?? c.candidate.line_number,
-          title: redactByFingerprint(c.candidate.title, scan.secretFingerprints),
-          description: redactByFingerprint(c.candidate.claim, scan.secretFingerprints),
-          problem: redactByFingerprint(c.candidate.claim, scan.secretFingerprints),
-          consequence: "",
-          fix: "",
-          suggested_change: null,
-          source,
-          candidate: null,
-          notes: [
-            verdict.reason.trim()
-              ? `verifier could not disprove or confirm: ${redactByFingerprint(verdict.reason.trim(), scan.secretFingerprints)}`
-              : "verifier could not disprove or confirm",
-          ],
-        };
-        const otherEvidence = c.candidate.evidence
-          .filter((e) => !e.removed && e.file_path !== c.candidate.file_path)
-          .map((e) => ({ file_path: e.file_path, line_number: e.line_number }));
-        if (otherEvidence.length > 0) item.evidence = otherEvidence;
-        const key = findingKey(item);
-        if (!possibleOwned.has(key)) {
-          possibleOwned.add(key);
-          report.possible.push(item);
-          unresolvedPossibleIds.add(c.id);
-          unresolvedByKey.set(key, c.id);
-        } else unresolvedHidden.set(c.id, key);
-        continue;
-      }
-      const entry = {
-        title: redactByFingerprint(c.candidate.title, scan.secretFingerprints),
-        file_path: redactByFingerprint(c.candidate.file_path, scan.secretFingerprints),
-        confidence: c.candidate.confidence,
-        floor: Math.max(args.confidenceFloor ?? 0.7, FINDER_CONFIDENCE_FLOOR, effectiveManifest.lenses.find((l) => l.name === c.candidate.lens)?.confidenceFloor ?? 0),
-        reason: isUnverified ? "not verified" : "unresolved by the verifier",
-      };
-      report.low_confidence.push(entry);
-    }
-    if (unresolvedPossibleIds.size > 0) {
-      report.possible.sort((a, b) => severityRank(b.severity) - severityRank(a.severity) || (b.confidence ?? 0) - (a.confidence ?? 0));
-    }
-    // Each candidate's verdict, read after the report is final, so its
-    // outcome is what the developer was shown, or why not.
-    const answered = new Map(verified.flatMap((o) => o.answer.verdicts.map((v) => [v.id, { v, by: o.run.role }] as const)));
-    const keysOf = (list: readonly ReportFinding[] | undefined) => new Set((list ?? []).map(findingKey));
-    const [findingKeys, possibleKeys, observationShown] = [keysOf(report.findings), keysOf(report.possible), keysOf(report.observations)];
-    // Deduplication keeps one item per findingKey (highest severity, then first
-    // in built.items order). Track which candidate won each shown key so other
-    // confirmed candidates sharing it are recorded as "duplicate" with
-    // folded_into naming the kept candidate (issue 529).
-    const isDisabled = (source: string | null | undefined) => Boolean(source && config.disabledRules.some((glob) => matchesGlob(source, glob)));
-    const keepBest = (map: Map<string, typeof built.items[number]>, key: string, item: typeof built.items[number]) => {
-      const prev = map.get(key);
-      if (!prev || severityRank(item.finding.severity) > severityRank(prev.finding.severity)) map.set(key, item);
-    };
-    const findingKeeper = new Map<string, typeof built.items[number]>();
-    const observationKeeper = new Map<string, typeof built.items[number]>();
-    const possibleKeeper = new Map<string, typeof built.items[number]>();
-    for (const item of built.items) {
-      const key = keyOf(item);
-      if (duplicateKeys.has(key) || isDisabled(item.finding.source)) continue;
-      const low = lowConfidenceOf(item.finding);
-      if (findingKeys.has(key) && item.v.tier === "finding" && low === null) keepBest(findingKeeper, key, item);
-      else if (observationShown.has(key) && item.v.tier === "observation" && low === null) keepBest(observationKeeper, key, item);
-      else if (possibleKeys.has(key) && item.v.tier === "finding" && low !== null && item.finding.confidence >= FINDER_CONFIDENCE_FLOOR) keepBest(possibleKeeper, key, item);
-    }
-    const keeperIdOf = (key: string): string | null => findingKeeper.get(key)?.c.id ?? observationKeeper.get(key)?.c.id ?? possibleKeeper.get(key)?.c.id ?? null;
-    const outcomeOf = (c: VerifyCandidate, v: VerifyVerdict | undefined): [VerdictOutcome, string | null] => {
-      if (hiddenIsolatedScanners.has(c.id)) return ["below_threshold", null];
-      if (!v || unverified.has(c.id)) return ["not_verified", null];
-      if (v.verdict === "unresolved" && unresolvedPossibleIds.has(c.id)) return ["possible", null];
-      if (v.verdict !== "confirmed") return [v.verdict, null];
-      const item = byId.get(c.id);
-      if (!item) return ["not_verified", null];
-      const key = keyOf(item);
-      if (duplicateKeys.has(key)) {
-        let into = foldedInto.get(key);
-        const seenFold = new Set<string>([key]);
-        while (into && foldedInto.has(keyOf(into)) && !seenFold.has(keyOf(into))) {
-          seenFold.add(keyOf(into));
-          into = foldedInto.get(keyOf(into));
-        }
-        return ["duplicate", into ? (keeperIdOf(keyOf(into)) ?? into.c.id) : null];
-      }
-      if (findingKeys.has(key)) {
-        const keeper = findingKeeper.get(key)?.c.id ?? null;
-        return !keeper || keeper === c.id ? ["finding", null] : ["duplicate", keeper];
-      }
-      if (observationShown.has(key)) {
-        const keeper = observationKeeper.get(key)?.c.id ?? null;
-        return !keeper || keeper === c.id ? ["observation", null] : ["duplicate", keeper];
-      }
-      if (possibleKeys.has(key)) {
-        const keeper = possibleKeeper.get(key)?.c.id ?? null;
-        if (keeper) return keeper === c.id ? ["possible", null] : ["duplicate", keeper];
-      }
-      const f = item.finding;
-      if (report.low_confidence.some((low) => low.title === f.title && low.file_path === f.file_path && low.confidence === f.confidence)) return ["low_confidence", null];
-      if (isDisabled(f.source)) return ["rule_disabled", null];
-      if (observationKeys.has(key)) return [supersededKeys.has(key) ? "duplicate" : hiddenScannerObservationKeys.has(key) ? "below_threshold" : "observation_omitted", null];
-      if (!listed(f.severity)) return ["below_threshold", null];
-      // A shown finding with the same key, or one defect beside it, took its place.
-      return ["duplicate", null];
-    };
-    const verdicts: VerdictRecord[] = allCandidates.flatMap((c): VerdictRecord[] => {
-      const got = answered.get(c.id);
-      const v = got?.v;
-      const [outcome, folded] = outcomeOf(c, v);
-      const reconciled = reconciledDrops.get(c.id);
-      const row: VerdictRecord = {
-        id: c.id, kind: c.kind, raised_by: c.kind === "finder" ? c.foundBy : [c.candidate.token],
-        title: c.kind === "finder" ? c.candidate.title : c.candidate.message, file_path: candidateFile(c), line_number: candidateLine(c),
-        by: got?.by ?? null, verdict: v?.verdict ?? null,
-        reason: reconciled && outcome === "duplicate"
-          ? redactByFingerprint(`merged with ${reconciled.keep}: ${reconciled.reason}`, scan.secretFingerprints)
-          : (v?.reason ?? null),
-        duplicate_of: v?.duplicate_of ?? null, folded_into: folded,
-        severity: v?.severity ?? null, confidence: v?.confidence ?? null, tier: v?.tier ?? null, outcome,
-      };
-      const foldedItems = foldedBySurvivorId.get(c.id);
-      if (!foldedItems?.length) return [row];
-      return [
-        row,
-        ...foldedItems.map((item, foldIdx): VerdictRecord => ({
-          id: `${c.id}:folded${foldIdx + 1}`,
-          kind: "finder",
-          raised_by: item.foundBy,
-          title: item.candidate.title,
-          file_path: item.candidate.file_path,
-          line_number: item.candidate.line_number,
-          by: null,
-          verdict: null,
-          reason: `folded into ${c.id}`,
-          duplicate_of: null,
-          folded_into: c.id,
-          severity: item.candidate.severity,
-          confidence: item.candidate.confidence,
-          tier: null,
-          outcome: "duplicate",
-        })),
-      ];
-    });
-    ledger.placed(verdicts, unverified, new Map([...unresolvedHidden].map(([id, key]): [string, Unshown] =>
-      [id, key === null ? { rule: "rule_disabled" } : { rule: "duplicate", into: unresolvedByKey.get(key) ?? keeperIdOf(key) }])));
-    for (const run of runs) for (const dropped of run.dropped ?? []) {
-      const entry = { title: dropped.title, file_path: dropped.file_path, confidence: dropped.confidence, floor: args.confidenceFloor ?? 0.7, reason: dropped.reason };
-      report.low_confidence.push(entry);
-    }
-    if (notes.length) report.notes = [...(report.notes ?? []), ...notes];
+    if (!built.ok) throw new Error(`staged assembly could not be checked: ${built.errors.map((e) => e.text).join("; ")}`);
+    ledger.placed(built);
     runs.sort((a, b) => compareRunOrder(a.order, b.order));
     rounds.sort((a, b) => runs.findIndex((r) => r.role === a.by) - runs.findIndex((r) => r.role === b.by) || a.round - b.round);
-    const blocking = config.blockOnSeverity;
     const calls = runs.flatMap((r) => [...(r.session.calls?.() ?? r.session.attempts ?? [])]);
     if (timedOut !== null) { missing.unshift(timedOut); causes.unshift({ cause: "deadline_timeout" }); }
     if (breach !== null) { missing.unshift(breach); causes.unshift({ cause: "boundary_breach" }); }
-    // The verdict reads `missing` after the timeout and the breach join it.
-    report.verdict =
-      missing.length > 0
-        ? "incomplete"
-        : blocking &&
-            (report.findings.some((f) => severityRank(f.severity) >= severityRank(blocking)) ||
-              report.not_reviewed.some((c) => severityRank(c.reviewSeverity) >= severityRank(blocking)))
-          ? "blocked"
-          : "passed";
     const trace = runs.flatMap((r) => r.talk.trace.map((t) => ({ ...t, session: r.role })));
     const sessions = runs.map(recordOf);
-    const submission = { ...built.submission, findings: built.submission.findings.filter((_, i) => {
-      const item = built.items[i]!;
-      if (item.c.kind === "scanner") return true;
-      const key = findingKey({ ...item.finding, line_end: item.finding.line_end ?? item.finding.line_number, candidate: null });
-      return item.v.tier === "finding" && !duplicateKeys.has(key);
-    }).map((finding) => {
-      // A survivor keeps the severity it was raised to, so a replay blocks too.
-      const severity = raised.get(findingKey({ ...finding, line_end: finding.line_end ?? finding.line_number, candidate: finding.candidate ?? null }));
-      return severity ? { ...finding, severity } : finding;
-    }) };
-    // Only finder runs whose unit completed an accepted pass credit coverage.
-    // A finder that started and then timed out or failed never examined its
-    // ranges, so crediting its briefCarried would undercount unread ranges.
-    const finished = new Set(units.filter((u) => !incompleteUnits.has(u.id) && (isExemptUnit(u) || findings.some((f) => f.passRole === `finder:${u.id}:all`) || (["local", "contracts"] as const).every((pass) => findings.some((f) => f.passRole === `finder:${u.id}:${pass}`)))).map((u) => u.id));
-    const accepted = new Set(findings.map((f) => f.run));
-    const sent = runs.filter((r) => accepted.has(r) && (r.unit === undefined || finished.has(r.unit) || incompleteUnits.has(r.unit)) && (r.session.sentRounds ?? r.talk.rounds) > 0);
-    const digested = new Set(sent.filter((r) => r.digestCarried.length).map((r) => r.unit));
-    for (const unit of units) if (unit.digest && digested.has(unit.id)) {
-      (report.notes ??= []).push(`structural summary coverage (${unit.digest.kind}): ${unit.hunks.filter((h) => unit.digest!.processed.includes(h.id)).map((h) => `${h.path}:${h.start}-${h.end}`).join(", ")}`);
-    }
-    return { report, submission, sessions, trace, usage: { calls, totals: usageTotals(calls) }, rounds, verdicts, ledger: ledger.record(), missing: [...new Set(missing)], causes, required: requiredCandidates(scan, config).length, disposed: requiredCandidates(scan, config).filter((c) => !unverified.has(c.id)).length, isolatedUnchecked: isolatedStuckScanners.size, obligations: hunks, briefCarried: sent.flatMap((r) => r.briefCarried), digestCarried: sent.flatMap((r) => r.digestCarried), delivered: sent.flatMap((r) => r.talk.carried.slice(0, Math.max(0, (r.session.sentRounds ?? r.talk.rounds) - 1)).flat()),
+    return { report: built.report, submission: built.submission, sessions, trace, usage: { calls, totals: usageTotals(calls) }, rounds, verdicts: built.verdicts, ledger: ledger.record(), missing: [...new Set(missing)], causes, required: requiredCandidates(scan, config).length, disposed: requiredCandidates(scan, config).filter((c) => !unverified.has(c.id)).length, isolatedUnchecked: isolatedStuckScanners.size, obligations: hunks, briefCarried: sent.flatMap((r) => r.briefCarried), digestCarried: sent.flatMap((r) => r.digestCarried), delivered: sent.flatMap((r) => r.talk.carried.slice(0, Math.max(0, (r.session.sentRounds ?? r.talk.rounds) - 1)).flat()),
       answered: findings.length > 0 || verified.length > 0,
       finishedUnits: [...finished],
       unverifiedFiles: [...new Set(allCandidates.filter((c) => unverified.has(c.id) && !isolatedStuckScanners.has(c.id)).flatMap((c) => [candidateFile(c), ...(c.kind === "finder" ? units.filter((u) => c.foundBy.some((role) => role.startsWith(`finder:${u.id}:`))).flatMap((u) => [...u.files, ...u.hunks.map((h) => h.path)]) : [])]))] };

@@ -113,6 +113,7 @@ import type {
   SelectedLens,
   SubmissionV2,
   TraceEntry,
+  VerdictRecord,
   WholeRepo,
 } from "@openqodex/core";
 import { PacketCollision, PacketLeak, renderImpactBlock, writePacket } from "@openqodex/graph";
@@ -132,7 +133,7 @@ import type { Neighbourhood } from "./neighbourhood.js";
 import { SURFACE_BLOCK_BYTES, renderSurfaceBlock } from "./surfaces.js";
 import { longestBrief, obligations, partBudget, unitsOf } from "./units.js";
 import { fileProgress, REVIEW_SESSIONS_CONCURRENCY, runStagedReview } from "./stages.js";
-import type { CheckpointReviewer, StagedCheckpoint, VerdictRecord } from "./stages.js";
+import type { CheckpointReviewer, StagedCheckpoint } from "./stages.js";
 import { createSessionPool } from "./session-pool.js";
 import type { SessionPool } from "./session-pool.js";
 import { modelEvidence } from "./evidence.js";
@@ -451,7 +452,7 @@ export type ReviewCoreResult =
       // Staged correction rounds in session order, after the live events.
       rounds?: CorrectionRound[];
       // Staged only: every candidate the verifiers were given, with its
-      // verdict, reason and outcome (stages.ts VerdictRecord).
+      // verdict, reason and outcome (core's VerdictRecord).
       verdicts?: VerdictRecord[];
       // Staged only: every step of every candidate, in order.
       ledger?: LedgerRecord;

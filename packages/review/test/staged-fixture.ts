@@ -3,7 +3,9 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DEFAULT_CONFIG, configHash } from "@openqodex/core";
 import type { Candidate, Change, FindCandidate, RunManifest, ScanResult, VerifyCandidate, VerifyVerdict } from "@openqodex/core";
+import { contradictions } from "../../core/src/test-fixtures.js";
 import type { ModelResponse } from "../src/reviewer.js";
+import type { StagedResult } from "../src/stages.js";
 import { tmpdir } from "node:os";
 const dirs: string[] = [];
 // These fixtures start no process, so their cleanup only removes files.
@@ -27,5 +29,11 @@ export function candidate(file: string, title = "Unsafe operation"): FindCandida
 }
 export function verdict(c: VerifyCandidate, outcome: VerifyVerdict["verdict"] = "confirmed"): VerifyVerdict {
   return { id: c.id, verdict: outcome, reason: "The changed operation accepts unsafe input.", severity: "major", category: c.kind === "finder" ? c.candidate.category : "security", confidence: 0.9, file_path: c.kind === "finder" ? c.candidate.file_path : c.candidate.filePath, line_number: 1, title: c.kind === "finder" ? c.candidate.title : "Unsafe scanner operation", problem: "The changed operation accepts unsafe input.", consequence: "A caller can cause incorrect output.", fix: "Validate the input before using it.", tier: "finding" };
+}
+// Where the report, verdicts.json and the ledger of a staged review disagree
+// about how a candidate ended. Empty when they tell one story.
+export function disagreements({ report, verdicts, ledger: { events } }: StagedResult): string[] {
+  const placements = events.flatMap((e) => (e.at === "placed" ? [e] : []));
+  return contradictions({ report, verdicts, placements, rejected: events.filter((e) => e.at === "rejected").length });
 }
 export const reply = (answer: unknown): ModelResponse => ({ message: { text: JSON.stringify(answer), toolCalls: [] }, usage: { model: "fixture", inputTokens: 10, outputTokens: 5, costUsd: 0.01 } });

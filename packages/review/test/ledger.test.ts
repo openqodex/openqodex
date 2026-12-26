@@ -16,7 +16,7 @@
 //  5. A corrected verdict is missing, a verdict that did not change repeats,
 //     or a merge of the reconciler's reads as the verifier's word.
 //  6. A candidate's place is not where the report put it, or the rule is not
-//     why (one row per place).
+//     why (one row per place, and every review here compared as a whole).
 //  7. A review that ran out of time, broke off or gave up on a verifier
 //     leaves a candidate without an end.
 //  8. An answer thrown out because its session breached as it closed still
@@ -39,7 +39,7 @@ import type { Turn } from "../src/agents/driver.js";
 import { RECONCILE_ROLE, runStagedReview } from "../src/stages.js";
 import type { ReconcileMerge, StagedArgs, StagedCheckpointData } from "../src/stages.js";
 import { MAX_BRIEF_BYTES, obligations, unitsOf } from "../src/units.js";
-import { candidate, cleanupFixtures, fixture, scanner, verdict } from "./staged-fixture.js";
+import { candidate, cleanupFixtures, disagreements, fixture, scanner, verdict } from "./staged-fixture.js";
 
 afterAll(() => {
   cleanupFixtures();
@@ -75,7 +75,8 @@ type Script = {
 };
 
 // Runs a review. Whatever the script, its ledger keeps the contract's rules
-// and ends the candidates verdicts.json lists, in the same order.
+// and ends the candidates verdicts.json lists, in the same order and where the
+// report has them.
 async function review(script: Script = {}) {
   const f = fixture(script.files ?? ["a.ts"]);
   for (const file of f.change.changedPaths) {
@@ -117,6 +118,7 @@ async function review(script: Script = {}) {
   const { events } = r.ledger;
   expect(validateLedger(events)).toEqual({ ok: true, errors: [] });
   expect(events.filter((e) => e.at === "placed").map((e) => e.id)).toEqual(r.verdicts.map((v) => v.id));
+  expect(disagreements(r)).toEqual([]);
   // Each step of one candidate, without its number.
   const steps = (id: string) => events.filter((e) => e.at !== "plan" && e.id === id).map(({ seq: _seq, v: _v, ...step }) => step);
   const place = (id: string) => steps(id).at(-1);

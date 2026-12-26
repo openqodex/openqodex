@@ -1,0 +1,480 @@
+// The end of a staged review: the place of every candidate, and the report, the
+// saved submission and the rows of verdicts.json that follow from it.
+//
+// Failures guarded, written before the code:
+//  1. A candidate ends in the wrong place, or the rule that is named is not
+//     why. The table below has one row per way a candidate can end.
+//  2. The report, verdicts.json and the ledger's places tell different
+//     stories of one candidate (`contradictions`, checked on every row).
+//  3. A duplicate names no survivor, or one that was itself folded away: along
+//     a chain, in either direction of a link, or by the same place and title.
+//  4. Candidates that name each other as duplicates hang the review, or fold
+//     each other away until none is shown.
+//  5. A folded major leaves its minor survivor minor, so the review passes, or
+//     a replay of the saved submission does not block where the review did.
+//     The severity of a note reaches a finding.
+//  6. Two candidates that look alike (one title, one file, one confidence) are
+//     taken for each other: one gets the other's place or line.
+//  7. The order the candidates arrive in changes the report, or which one of
+//     two equals is kept.
+//  8. A verifier quotes a secret, and its note lands among the findings, or the
+//     secret is printed.
+//  9. Something the report also carries is lost or out of order: the lines a
+//     dropped candidate gets, the notes, what no verifier checked.
+// 10. An answer that breaks a rule is not put down to its candidate, so the
+//     wrong verifier is asked again.
+// 11. The input is changed: a verdict, a candidate, the config or the scan.
+import { describe, expect, it } from "vitest";
+import { makeLineSet } from "../../../tests/line-set.mjs";
+import { assembleStagedReport, type StagedAssemblyInput, type StagedCandidate } from "./assemble.js";
+import { checkSubmission, SUPPRESSION_RULE } from "./finalize.js";
+import { fingerprintSecrets } from "./redact.js";
+import { contradictions, makeChange, makeConfig, makeManifest, makeScan } from "./test-fixtures.js";
+import type { Candidate, Config, FindCandidate, Severity, VerifyVerdict } from "./types.js";
+
+const LINES = Array.from({ length: 400 }, (_, i) => i + 1);
+const change = makeChange({
+  files: ["a.ts", "b.ts"].map((path) => ({ path, status: "modified", oldPath: null, binary: false })),
+  changedPaths: ["a.ts", "b.ts"],
+  coverage: new Map([["a.ts", makeLineSet(LINES)], ["b.ts", makeLineSet(LINES)]]),
+});
+
+type Rest = Partial<Omit<StagedCandidate, "candidate" | "answer">> & { rank?: number };
+const answer = (id: string, n: number, said: Partial<VerifyVerdict> | null, rank: number): Pick<StagedCandidate, "answer"> => said === null ? {} : {
+  answer: {
+    by: "verifier:u1:1",
+    rank,
+    verdict: { id, verdict: "confirmed", reason: `Reason ${n}.`, severity: "major", category: "bug", confidence: 0.9, file_path: "a.ts", line_number: n * 10, title: `Problem ${n}`, problem: "The check is gone.", consequence: "Bad input gets in.", fix: "Put the check back.", tier: "finding", ...said },
+  },
+};
+// The finder's candidate k<n>, raised on line n * 10 of a.ts. `said` is what
+// the verifier changed of its answer, a confirmed major at 0.9 confidence;
+// null when no verifier answered.
+const k = (n: number, said: Partial<VerifyVerdict> | null = {}, { rank = n, raised, ...rest }: Rest & { raised?: Partial<FindCandidate> } = {}): StagedCandidate => ({
+  candidate: {
+    id: `k${n}`, kind: "finder", foundBy: ["finder:u1:all"],
+    candidate: { severity: "major", category: "bug", confidence: 0.8, file_path: "a.ts", line_number: n * 10, title: `Problem ${n}`, claim: `Problem ${n}, says the finder.`, evidence: [{ file_path: "a.ts", line_number: n * 10, quote: "code" }], ...raised },
+  },
+  ...answer(`k${n}`, n, said, rank),
+  ...rest,
+});
+// The scanner's candidate c<n>, on the same lines.
+const c = (n: number, said: Partial<VerifyVerdict> | null = {}, { rank = 100 + n, raised, ...rest }: Rest & { raised?: Partial<Candidate> } = {}): StagedCandidate => ({
+  candidate: {
+    id: `c${n}`, kind: "scanner",
+    candidate: { id: `c${n}`, token: `ruff:X${n}`, source: "ruff", ruleId: `X${n}`, filePath: "a.ts", lineStart: n * 10, lineEnd: n * 10, severity: "high", reviewSeverity: "major", message: `Lint ${n}`, reference: null, ...raised },
+  },
+  ...answer(`c${n}`, n, said, rank),
+  ...rest,
+});
+// The same finding as k<n> to the report: its place and its title.
+const like = (n: number, said: Partial<VerifyVerdict> = {}): Partial<VerifyVerdict> => ({ line_number: n * 10, title: `Problem ${n}`, ...said });
+const note = (said: Partial<VerifyVerdict> = {}): Partial<VerifyVerdict> => ({ tier: "observation", ...said });
+
+type Over = Partial<Omit<StagedAssemblyInput, "config" | "candidates">> & { config?: Partial<Config> };
+// A major blocks and anything under a minor is hidden, unless told otherwise.
+function inputOf(candidates: StagedCandidate[], { config, ...over }: Over = {}): StagedAssemblyInput {
+  return {
+    change,
+    scan: makeScan({ candidates: candidates.flatMap(({ candidate }) => (candidate.kind === "scanner" ? [candidate.candidate] : [])), scanners: [], secretFingerprints: [] }),
+    manifest: makeManifest(change, { lenses: [{ name: "shape", confidenceFloor: 0.7 }, { name: "strict", confidenceFloor: 0.85 }] }),
+    config: makeConfig({ blockOnSeverity: "major", severityThreshold: "minor", ...config }),
+    summary: "Reviewed units u1.",
+    candidates,
+    dropped: [],
+    lineCount: () => 400,
+    notes: [],
+    coverageNotes: [],
+    incomplete: false,
+    generatedAt: "2026-12-26T00:00:00.000Z",
+    ...over,
+  };
+}
+function assemble(candidates: StagedCandidate[], over: Over = {}) {
+  const input = inputOf(candidates, over);
+  const r = assembleStagedReport(input);
+  if (!r.ok) throw new Error(JSON.stringify(r.errors));
+  expect(contradictions({ ...r, rejected: input.dropped.length })).toEqual([]);
+  return r;
+}
+type Assembled = ReturnType<typeof assemble>;
+const placesOf = (r: Assembled) => Object.fromEntries(r.placements.map((p) => [p.id, [p.group, p.rule, ...("folded_into" in p ? [String(p.folded_into)] : [])].join(" ")]));
+const outcomesOf = (r: Assembled) => Object.fromEntries(r.verdicts.map((v) => [v.id, `${v.outcome}${v.folded_into === null ? "" : ` ${v.folded_into}`}`]));
+const linesOf = (list: { title: string; severity: string }[] | undefined) => (list ?? []).map((f) => `${f.title} ${f.severity}`);
+
+// What a row shows. A list it leaves out is empty, a verdict it leaves out has
+// passed, and nothing is hidden by the severity threshold unless it says so.
+type Shows = { findings?: string[]; possible?: string[]; observations?: string[]; low?: string[]; below?: number; omitted?: number; verdict?: string; places: Record<string, string> };
+type Row = { name: string; from: StagedCandidate[]; over?: Over; shows: Shows };
+
+describe("the place of a candidate, one row per way to end", () => {
+  const isolated = { unverified: "answer_rejected", isolated: true };
+  const gaveUp: Partial<VerifyVerdict> = { verdict: "unresolved", reason: "the verifier exhausted its correction rounds" };
+  const unsettled = (said: Partial<VerifyVerdict> = {}): Partial<VerifyVerdict> => ({ verdict: "unresolved", ...said });
+  const lens = { raised: { lens: "shape" } };
+  const noLens: Over = { config: { disabledRules: ["lens:sh*"] } };
+  // Of these the fourth is the least sure, so it is the thirteenth listed.
+  const thirteen = Array.from({ length: 13 }, (_, i) => k(i + 1, note({ severity: "minor", ...(i === 3 ? { confidence: 0.75 } : {}) })));
+  const shownNotes = (ns: number[]) => Object.fromEntries(ns.map((n) => [`k${n}`, "observation confirmed"]));
+
+  const rows: Row[] = [
+    // Confirmed problems, by severity.
+    { name: "a problem at the block severity is a finding and blocks", from: [k(1)], shows: { findings: ["Problem 1 major"], verdict: "blocked", places: { k1: "finding confirmed" } } },
+    { name: "a problem under the block severity is a finding and does not block", from: [k(1, { severity: "minor" })], shows: { findings: ["Problem 1 minor"], places: { k1: "finding confirmed" } } },
+    { name: "a problem under the severity threshold is hidden and counted", from: [k(1, { severity: "nitpick" })], shows: { below: 1, places: { k1: "hidden below_threshold" } } },
+    { name: "a problem that blocks is shown even under the severity threshold", from: [k(1)], over: { config: { severityThreshold: "critical" } }, shows: { findings: ["Problem 1 major"], verdict: "blocked", places: { k1: "finding confirmed" } } },
+    { name: "a critical problem blocks nothing when no severity does", from: [k(1, { severity: "critical" })], over: { config: { blockOnSeverity: null } }, shows: { findings: ["Problem 1 critical"], places: { k1: "finding confirmed" } } },
+    { name: "a suppression comment the change adds is a finding at any severity", from: [c(1, { severity: "info" }, { raised: { ruleId: SUPPRESSION_RULE, token: `ruff:${SUPPRESSION_RULE}` } })], shows: { findings: ["Problem 1 info"], places: { c1: "finding confirmed" } } },
+
+    // Confirmed problems under the confidence floor.
+    { name: "a problem a little under the floor is a possible issue and never blocks", from: [k(1, { confidence: 0.5, severity: "critical" })], shows: { possible: ["Problem 1 critical"], places: { k1: "possible below_floor" } } },
+    { name: "a problem under 0.5 confidence is only traced", from: [k(1, { confidence: 0.49 })], shows: { low: ["Problem 1 0.49 of 0.7"], places: { k1: "low_confidence below_floor" } } },
+    { name: "a possible issue under the severity threshold is only traced", from: [k(1, { confidence: 0.6, severity: "nitpick" })], shows: { low: ["Problem 1 0.6 of 0.7"], places: { k1: "low_confidence below_floor" } } },
+    { name: "the higher floor of its lens makes a problem a possible issue", from: [k(1, { confidence: 0.8 }, { raised: { lens: "strict" } })], shows: { possible: ["Problem 1 major"], places: { k1: "possible below_floor" } } },
+    { name: "the caller's lower floor makes a problem a finding", from: [k(1, { confidence: 0.6 })], over: { confidenceFloor: 0.6 }, shows: { findings: ["Problem 1 major"], verdict: "blocked", places: { k1: "finding confirmed" } } },
+
+    // Notes (observation tier).
+    { name: "a note is an observation and never blocks", from: [k(1, note())], shows: { observations: ["Problem 1 major"], places: { k1: "observation confirmed" } } },
+    { name: "a finder's note is shown under the severity threshold", from: [k(1, note({ severity: "info" }))], shows: { observations: ["Problem 1 info"], places: { k1: "observation confirmed" } } },
+    { name: "a scanner's note under the severity threshold is hidden and counted", from: [c(1, note({ severity: "nitpick" }))], shows: { below: 1, places: { c1: "hidden below_threshold" } } },
+    { name: "a scanner's note at the severity threshold is an observation", from: [c(1, note({ severity: "minor" }))], shows: { observations: ["Problem 1 minor"], places: { c1: "observation confirmed" } } },
+    {
+      name: "a scanner's note that breaks a written rule is shown under the severity threshold",
+      from: [c(1, note({ severity: "nitpick", rule: { file: "STYLE.md", heading: null, quote: "Name every query parameter" } }))],
+      over: { instructionFiles: [{ path: "STYLE.md", text: "Name every query parameter.", source: "work tree" }] },
+      shows: { observations: ["Problem 1 nitpick"], places: { c1: "observation confirmed" } },
+    },
+    {
+      name: "the note after the twelfth, the least sure one, is left out and counted, and keeps its duplicate",
+      from: [...thirteen, k(14, { confidence: 0.6, duplicate_of: "k4" })],
+      shows: {
+        observations: [1, 2, 3, 5, 6, 7, 8, 9, 10, 11, 12, 13].map((n) => `Problem ${n} minor`),
+        omitted: 1,
+        places: { ...shownNotes([1, 2, 3, 5, 6, 7, 8, 9, 10, 11, 12, 13]), k4: "hidden observation_omitted", k14: "hidden duplicate k4" },
+      },
+    },
+    {
+      name: "a note does not fold into the one it names when that one is left out",
+      from: [...thirteen, k(14, note({ duplicate_of: "k4" }))],
+      shows: {
+        observations: ["Problem 14 major", ...[1, 2, 3, 5, 6, 7, 8, 9, 10, 11, 12].map((n) => `Problem ${n} minor`)],
+        omitted: 2,
+        places: { ...shownNotes([1, 2, 3, 5, 6, 7, 8, 9, 10, 11, 12, 14]), k4: "hidden observation_omitted", k13: "hidden observation_omitted" },
+      },
+    },
+    { name: "a note gives way to the finding that is its duplicate", from: [k(1, note()), k(2, { duplicate_of: "k1" })], shows: { findings: ["Problem 2 major"], verdict: "blocked", places: { k1: "hidden duplicate null", k2: "finding confirmed" } } },
+    { name: "a note stays when the finding that names it is under the severity threshold", from: [k(1, note()), k(2, { severity: "nitpick", duplicate_of: "k1" })], shows: { observations: ["Problem 1 major"], below: 1, places: { k1: "observation confirmed", k2: "hidden below_threshold" } } },
+    { name: "a note under the floor is only traced, with its reason", from: [k(1, note({ confidence: 0.6 }))], shows: { low: ["Problem 1 0.6 of 0.7, observation under the floor"], places: { k1: "low_confidence below_floor" } } },
+    { name: "a note under 0.5 confidence is traced once, with its reason", from: [k(1, note({ confidence: 0.4, severity: "nitpick" }))], shows: { low: ["Problem 1 0.4 of 0.7, observation under the floor"], places: { k1: "low_confidence below_floor" } } },
+
+    { name: "a note of a disabled rule is hidden and not counted", from: [k(1, note(), lens)], over: noLens, shows: { places: { k1: "hidden rule_disabled" } } },
+    { name: "a note under the floor keeps its trace beside the possible issue it names", from: [k(1, { confidence: 0.6 }), k(2, note({ confidence: 0.6, duplicate_of: "k1" }))], shows: { possible: ["Problem 1 major"], low: ["Problem 2 0.6 of 0.7, observation under the floor"], places: { k1: "possible below_floor", k2: "low_confidence below_floor" } } },
+
+    // Candidates no verifier could settle.
+    { name: "an unsettled problem raised at 0.6 is a possible issue and never blocks", from: [k(1, unsettled(), { raised: { confidence: 0.6, severity: "critical" } })], shows: { possible: ["Problem 1 critical"], places: { k1: "possible unresolved" } } },
+    { name: "an unsettled problem raised under 0.6 is only traced", from: [k(1, unsettled(), { raised: { confidence: 0.59 } })], shows: { low: ["Problem 1 0.59 of 0.7, unresolved by the verifier"], places: { k1: "low_confidence unresolved" } } },
+    { name: "an unsettled problem a finding already names is its duplicate", from: [k(1), k(2, unsettled(), { raised: { line_number: 10, title: "Problem 1" } })], shows: { findings: ["Problem 1 major"], verdict: "blocked", places: { k1: "finding confirmed", k2: "hidden duplicate k1" } } },
+    { name: "an unsettled problem an unsettled one already names is its duplicate", from: [k(1, unsettled()), k(2, unsettled(), { raised: { line_number: 10, title: "Problem 1" } })], shows: { possible: ["Problem 1 major"], places: { k1: "possible unresolved", k2: "hidden duplicate k1" } } },
+    { name: "an unsettled problem named by a problem that was folded away is the survivor's duplicate", from: [k(1), k(2, { duplicate_of: "k1" }), k(3, unsettled(), { raised: { line_number: 20, title: "Problem 2" } })], shows: { findings: ["Problem 1 major"], verdict: "blocked", places: { k1: "finding confirmed", k2: "hidden duplicate k1", k3: "hidden duplicate k1" } } },
+    { name: "an unsettled problem of a disabled rule is hidden", from: [k(1, unsettled(), lens)], over: noLens, shows: { places: { k1: "hidden rule_disabled" } } },
+
+    // Candidates that were disproved, or that no verdict counts for.
+    { name: "a disproved problem is hidden", from: [k(1, { verdict: "refuted" })], shows: { places: { k1: "hidden refuted" } } },
+    { name: "a disproved scanner candidate is hidden", from: [c(1, { verdict: "refuted" })], shows: { places: { c1: "hidden refuted" } } },
+    { name: "a problem whose verifier ran out of time is traced as not verified", from: [k(1, null, { unverified: "deadline_timeout" })], over: { incomplete: true }, shows: { low: ["Problem 1 0.8 of 0.7, not verified"], verdict: "incomplete", places: { k1: "not_verified deadline_timeout" } } },
+    { name: "a verdict that no longer counts leaves its problem not verified", from: [k(1, {}, { unverified: "boundary_breach" })], over: { incomplete: true }, shows: { low: ["Problem 1 0.8 of 0.7, not verified"], verdict: "incomplete", places: { k1: "not_verified boundary_breach" } } },
+    { name: "a scanner candidate whose verifier left its boundary is not reviewed", from: [c(1, null, { unverified: "boundary_breach" })], over: { incomplete: true }, shows: { verdict: "incomplete", places: { c1: "not_verified boundary_breach" } } },
+    { name: "a scanner candidate whose verifier ran out of time is not reviewed at any severity", from: [c(1, null, { unverified: "deadline_timeout", raised: { reviewSeverity: "nitpick" } })], over: { incomplete: true }, shows: { verdict: "incomplete", places: { c1: "not_verified deadline_timeout" } } },
+    { name: "a candidate without an answer or a cause is not verified either", from: [k(1, null), c(1, null)], over: { incomplete: true }, shows: { low: ["Problem 1 0.8 of 0.7, not verified"], verdict: "incomplete", places: { k1: "not_verified reviewer_failed", c1: "not_verified reviewer_failed" } } },
+    { name: "a scanner candidate given up on alone is not reviewed, and blocks at its own severity", from: [c(1, gaveUp, isolated)], shows: { verdict: "blocked", places: { c1: "not_verified answer_rejected" } } },
+    { name: "a scanner candidate given up on alone is hidden under the severity threshold", from: [c(1, gaveUp, { ...isolated, raised: { reviewSeverity: "nitpick" } })], shows: { below: 1, places: { c1: "hidden below_threshold" } } },
+    { name: "a problem of a disabled rule is hidden and not counted", from: [k(1, {}, lens)], over: noLens, shows: { places: { k1: "hidden rule_disabled" } } },
+
+    // Duplicates the verifier named.
+    { name: "a duplicate is folded into the finding it names", from: [k(1), k(2, { duplicate_of: "k1" })], shows: { findings: ["Problem 1 major"], verdict: "blocked", places: { k1: "finding confirmed", k2: "hidden duplicate k1" } } },
+    { name: "a finder's duplicate is folded into the scanner's finding", from: [k(1, { duplicate_of: "c1" }), c(1)], shows: { findings: ["Problem 1 major"], verdict: "blocked", places: { k1: "hidden duplicate c1", c1: "finding confirmed" } } },
+    { name: "a duplicate of a disproved problem stands on its own", from: [k(1, { verdict: "refuted" }), k(2, { duplicate_of: "k1" })], shows: { findings: ["Problem 2 major"], verdict: "blocked", places: { k1: "hidden refuted", k2: "finding confirmed" } } },
+    { name: "a chain of duplicates folds into its last finding", from: [k(1, { duplicate_of: "k2" }), k(2, { duplicate_of: "k3" }), k(3)], shows: { findings: ["Problem 3 major"], verdict: "blocked", places: { k1: "hidden duplicate k3", k2: "hidden duplicate k3", k3: "finding confirmed" } } },
+    { name: "a chain passes a link under the floor to reach a finding", from: [k(1, { duplicate_of: "k2" }), k(2, { duplicate_of: "k3", confidence: 0.6 }), k(3)], shows: { findings: ["Problem 3 major"], verdict: "blocked", places: { k1: "hidden duplicate k3", k2: "hidden duplicate k3", k3: "finding confirmed" } } },
+    { name: "a finding stays when the one it names is under the floor, which becomes its duplicate", from: [k(1, { confidence: 0.6 }), k(2, { duplicate_of: "k1" })], shows: { findings: ["Problem 2 major"], verdict: "blocked", places: { k1: "hidden duplicate k2", k2: "finding confirmed" } } },
+    { name: "two problems that name each other keep the first", from: [k(1, { duplicate_of: "k2" }), k(2, { duplicate_of: "k1" })], shows: { findings: ["Problem 1 major"], verdict: "blocked", places: { k1: "finding confirmed", k2: "hidden duplicate k1" } } },
+    { name: "three problems that name each other in a circle keep the first", from: [k(1, { duplicate_of: "k2" }), k(2, { duplicate_of: "k3" }), k(3, { duplicate_of: "k1" })], shows: { findings: ["Problem 1 major"], verdict: "blocked", places: { k1: "finding confirmed", k2: "hidden duplicate k1", k3: "hidden duplicate k1" } } },
+    { name: "a problem that names one of a circle folds into the first of it", from: [k(1, { duplicate_of: "k3" }), k(2, { duplicate_of: "k3" }), k(3, { duplicate_of: "k2" })], shows: { findings: ["Problem 2 major"], verdict: "blocked", places: { k1: "hidden duplicate k2", k2: "finding confirmed", k3: "hidden duplicate k2" } } },
+    { name: "a problem that names itself is a finding", from: [k(1, { duplicate_of: "k1" })], shows: { findings: ["Problem 1 major"], verdict: "blocked", places: { k1: "finding confirmed" } } },
+    { name: "two copies that point at each other through a third keep one finding", from: [k(1, { duplicate_of: "k2", severity: "minor" }), k(2, { duplicate_of: "k3" }), k(3, like(1, { severity: "minor" }))], shows: { findings: ["Problem 1 major"], verdict: "blocked", places: { k1: "finding confirmed", k2: "hidden duplicate k1", k3: "hidden duplicate k1" } } },
+
+    { name: "a copy that names the copy in its own place folds where that one does", from: [k(1, { duplicate_of: "k2" }), k(2), k(3, like(1, { duplicate_of: "k1" }))], shows: { findings: ["Problem 2 major"], verdict: "blocked", places: { k1: "hidden duplicate k2", k2: "finding confirmed", k3: "hidden duplicate k2" } } },
+
+    // Duplicates of other kinds.
+    { name: "the same place and title twice is one finding, the first", from: [k(1), k(2, like(1))], shows: { findings: ["Problem 1 major"], verdict: "blocked", places: { k1: "finding confirmed", k2: "hidden duplicate k1" } } },
+    { name: "the same place and title twice is one finding, the more severe", from: [k(1, { severity: "minor" }), k(2, like(1))], shows: { findings: ["Problem 1 major"], verdict: "blocked", places: { k1: "hidden duplicate k2", k2: "finding confirmed" } } },
+    { name: "a duplicate of the copy that was not kept names the one that was", from: [k(1, { severity: "minor" }), k(2, like(1)), k(3, { duplicate_of: "k1" })], shows: { findings: ["Problem 1 major"], verdict: "blocked", places: { k1: "hidden duplicate k2", k2: "finding confirmed", k3: "hidden duplicate k2" } } },
+    { name: "a finding is kept over a more severe note in its place, at its own severity", from: [k(1, note({ severity: "critical" })), k(2, like(1, { severity: "minor" }))], shows: { findings: ["Problem 1 minor"], places: { k1: "hidden duplicate k2", k2: "finding confirmed" } } },
+    { name: "a note that names another finding does not take the one in its place along", from: [k(1), k(2, like(1, note({ duplicate_of: "k3" }))), k(3)], shows: { findings: ["Problem 1 major", "Problem 3 major"], verdict: "blocked", places: { k1: "finding confirmed", k2: "hidden duplicate k1", k3: "finding confirmed" } } },
+    { name: "a copy of a finding far under the floor has no line of its own", from: [k(1), k(2, like(1, { confidence: 0.4 })), k(3, like(1, note({ confidence: 0.4 })))], shows: { findings: ["Problem 1 major"], verdict: "blocked", places: { k1: "finding confirmed", k2: "hidden duplicate k1", k3: "hidden duplicate k1" } } },
+    { name: "two notes in one place are one observation", from: [k(1, note()), k(2, like(1, note()))], shows: { observations: ["Problem 1 major"], places: { k1: "observation confirmed", k2: "hidden duplicate k1" } } },
+    { name: "two possible issues in one place are one", from: [k(1, { confidence: 0.6 }), k(2, like(1, { confidence: 0.6, severity: "critical" }))], shows: { possible: ["Problem 1 critical"], places: { k1: "hidden duplicate k2", k2: "possible below_floor" } } },
+    { name: "a note folds into the note it names, at that note's severity", from: [k(1, note({ severity: "minor" })), k(2, note({ duplicate_of: "k1" }))], shows: { observations: ["Problem 1 minor"], places: { k1: "observation confirmed", k2: "hidden duplicate k1" } } },
+    { name: "a possible issue folds into the one it names, whichever is more severe", from: [k(1, { confidence: 0.6, severity: "minor" }), k(2, { confidence: 0.6, duplicate_of: "k1" })], shows: { possible: ["Problem 2 major"], places: { k1: "hidden duplicate k2", k2: "possible below_floor" } } },
+    { name: "a possible issue is the duplicate of the nearest finding its links reach", from: [k(1, { duplicate_of: "k3" }), k(2, { duplicate_of: "k4" }), k(3, { confidence: 0.6, duplicate_of: "k4" }), k(4, { confidence: 0.6 })], shows: { findings: ["Problem 1 major", "Problem 2 major"], verdict: "blocked", places: { k1: "finding confirmed", k2: "finding confirmed", k3: "hidden duplicate k1", k4: "hidden duplicate k2" } } },
+    { name: "a possible issue that a shown note names is the note's duplicate", from: [k(1, note({ duplicate_of: "k2" })), k(2, { confidence: 0.6 })], shows: { observations: ["Problem 1 major"], places: { k1: "observation confirmed", k2: "hidden duplicate k1" } } },
+    { name: "a note under the floor folds into the finding it names, with no trace", from: [k(1), k(2, note({ confidence: 0.6, duplicate_of: "k1" }))], shows: { findings: ["Problem 1 major"], verdict: "blocked", places: { k1: "finding confirmed", k2: "hidden duplicate k1" } } },
+    { name: "a note under the floor that a shown note names is that note's duplicate at any severity", from: [k(1, note({ duplicate_of: "k2" })), k(2, note({ confidence: 0.6, severity: "nitpick" }))], shows: { observations: ["Problem 1 major"], places: { k1: "observation confirmed", k2: "hidden duplicate k1" } } },
+    { name: "a finding only a note's severity lifted over the threshold is hidden, with the note and its duplicate", from: [k(1, { severity: "nitpick" }), k(2, like(1, note())), k(3, { confidence: 0.4, duplicate_of: "k1" })], shows: { below: 1, places: { k1: "hidden below_threshold", k2: "hidden duplicate k1", k3: "hidden duplicate k1" } } },
+    { name: "a finding under the severity threshold is the duplicate of the note in its place", from: [k(1, { severity: "nitpick" }), k(2, like(1, note({ severity: "info" })))], shows: { observations: ["Problem 1 nitpick"], places: { k1: "hidden duplicate k2", k2: "observation confirmed" } } },
+    { name: "a possible issue in the place of a finding under the severity threshold is hidden with it", from: [k(1, { severity: "nitpick" }), k(2, like(1, { severity: "nitpick", confidence: 0.6 }))], shows: { below: 1, places: { k1: "hidden below_threshold", k2: "hidden below_threshold" } } },
+
+    // Look-alikes: one title, one file and one confidence on two lines.
+    { name: "a duplicate is not put down to the trace of its look-alike", from: [k(1, { confidence: 0.4 }), k(2, { confidence: 0.4, title: "Problem 1" }), k(3, { duplicate_of: "k2" })], shows: { findings: ["Problem 3 major"], low: ["Problem 1 0.4 of 0.7"], verdict: "blocked", places: { k1: "low_confidence below_floor", k2: "hidden duplicate k3", k3: "finding confirmed" } } },
+    { name: "a traced problem is not put down to the unsettled one shown in its place", from: [k(1, { confidence: 0.6, severity: "nitpick" }), k(2, unsettled(), { raised: { line_number: 10, title: "Problem 1" } })], shows: { possible: ["Problem 1 major"], low: ["Problem 1 0.6 of 0.7"], places: { k1: "low_confidence below_floor", k2: "possible unresolved" } } },
+  ];
+
+  it.each(rows)("$name", ({ from, over, shows }) => {
+    const r = assemble(from, over);
+    const { report } = r;
+    expect({
+      findings: linesOf(report.findings),
+      possible: linesOf(report.possible),
+      observations: linesOf(report.observations),
+      low: report.low_confidence.map((l) => `${l.title} ${l.confidence} of ${l.floor}${l.reason ? `, ${l.reason}` : ""}`),
+      below: report.below_threshold,
+      omitted: report.observations_omitted,
+      verdict: report.verdict,
+      places: placesOf(r),
+    }).toEqual({ findings: [], possible: [], observations: [], low: [], below: 0, omitted: 0, verdict: "passed", ...shows });
+  });
+});
+
+describe("folding by id", () => {
+  it("lists a copy folded before the verifiers after its survivor, whatever becomes of that one", () => {
+    const copy = { candidate: { severity: "minor" as const, category: "bug" as const, confidence: 0.55, file_path: "a.ts", line_number: 20, title: "problem 2!", claim: "The same.", evidence: [] }, foundBy: ["finder:u1:deep"] };
+    const r = assemble([k(1), k(2, { duplicate_of: "k1" }, { folded: [copy] })]);
+    expect(r.verdicts.map((v) => v.id)).toEqual(["k1", "k2", "k2:folded1"]);
+    expect(r.verdicts[2]).toEqual({
+      id: "k2:folded1", kind: "finder", raised_by: ["finder:u1:deep"], title: "problem 2!", file_path: "a.ts", line_number: 20, by: null, verdict: null, reason: "folded into k2",
+      duplicate_of: null, folded_into: "k2", severity: "minor", confidence: 0.55, tier: null, outcome: "duplicate",
+    });
+    expect(r.placements.at(-1)).toEqual({ id: "k2:folded1", group: "hidden", rule: "duplicate", folded_into: "k2" });
+    // The fold before the verifiers and the verifier's word lead there already.
+    expect(r.merges).toEqual([]);
+  });
+
+  it("says who merged a candidate the reconciler folded, and keeps where it was", () => {
+    const merged = (n: number, said: Partial<VerifyVerdict>) => k(n, { duplicate_of: "k1", ...said }, { reconciled: { keep: "k1", reason: "One helper fixes both." } });
+    // k5 is on the survivor's own line, and k6 is the verifier's duplicate.
+    const r = assemble([k(1), merged(2, {}), merged(3, {}), merged(4, { file_path: "b.ts" }), merged(5, { line_number: 10 }), k(6, { duplicate_of: "k1" })]);
+    expect(placesOf(r)).toEqual({ k1: "finding confirmed", ...Object.fromEntries([2, 3, 4, 5, 6].map((n) => [`k${n}`, "hidden duplicate k1"])) });
+    expect(r.verdicts.map((v) => v.reason)).toEqual(["Reason 1.", ...Array<string>(4).fill("merged with k1: One helper fixes both."), "Reason 6."]);
+    expect(r.report.findings[0]).toMatchObject({ evidence: [{ file_path: "b.ts", line_number: 40 }], notes: ["Also at lines 20, 30"] });
+    // The survivor is hidden by its severity, so the other one still stands.
+    expect(assemble([k(1, { severity: "nitpick" }), merged(2, {})]).verdicts[1]).toMatchObject({ id: "k2", outcome: "finding", reason: "Reason 2." });
+  });
+
+  it("gives the survivor the lines in other files its duplicate's verdict rests on, and no others", () => {
+    const at = (file_path: string, line_number: number, removed?: true) => ({ file_path, line_number, quote: "code", ...(removed ? { removed } : {}) });
+    const evidence = [at("b.ts", 7), at("b.ts", 8), at("b.ts", 9, true), at("a.ts", 10)];
+    const relied_on = [7, 9].map((line_number) => ({ file_path: "b.ts", line_number }));
+    const r = assemble([k(1, { duplicate_of: "c1", relied_on }, { raised: { evidence } }), k(2, { duplicate_of: "k1", relied_on }, { raised: { evidence } }), c(1)]);
+    expect(r.report.findings).toHaveLength(1);
+    expect(r.report.findings[0]!.evidence).toEqual([{ file_path: "b.ts", line_number: 7 }]);
+  });
+
+  it("names a merge of its own only where no earlier merge leads", () => {
+    // k3 names k1, whose copy k2 is the one that is kept. k6 names k7, and the
+    // merge of k7 into k8 brings both there.
+    const r = assemble([
+      k(1, { severity: "minor" }), k(2, like(1)), k(3, { duplicate_of: "k1" }), k(4, { confidence: 0.6 }), k(5, { duplicate_of: "k4" }),
+      k(6, { confidence: 0.6, severity: "minor", duplicate_of: "k7" }), k(7, { confidence: 0.6, severity: "minor" }), k(8, { confidence: 0.6, duplicate_of: "k6" }),
+    ]);
+    expect(placesOf(r)).toMatchObject({ k1: "hidden duplicate k2", k3: "hidden duplicate k2", k4: "hidden duplicate k5", k6: "hidden duplicate k8", k7: "hidden duplicate k8" });
+    expect(r.merges).toEqual([{ id: "k1", into: "k2" }, { id: "k4", into: "k5" }, { id: "k7", into: "k8" }]);
+  });
+});
+
+// What a replay of the saved submission counts, as `openqodex review` does
+// when it checks a submission without a model.
+const replay = (from: StagedCandidate[], over: Over = {}) => {
+  const { scan, manifest, config, lineCount } = inputOf(from, over);
+  const checked = checkSubmission({ change, scan, manifest, config, lineCount, submission: assemble(from, over).submission });
+  if (!checked.ok) throw new Error(checked.errors.join("; "));
+  return { findings: linesOf(checked.report.findings), verdict: checked.report.verdict };
+};
+
+describe("the severity a folded finding hands on", () => {
+  it.each<{ name: string; from: StagedCandidate[]; findings: string[]; verdict: string }>([
+    { name: "a major raises its minor survivor, so the review still blocks", from: [k(1, { severity: "minor" }), k(2, { duplicate_of: "k1" })], findings: ["Problem 1 major"], verdict: "blocked" },
+    { name: "a major goes along a chain to the last survivor", from: [k(1, { duplicate_of: "k2" }), k(2, { severity: "minor", duplicate_of: "k3" }), k(3, { severity: "minor" })], findings: ["Problem 3 major"], verdict: "blocked" },
+    { name: "a major goes along a chain whose middle was answered first", from: [k(1, { severity: "minor", duplicate_of: "k2" }), k(2, { severity: "minor" }), k(3, { duplicate_of: "k1" })], findings: ["Problem 2 major"], verdict: "blocked" },
+    { name: "the most severe of several counts, in any order", from: [k(1, { severity: "minor" }), k(2, { severity: "critical", duplicate_of: "k1" }), k(3, { duplicate_of: "k1" })], findings: ["Problem 1 critical"], verdict: "blocked" },
+    { name: "a finder's major raises a scanner's minor", from: [k(1, { duplicate_of: "c1" }), c(1, { severity: "minor" })], findings: ["Problem 1 major"], verdict: "blocked" },
+    { name: "a minor never lowers a major", from: [k(1), k(2, { severity: "minor", duplicate_of: "k1" })], findings: ["Problem 1 major"], verdict: "blocked" },
+    { name: "a possible issue raises nothing", from: [k(1, { severity: "minor" }), k(2, { severity: "critical", confidence: 0.6, duplicate_of: "k1" })], findings: ["Problem 1 minor"], verdict: "passed" },
+    { name: "a note raises nothing", from: [k(1, { severity: "minor" }), k(2, note({ severity: "critical", duplicate_of: "k1" }))], findings: ["Problem 1 minor"], verdict: "passed" },
+  ])("$name", ({ from, findings, verdict }) => {
+    const { report } = assemble(from);
+    expect({ findings: linesOf(report.findings), verdict: report.verdict }).toEqual({ findings, verdict });
+    expect(replay(from)).toEqual({ findings, verdict });
+  });
+
+  it("saves the findings and the scanner's candidates, and neither notes nor what was folded away", () => {
+    const { submission } = assemble([k(1), k(2, { duplicate_of: "k1" }), k(3, note()), k(4, { confidence: 0.6 }), k(5, { verdict: "refuted" }), c(1, note()), c(2, { verdict: "refuted", line_number: 25 })]);
+    expect(submission).toMatchObject({ version: 2, change_id: change.id, summary: "Reviewed units u1." });
+    expect(submission.findings.map((f) => [f.title, f.source, f.candidate])).toEqual([["Problem 1", null, null], ["Problem 4", null, null], ["Problem 1", "ruff:X1", "c1"]]);
+    expect(submission.dropped).toEqual([{ candidate: "c2", reason: "Reason 2.", file_path: "a.ts", line_number: 25 }]);
+  });
+});
+
+describe("order", () => {
+  // Several of each kind, with equals in every list.
+  const many = [
+    k(1), k(2, { severity: "minor" }), k(3, like(2, { severity: "minor" })), k(4, { duplicate_of: "k2" }), k(5, note()), k(6, note()), k(7, note({ duplicate_of: "k5" })),
+    k(8, { confidence: 0.6 }), k(9, { confidence: 0.6 }), k(10, { confidence: 0.4 }), k(11, { confidence: 0.4 }), k(12, { verdict: "unresolved" }), k(13, { verdict: "unresolved" }),
+    k(14, { verdict: "refuted" }), k(15, null, { unverified: "reviewer_failed" }), k(16, null, { unverified: "reviewer_failed" }), c(1), c(2), c(3, { verdict: "refuted" }), c(4, { verdict: "refuted" }),
+  ];
+  const input = inputOf(many, { incomplete: true });
+  const shuffled = (seed: number): StagedCandidate[] => {
+    const out = [...many];
+    let state = seed;
+    for (let i = out.length - 1; i > 0; i--) {
+      state = (state * 1_103_515_245 + 12_345) % 2_147_483_648;
+      const j = state % (i + 1);
+      [out[i], out[j]] = [out[j]!, out[i]!];
+    }
+    return out;
+  };
+
+  it("gives the same bytes in whatever order the candidates come", () => {
+    const first = JSON.stringify(assembleStagedReport(input));
+    expect(JSON.parse(first)).toMatchObject({ ok: true });
+    for (const candidates of [[...many].reverse(), ...Array.from({ length: 50 }, (_, i) => shuffled(i + 1))]) {
+      expect(JSON.stringify(assembleStagedReport({ ...input, candidates }))).toBe(first);
+    }
+  });
+
+  it("lists rows as the candidates were raised, k2 before k10, then the scan's own order", () => {
+    const scan = { ...input.scan, candidates: [...input.scan.candidates].reverse() };
+    const r = assembleStagedReport({ ...input, scan, candidates: shuffled(7) });
+    expect(r.ok && r.verdicts.map((v) => v.id)).toEqual([...Array.from({ length: 16 }, (_, i) => `k${i + 1}`), "c4", "c3", "c2", "c1"]);
+  });
+
+  it("keeps the first answer of two equals, and lists findings as they were answered", () => {
+    const r = assemble([k(1, {}, { rank: 3 }), k(2, like(1), { rank: 2 }), k(3, {}, { rank: 1 })]);
+    expect(linesOf(r.report.findings)).toEqual(["Problem 3 major", "Problem 1 major"]);
+    expect(placesOf(r)).toEqual({ k1: "hidden duplicate k2", k2: "finding confirmed", k3: "finding confirmed" });
+  });
+
+  it("ranks notes and possible issues by severity, then confidence", () => {
+    const three = (said: Partial<VerifyVerdict>, sure: number) => [k(1, { ...said, severity: "minor", confidence: sure + 0.05 }), k(2, { ...said, confidence: sure }), k(3, { ...said, confidence: sure + 0.05 })];
+    expect(linesOf(assemble(three(note(), 0.8)).report.observations)).toEqual(["Problem 3 major", "Problem 2 major", "Problem 1 minor"]);
+    // An unsettled one is ranked with them, at what its finder gave it.
+    const possible = assemble([...three({}, 0.55), k(4, { verdict: "unresolved" }, { raised: { confidence: 0.6 } })]);
+    expect(linesOf(possible.report.possible)).toEqual(["Problem 3 major", "Problem 4 major", "Problem 2 major", "Problem 1 minor"]);
+    // Of two equal notes, one that is listed at any severity comes first.
+    const suppression = (n: number, severity: Severity) => c(n, note({ severity }), { raised: { ruleId: SUPPRESSION_RULE, token: `ruff:${SUPPRESSION_RULE}` } });
+    const equals = assemble([k(1, note({ severity: "nitpick" })), suppression(2, "nitpick"), suppression(3, "info")]);
+    expect(linesOf(equals.report.observations)).toEqual(["Problem 2 nitpick", "Problem 1 nitpick", "Problem 3 info"]);
+  });
+});
+
+describe("what else the report carries", () => {
+  it("lists what no verdict counts for after the traces, then what the finders' check dropped", () => {
+    const r = assemble([k(1, null, { unverified: "deadline_timeout" }), k(2, { confidence: 0.4 }, { raised: { lens: "strict" } }), k(3, { verdict: "unresolved" }, { raised: { confidence: 0.5, lens: "strict" } })], {
+      incomplete: true,
+      confidenceFloor: 0.75,
+      dropped: [{ title: "Invented", file_path: "a.ts", confidence: 0.9, reason: "evidence not found" }],
+    });
+    expect(r.report.low_confidence).toEqual([
+      { title: "Problem 2", file_path: "a.ts", confidence: 0.4, floor: 0.85 },
+      { title: "Problem 1", file_path: "a.ts", confidence: 0.8, floor: 0.75, reason: "not verified" },
+      { title: "Problem 3", file_path: "a.ts", confidence: 0.5, floor: 0.85, reason: "unresolved by the verifier" },
+      { title: "Invented", file_path: "a.ts", confidence: 0.9, floor: 0.75, reason: "evidence not found" },
+    ]);
+  });
+
+  it("says of an unsettled problem what its finder claimed, why it stands open and what else it cites", () => {
+    const evidence = [{ file_path: "a.ts", line_number: 10, quote: "code" }, { file_path: "b.ts", line_number: 3, quote: "code" }, { file_path: "b.ts", line_number: 4, quote: "code", removed: true as const }];
+    const r = assemble([k(1, { verdict: "unresolved", reason: " The caller is not in the change. " }, { raised: { evidence, line_end: 12, lens: "shape" } }), k(2, { verdict: "unresolved", reason: " " })]);
+    expect(r.report.possible).toEqual([
+      {
+        origin: "agent", severity: "major", category: "bug", confidence: 0.8, file_path: "a.ts", line_number: 10, line_end: 12, title: "Problem 1", description: "Problem 1, says the finder.", problem: "Problem 1, says the finder.",
+        consequence: "", fix: "", suggested_change: null, source: "lens:shape", candidate: null, notes: ["verifier could not disprove or confirm: The caller is not in the change."], evidence: [{ file_path: "b.ts", line_number: 3 }],
+      },
+      expect.objectContaining({ title: "Problem 2", source: null, notes: ["verifier could not disprove or confirm"] }),
+    ]);
+  });
+
+  it("lists every candidate no verifier checked, and adds a note for one given up on alone", () => {
+    const from = [c(1, { verdict: "unresolved" }, { unverified: "answer_rejected", isolated: true }), c(2, null, { unverified: "deadline_timeout" })];
+    const r = assemble(from, { incomplete: true, notes: ["First."], coverageNotes: ["Last."] });
+    expect(r.report.not_reviewed.map((x) => x.id)).toEqual(["c1", "c2"]);
+    expect(r.report.notes).toEqual(["First.", "Unchecked scanner candidate c1 (a.ts:10): the verifier exhausted its correction rounds.", "Last."]);
+    expect(assemble([k(1)]).report).not.toHaveProperty("notes");
+  });
+
+  it("keeps the verifier's word in the row of a candidate it did not settle or that no verdict counts for", () => {
+    const { verdicts } = assemble([k(1, { verdict: "unresolved", confidence: 0.3 }), k(2, { severity: "minor" }, { unverified: "boundary_breach" }), k(3, null, { unverified: "deadline_timeout" }), c(1)], { incomplete: true });
+    expect(verdicts.map(({ id, kind, raised_by, title, by, verdict, reason, severity, confidence, tier }) => [id, kind, raised_by, title, by, verdict, reason, severity, confidence, tier])).toEqual([
+      ["k1", "finder", ["finder:u1:all"], "Problem 1", "verifier:u1:1", "unresolved", "Reason 1.", "major", 0.3, "finding"],
+      ["k2", "finder", ["finder:u1:all"], "Problem 2", "verifier:u1:1", "confirmed", "Reason 2.", "minor", 0.9, "finding"],
+      ["k3", "finder", ["finder:u1:all"], "Problem 3", null, null, null, null, null, null],
+      ["c1", "scanner", ["ruff:X1"], "Lint 1", "verifier:u1:1", "confirmed", "Reason 1.", "major", 0.9, "finding"],
+    ]);
+  });
+
+  it("calls an unsettled duplicate unresolved in verdicts.json and leaves its survivor to the ledger", () => {
+    const r = assemble([k(1), k(2, { verdict: "unresolved" }, { raised: { line_number: 10, title: "Problem 1" } })]);
+    expect(outcomesOf(r)).toEqual({ k1: "finding", k2: "unresolved" });
+    expect(r.merges).toEqual([{ id: "k2", into: "k1" }]);
+  });
+
+  it("keeps a note whose title quotes a secret a note, and the secret out of every line", () => {
+    const secret = ["hunter2", "known", "secret"].join("-");
+    const quotes = { title: `Leaks ${secret}`, problem: `It prints ${secret}.` };
+    const scan = makeScan({ candidates: [], scanners: [], secretFingerprints: fingerprintSecrets([secret]) });
+    const elsewhere = { file_path: `${secret}.ts`, line_number: 1 };
+    const cites = { raised: { evidence: [{ ...elsewhere, quote: "code" }] } };
+    const merged = { reconciled: { keep: "k2", reason: `Both print ${secret}.` } };
+    const r = assemble([k(1, note(quotes)), k(2, { ...quotes, relied_on: [elsewhere] }, cites), k(3, { ...quotes, confidence: 0.4 }), k(4, { ...quotes, line_number: 20 }), k(5, { duplicate_of: "k2" }, merged)], { scan });
+    expect(linesOf(r.report.observations)).toEqual(["Leaks [redacted] major"]);
+    expect(placesOf(r)).toEqual({ k1: "observation confirmed", k2: "finding confirmed", k3: "low_confidence below_floor", k4: "hidden duplicate k2", k5: "hidden duplicate k2" });
+    expect(r.report.findings[0]!.evidence).toEqual([{ file_path: "[redacted].ts", line_number: 1 }]);
+    expect(r.verdicts[4]!.reason).toBe("merged with k2: Both print [redacted].");
+    expect(JSON.stringify(r.report)).not.toContain(secret);
+  });
+});
+
+describe("an answer the report cannot hold", () => {
+  const dash = String.fromCharCode(0x2014);
+
+  it("is put down to its candidate, whatever its place among the answers", () => {
+    const r = assembleStagedReport(inputOf([k(1), k(2, { problem: `The check ${dash} gone.` }), c(1), c(2, { verdict: "refuted", file_path: "missing.ts" }), c(3, { verdict: "unresolved" })], { lineCount: (path) => (path === "missing.ts" ? null : 400) }));
+    expect(r).toEqual({
+      ok: false,
+      errors: [
+        { id: "k2", text: 'candidate k2 ("Problem 2").problem: has an em dash; use a comma, a colon or a full stop' },
+        { id: "c2", text: "candidate c2 (c2): missing.ts is not a file in the code under review; cite the line that shows why" },
+        { id: "c3", text: "candidate c3 (a.ts:30) has no disposition: raise it in a finding or add it to dropped with a reason and a line" },
+      ],
+    });
+  });
+
+  it("is not looked for in a candidate whose verdict no longer counts", () => {
+    expect(placesOf(assemble([k(1, { problem: `The check ${dash} gone.` }, { unverified: "answer_rejected" })], { incomplete: true }))).toEqual({ k1: "not_verified answer_rejected" });
+  });
+});
+
+it("changes nothing it is given", () => {
+  const frozen = <T>(value: T): T => {
+    if (typeof value === "object" && value !== null && !Object.isFrozen(value)) {
+      Object.freeze(value);
+      Object.values(value).forEach(frozen);
+    }
+    return value;
+  };
+  const input = frozen(inputOf(
+    [k(1, { severity: "minor", duplicate_of: null }), k(2, { duplicate_of: "k1" }, { reconciled: { keep: "k1", reason: "One fix." } }), k(3, note()), k(4, { verdict: "unresolved" }), c(1), c(2, { verdict: "unresolved" }, { unverified: "answer_rejected", isolated: true })],
+    { notes: ["First."], coverageNotes: ["Last."] },
+  ));
+  const r = assembleStagedReport(input);
+  expect(r).toMatchObject({ ok: true, report: { findings: [{ title: "Problem 1", severity: "major" }, { title: "Problem 1" }], notes: ["First.", expect.stringContaining("c2"), "Last."] } });
+});

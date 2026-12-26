@@ -40,24 +40,33 @@
 // changes saved verdicts and session order; folding near-duplicate finder
 // candidates drops a distinct second bug's title and claim from the verifier
 // brief and leaves no record of the folded candidate.
+// Report assembly: the report, verdicts.json and the ledger end one candidate
+// differently, or the ledger breaks its own rules. Every review a test here
+// runs is checked for both, by runStagedReview below.
 import { makeLineSet } from "../../../tests/line-set.mjs";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
-import { buildFindBrief, buildVerifyBrief, checkPush, completionRecord, gateReceipt, getChange, readCoverage, renderReceipt } from "@openqodex/core";
+import { buildFindBrief, buildVerifyBrief, checkPush, completionRecord, gateReceipt, getChange, readCoverage, renderReceipt, validateLedger } from "@openqodex/core";
 import type { FindAnswer, ReviewUnit, VerifyAnswer, VerifyBatch, VerifyVerdict } from "@openqodex/core";
 import { deliverRanges } from "../src/conversation.js";
-import { foldNearDuplicateCandidates, runStagedReview } from "../src/stages.js";
+import { foldNearDuplicateCandidates, runStagedReview as review } from "../src/stages.js";
 import { TIMED_OUT } from "../src/agents/driver.js";
 import type { StagedArgs } from "../src/stages.js";
 import { modelSession } from "../src/model-loop.js";
 import type { ModelSession } from "../src/model-loop.js";
 import type { ModelRequest, ModelReviewer } from "../src/reviewer.js";
 import { hunkRefs, obligations, MAX_BRIEF_BYTES, unitsOf } from "../src/units.js";
-import { cleanupFixtures, candidate, fixture, reply, scanner, verdict } from "./staged-fixture.js";
+import { cleanupFixtures, candidate, disagreements, fixture, reply, scanner, verdict } from "./staged-fixture.js";
 
 afterAll(cleanupFixtures);
+async function runStagedReview(args: StagedArgs) {
+  const r = await review(args);
+  expect(validateLedger(r.ledger.events)).toEqual({ ok: true, errors: [] });
+  expect(disagreements(r)).toEqual([]);
+  return r;
+}
 type Answerer = (answer: FindAnswer | VerifyAnswer, request: ModelRequest, brief: { unit?: ReviewUnit; batch?: VerifyBatch; pass?: string }) => unknown | Promise<unknown>;
 function setup(answerer?: Answerer, files?: string[]) {
   const f = fixture(files);
