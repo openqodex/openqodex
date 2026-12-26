@@ -55,7 +55,7 @@ const fails = (failure: string, boundary = false): Turn => ({ finalText: "", cal
 const raise = (file: string, line: number, title: string, over: Partial<FindCandidate> = {}): FindCandidate => ({
   ...candidate(file, title), line_number: line, claim: `${title}, says the finder.`, evidence: [{ file_path: file, line_number: line, quote: `operation ${line}` }], ...over,
 });
-const markOf = (file: string, line: number, category = "bug") => candidateMark({ file_path: file, line_number: line, category, anchor_line: `operation ${line}` });
+const markOf = (file: string, line: number, category = "bug", rule?: string) => candidateMark({ file_path: file, line_number: line, category, anchor_line: `operation ${line}`, rule });
 
 type Script = {
   files?: string[];
@@ -145,7 +145,7 @@ describe("every candidate, from its raise to its place", () => {
     const verdictOf = { v: 1, at: "verdict", session: "verifier:u1:1", severity: "major", confidence: 0.9, tier: "finding", duplicate_of: null, reason: "The changed operation accepts unsafe input." };
     expect(events).toEqual([
       { v: 1, seq: 1, at: "plan", units: [{ id: "u1", files: ["a.ts"], hunks: 1, diffBytes: expect.any(Number) }], mode: "standard" },
-      { v: 1, seq: 2, at: "raised", id: "c1", mark: markOf("a.ts", 1, "maintainability"), kind: "scanner", unit: "u1", pass: null, session: null, file_path: "a.ts", line_number: 1, line_end: 1, category: "maintainability", title: "Unsafe operation", severity: "major" },
+      { v: 1, seq: 2, at: "raised", id: "c1", mark: markOf("a.ts", 1, "maintainability", scanner("a.ts", "c1").token), kind: "scanner", unit: "u1", pass: null, session: null, file_path: "a.ts", line_number: 1, line_end: 1, category: "maintainability", title: "Unsafe operation", severity: "major" },
       { ...raised, seq: 3, id: "k1", mark: markOf("a.ts", 3), line_number: 3, title: "Missing check" },
       { ...raised, seq: 4, id: "k1:folded1", mark: markOf("a.ts", 3), line_number: 3, title: "missing check!", confidence: 0.7 },
       { v: 1, seq: 5, at: "merged", id: "k1:folded1", into: "k1", by: "prefold" },
@@ -287,14 +287,15 @@ describe("a correction after the verifiers", () => {
     expect(place("k2")).toEqual({ at: "placed", id: "k2", group: "hidden", rule: "duplicate", folded_into: "k1" });
   });
 
-  it("keeps the verdict a breached correction would have replaced", async () => {
-    const { at, place } = await review({
+  it("keeps the verdict a breached correction would have replaced and omits synthetic unverified verdicts", async () => {
+    const { at, place, r } = await review({
       scanners: [scanner("a.ts", "c1")],
       verify: wrongFile,
       late: (role) => (role.includes(":assembly") ? "the reviewer used a tool it was not given" : null),
     });
-    expect(at("verdict").map((e) => [e.id, e.verdict, e.session])).toEqual([["c1", "refuted", "verifier:u1:1"], ["k1", "confirmed", "verifier:u1:1"], ["c1", "unresolved", "verifier:u1:1"]]);
+    expect(at("verdict").map((e) => [e.id, e.verdict, e.session])).toEqual([["c1", "refuted", "verifier:u1:1"], ["k1", "confirmed", "verifier:u1:1"]]);
     expect(place("c1")).toMatchObject({ group: "not_verified" });
+    expect(summarizeLedger(r.ledger.events).verdicts).toEqual({ confirmed: 1, refuted: 0, unresolved: 0 });
   });
 });
 

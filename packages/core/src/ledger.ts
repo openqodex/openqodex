@@ -39,21 +39,24 @@ type Of<At extends LedgerEvent["at"]> = Extract<LedgerEvent, { at: At }>;
 
 /**
  * A fingerprint that recognises the same problem in another run: the file, the
- * category and the code on the line, so it survives lines added above. A blank
- * or unknown line falls back to its number. Never the order a candidate came in.
+ * category, the code on the line (so it survives lines added above) and, when a
+ * scanner names one, the check rule. A blank or unknown line falls back to its
+ * number. Never the order a candidate came in.
  */
-export function candidateMark(input: { file_path: string; line_number: number; category?: string | null; anchor_line?: string | null }): string {
+export function candidateMark(input: { file_path: string; line_number: number; category?: string | null; anchor_line?: string | null; rule?: string | null }): string {
   const path = posix.normalize(input.file_path.replaceAll("\\", "/"));
   const category = (input.category ?? "").trim().toLowerCase();
   const code = (input.anchor_line ?? "").replace(/\s+/g, " ").trim();
   const anchor = code === "" ? ["line", input.line_number] : ["text", code];
-  return `m:${createHash("sha256").update(JSON.stringify([path, category, ...anchor]), "utf8").digest("hex").slice(0, 16)}`;
+  const rule = (input.rule ?? "").trim().toLowerCase();
+  const parts = rule === "" ? [path, category, ...anchor] : [path, category, ...anchor, "rule", rule];
+  return `m:${createHash("sha256").update(JSON.stringify(parts), "utf8").digest("hex").slice(0, 16)}`;
 }
 
 /**
  * The rules every ledger keeps. The numbers run 1, 2, 3 with none left out: a
  * gap is a lost event. Every id is raised once, before any other event names
- * it, and ends exactly once, rejected or placed.
+ * it, and ends exactly once, rejected or placed, with no event after that end.
  */
 export function validateLedger(events: readonly LedgerEvent[]): { ok: boolean; errors: string[] } {
   const errors: string[] = [];
@@ -72,13 +75,49 @@ export function validateLedger(events: readonly LedgerEvent[]): { ok: boolean; e
     const [verb, into] = event.at === "merged" ? ["merged", event.into] : ["folded", event.at === "placed" ? event.folded_into ?? null : null];
     if (into === event.id) errors.push(`${where}: ${event.id} is ${verb} into itself`);
     else if (into !== null && !raised.has(into)) errors.push(`${where}: ${event.id} is ${verb} into ${into}, which no earlier event raised`);
-    if (event.at !== "rejected" && event.at !== "placed") continue;
     const before = ended.get(event.id);
     if (before !== undefined) errors.push(`${where}: ${event.id} is ${event.at}, but it was already ${before}`);
+    if (event.at !== "rejected" && event.at !== "placed") continue;
     ended.set(event.id, event.at);
   }
   for (const id of raised) if (!ended.has(id)) errors.push(`${id} never ends: it is neither rejected nor placed`);
   return { ok: errors.length === 0, errors };
+}
+
+const VALID_AT = new Set<LedgerEvent["at"]>(["plan", "raised", "rejected", "merged", "verdict", "placed"]);
+const VALID_GROUPS = new Set(["finding", "possible", "observation", "low_confidence", "hidden", "not_verified"]);
+const VALID_MERGES = new Set(["prefold", "verify", "reconcile", "assemble"]);
+const VALID_VERDICTS = new Set(["confirmed", "refuted", "unresolved"]);
+const VALID_STAGES = new Set(["finder_evidence", "verify_evidence", "scope"]);
+
+function isLedgerEvent(value: unknown): value is LedgerEvent {
+  if (typeof value !== "object" || value === null) return false;
+  const e = value as Record<string, unknown>;
+  if (e.v !== LEDGER_SCHEMA_VERSION || typeof e.seq !== "number" || !Number.isInteger(e.seq)) return false;
+  if (typeof e.at !== "string" || !VALID_AT.has(e.at as LedgerEvent["at"])) return false;
+  if (e.at === "plan") {
+    return (
+      typeof e.mode === "string" &&
+      Array.isArray(e.units) &&
+      e.units.every((u) => typeof u === "object" && u !== null && typeof (u as Record<string, unknown>).id === "string" && Array.isArray((u as Record<string, unknown>).files) && typeof (u as Record<string, unknown>).hunks === "number" && typeof (u as Record<string, unknown>).diffBytes === "number")
+    );
+  }
+  if (typeof e.id !== "string" || e.id.length === 0) return false;
+  if (e.at === "raised") return typeof e.mark === "string" && (e.kind === "finder" || e.kind === "scanner") && typeof e.file_path === "string" && typeof e.line_number === "number" && typeof e.title === "string";
+  if (e.at === "rejected") return typeof e.stage === "string" && VALID_STAGES.has(e.stage) && typeof e.reason === "string";
+  if (e.at === "merged") return typeof e.into === "string" && typeof e.by === "string" && VALID_MERGES.has(e.by);
+  if (e.at === "verdict") return typeof e.verdict === "string" && VALID_VERDICTS.has(e.verdict);
+  return typeof e.group === "string" && VALID_GROUPS.has(e.group) && typeof e.rule === "string";
+}
+
+/** True only when `value` is a complete, valid ledger written by OpenQodex. */
+export function isLedgerRecord(value: unknown): value is LedgerRecord {
+  if (typeof value !== "object" || value === null) return false;
+  const rec = value as Record<string, unknown>;
+  if (rec.version !== LEDGER_SCHEMA_VERSION || !Array.isArray(rec.events) || rec.events.length === 0) return false;
+  if (!rec.events.every(isLedgerEvent)) return false;
+  if (rec.events[0]?.at !== "plan") return false;
+  return validateLedger(rec.events).ok;
 }
 
 export type LedgerSummary = {

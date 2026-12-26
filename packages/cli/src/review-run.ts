@@ -21,7 +21,7 @@ import { createHash } from "node:crypto";
 import { lstatSync } from "node:fs";
 import { totalmem } from "node:os";
 import { basename, join, relative, resolve, sep } from "node:path";
-import { OpenQodexError, STATE_DIR, buildDisplay, diffReportFindings, gateReceipt, getChange, openReportDir, reviewPolicyHash, reviewerPolicy, phaseClock, redactSecrets, renderUnavailableHtml, resolveInstructionRef, unchangedUntrackedPaths, writeLatest, writeReportFiles } from "@openqodex/core";
+import { OpenQodexError, STATE_DIR, buildDisplay, diffReportFindings, gateReceipt, getChange, isLedgerRecord, openReportDir, reviewPolicyHash, reviewerPolicy, phaseClock, redactSecrets, renderUnavailableHtml, resolveInstructionRef, unchangedUntrackedPaths, writeLatest, writeReportFiles } from "@openqodex/core";
 import type { Change, ChangeScope, Config, Display, HtmlUsage, Latest, LedgerRecord, ModelCompletionRecord, Report, ReviewerEntry, ReviewerSessionRecord, RunTarget, Severity } from "@openqodex/core";
 import { AUTO_LIMITS, DEPTH_ENV, TIMED_OUT, closeModelReview, openaiChatReviewer, redactStored, reviewerOrder, runReviewCore } from "@openqodex/review";
 import { ANTIGRAVITY_DEFAULT_MODEL, REVIEWER_NAMES, defaultReviewerEffort, entryName, loadConfig, passedLines, reviewerLabel, reviewerSpec, seatNames } from "@openqodex/core";
@@ -360,12 +360,12 @@ function clearReusedReportDir(reportWriter: ReportFolderWriter, repoRoot: string
 
 // Removes the ledger.json an earlier run left, for a run that has none. The
 // cleanup above skips a folder inside the repository, where the file can be
-// the developer's own: only a run's ledger starts with a plan.
+// the developer's own: delete only after validating a full OpenQodex ledger.
 function clearEarlierLedger(dir: string, repoRoot: string): void {
   try {
     const folder = reportFolderWriter(dir, repoRoot);
     const raw = folder.read("ledger.json", 32 * 1024 * 1024);
-    if (raw !== null && (JSON.parse(raw.toString("utf8")) as LedgerRecord).events[0]?.at === "plan") folder.clear(["ledger.json"]);
+    if (raw !== null && isLedgerRecord(JSON.parse(raw.toString("utf8")))) folder.clear(["ledger.json"]);
   } catch {
     // not a file a run wrote
   }
@@ -872,7 +872,8 @@ export async function runReview(o: ReviewOptions): Promise<number> {
         if (o.reportDir !== undefined) {
           const seatDir = join(folder!.dir, under);
           if (lstatSync(seatDir, { throwIfNoEntry: false })?.isDirectory()) {
-            reportFolderWriter(seatDir, repoRoot).clear(["verdicts.json", "rounds.json", "ledger.json"]);
+            reportFolderWriter(seatDir, repoRoot).clear(["verdicts.json", "rounds.json"]);
+            clearEarlierLedger(seatDir, repoRoot);
           }
         }
       } else if (r.ended === "model-reviewed") {
@@ -941,6 +942,7 @@ export async function runReview(o: ReviewOptions): Promise<number> {
     // Paths and commands are printed and written through the same redaction
     // as the report: a secret can sit in a folder name.
     if (result.ended === "unavailable") {
+      writeLedger(undefined);
       const reasons = redactStored(result.reasons, secrets);
       const path = redact(join(dir, "unchecked-candidates.json"));
       const fallback = redact(fallbackCommand(o));

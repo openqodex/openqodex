@@ -57,13 +57,13 @@ export function createRunLedger(args: { read: FragmentRead; secrets: string[]; f
 
   const clean = (text: string): string => redactByFingerprint(redactSecrets(text, args.secrets), args.fingerprints);
 
-  const raise = (id: string, from: Pick<Raised, "kind" | "unit" | "pass" | "session">, c: Omit<DroppedCandidate, "reason" | "confidence"> & { confidence?: number }): Raised => {
+  const raise = (id: string, from: Pick<Raised, "kind" | "unit" | "pass" | "session">, c: Omit<DroppedCandidate, "reason" | "confidence"> & { confidence?: number; rule?: string }): Raised => {
     const file_path = clean(c.file_path);
     // Finding the end of a line over 2,000 bytes would scan all of it, so such
     // a line is known by its number. The rest is redacted before it is hashed.
     const long = (args.read.longLines?.(c.file_path, c.line_number, c.line_number) ?? []).length > 0;
     const line = long ? null : args.read.readLines?.(c.file_path, c.line_number, c.line_number);
-    const mark = candidateMark({ file_path, line_number: c.line_number, category: c.category, anchor_line: line ? clean(line) : null });
+    const mark = candidateMark({ file_path, line_number: c.line_number, category: c.category, anchor_line: line ? clean(line) : null, rule: c.rule });
     return { at: "raised", id, mark, ...from, file_path, line_number: c.line_number, line_end: c.line_end, category: c.category, title: clean(c.title), severity: c.severity, confidence: c.confidence };
   };
 
@@ -73,7 +73,7 @@ export function createRunLedger(args: { read: FragmentRead; secrets: string[]; f
     },
 
     scannerRaised(c: Candidate, unit: string | null): void {
-      events.push(raise(c.id, { kind: "scanner", unit, pass: null, session: null }, { file_path: c.filePath, line_number: c.lineStart, line_end: c.lineEnd, category: scannerCategory(c.source), title: c.message, severity: c.reviewSeverity }));
+      events.push(raise(c.id, { kind: "scanner", unit, pass: null, session: null }, { file_path: c.filePath, line_number: c.lineStart, line_end: c.lineEnd, category: scannerCategory(c.source), title: c.message, severity: c.reviewSeverity, rule: c.token }));
     },
 
     // What the passes of one unit raised: each candidate that goes on, those
@@ -81,17 +81,17 @@ export function createRunLedger(args: { read: FragmentRead; secrets: string[]; f
     // evidence check dropped.
     unitRaised(unit: string, order: readonly number[], groups: readonly (FoldedCandidateGroup & { id: string })[], passes: readonly { passRole: string; run: { role: string; dropped?: readonly DroppedCandidate[] } }[]): void {
       const entries: Entry[] = [];
-      const by = (passRole: string) => ({ kind: "finder" as const, unit, pass: passRole.split(":").at(-1)!, session: passes.find((p) => p.passRole === passRole)!.run.role });
+      const by = (passRole: string, session?: string) => ({ kind: "finder" as const, unit, pass: passRole.split(":").at(-1)!, session: session ?? passes.find((p) => p.passRole === passRole)!.run.role });
       for (const group of groups) {
-        entries.push(raise(group.id, by(group.primaryFoundBy[0]!), group.candidate));
+        entries.push(raise(group.id, by(group.primaryFoundBy[0]!, group.primarySession), group.candidate));
         for (const [i, folded] of group.folded.entries()) {
           const id = `${group.id}:folded${i + 1}`;
-          entries.push(raise(id, by(folded.foundBy[0]!), folded.candidate), { at: "merged", id, into: group.id, by: "prefold" });
+          entries.push(raise(id, by(folded.foundBy[0]!, folded.session), folded.candidate), { at: "merged", id, into: group.id, by: "prefold" });
         }
       }
       for (const [i, { passRole, c }] of passes.flatMap((p) => (p.run.dropped ?? []).map((c) => ({ passRole: p.passRole, c }))).entries()) {
         const id = `drop:${unit}:${i + 1}`;
-        entries.push(raise(id, by(passRole), c), { at: "rejected", id, stage: "finder_evidence", reason: clean(c.reason) });
+        entries.push(raise(id, by(passRole, c.session), c), { at: "rejected", id, stage: "finder_evidence", reason: clean(c.reason) });
       }
       waiting.push({ order, entries });
     },

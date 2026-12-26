@@ -19,7 +19,7 @@
 //     claim it took back still counts as a merge.
 // 10. A scanner candidate counts as the find of a finder pass.
 import { describe, expect, it } from "vitest";
-import { LEDGER_SCHEMA_VERSION, candidateMark, summarizeLedger, validateLedger, type LedgerEvent } from "./ledger.js";
+import { LEDGER_SCHEMA_VERSION, candidateMark, isLedgerRecord, summarizeLedger, validateLedger, type LedgerEvent } from "./ledger.js";
 
 type Raised = Extract<LedgerEvent, { at: "raised" }>;
 type Merged = Extract<LedgerEvent, { at: "merged" }>;
@@ -138,6 +138,8 @@ describe("validateLedger", () => {
     ["a placed candidate is rejected", inOrder(raised("k1"), placed("k1"), rejected("k1")), "event 3: k1 is rejected, but it was already placed"],
     ["a candidate is placed twice", inOrder(raised("k1"), placed("k1"), placed("k1", "possible", "unresolved")), "event 3: k1 is placed, but it was already placed"],
     ["a candidate is rejected twice", inOrder(raised("k1"), rejected("k1"), rejected("k1")), "event 3: k1 is rejected, but it was already rejected"],
+    ["a verdict arrives after placed", inOrder(raised("k1"), placed("k1"), verdict("k1", "refuted")), "event 3: k1 is verdict, but it was already placed"],
+    ["a merge arrives after rejected", inOrder(raised("k1"), raised("k2"), rejected("k1"), merged("k1", "k2"), placed("k2")), "event 4: k1 is merged, but it was already rejected"],
   ])("refuses a ledger where %s", (_, events, error) => {
     expect(validateLedger(events)).toEqual({ ok: false, errors: [error] });
   });
@@ -211,6 +213,19 @@ describe("summarizeLedger", () => {
       verdicts: { confirmed: 1, refuted: 0, unresolved: 0 },
       placed: { finding: { confirmed: 1 }, possible: {}, observation: {}, low_confidence: {}, hidden: {}, not_verified: { boundary_breach: 1 } },
     });
+  });
+
+  it("distinguishes two rules on the same line when rule is supplied", () => {
+    const a = candidateMark({ file_path: "Dockerfile", line_number: 3, category: "maintainability", anchor_line: "RUN apt-get install curl", rule: "hadolint/DL3008" });
+    const b = candidateMark({ file_path: "Dockerfile", line_number: 3, category: "maintainability", anchor_line: "RUN apt-get install curl", rule: "hadolint/DL3014" });
+    expect(a).not.toBe(b);
+  });
+
+  it("validates a complete OpenQodex ledger record and rejects partial or unrelated plan files", () => {
+    expect(isLedgerRecord({ version: LEDGER_SCHEMA_VERSION, events: inOrder(plan, raised("k1"), placed("k1")) })).toBe(true);
+    expect(isLedgerRecord({ events: [{ at: "plan" }] })).toBe(false);
+    expect(isLedgerRecord({ version: LEDGER_SCHEMA_VERSION, events: inOrder(plan, raised("k1")) })).toBe(false);
+    expect(isLedgerRecord({ version: 2, events: inOrder(plan) })).toBe(false);
   });
 
   it("counts nothing in an empty ledger", () => {

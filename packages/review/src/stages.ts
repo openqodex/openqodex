@@ -436,7 +436,7 @@ export type VerdictRecord = {
 export type StagedSessionRecord = ReviewerSessionRecord & { dropped?: { title: string; file_path: string; line_number: number; reason: string; confidence: number }[] };
 // The same with the rest of what the ledger says of a candidate. A session's
 // record leaves it out.
-export type DroppedCandidate = NonNullable<StagedSessionRecord["dropped"]>[number] & { line_end?: number; category?: string; severity?: string };
+export type DroppedCandidate = NonNullable<StagedSessionRecord["dropped"]>[number] & { line_end?: number; category?: string; severity?: string; session?: string };
 // Collision-free sort key for staged sessions and verifier batches:
 // group 0 = finders, group 1 = unit verifiers, group 2 = out-of-unit scanner verifiers, group 3 = reconciler.
 type RunOrder = readonly [group: number, unitIndex: number, batchIndex: number, attempt: number, assembly: number, assemblyAttempt: number];
@@ -471,7 +471,8 @@ export type FoldedCandidateGroup = {
   foundBy: string[];
   // The pass whose candidate was kept; `foundBy` holds every pass.
   primaryFoundBy: string[];
-  folded: { candidate: FindCandidate; foundBy: string[] }[];
+  primarySession?: string;
+  folded: { candidate: FindCandidate; foundBy: string[]; session?: string }[];
 };
 
 const formatMergedClaim = (base: string, folded: readonly { candidate: FindCandidate }[]): string => {
@@ -500,17 +501,21 @@ const sameNormalizedText = (a: string, b: string): boolean => {
 // separate and are co-located in the same verifier batch so the verifier's
 // `duplicate_of` decides true duplicates.
 export function foldNearDuplicateCandidates(
-  candidates: readonly { candidate: FindCandidate; foundBy: readonly string[] }[],
+  candidates: readonly { candidate: FindCandidate; foundBy: readonly string[]; session?: string }[],
 ): FoldedCandidateGroup[] {
   type Group = {
-    primary: { candidate: FindCandidate; foundBy: string[] };
+    primary: { candidate: FindCandidate; foundBy: string[]; session?: string };
     foundBy: string[];
-    folded: { candidate: FindCandidate; foundBy: string[] }[];
+    folded: { candidate: FindCandidate; foundBy: string[]; session?: string }[];
   };
   const groups: Group[] = [];
   const evidenceKey = (e: FindCandidate["evidence"][number]) => `${e.file_path}\0${e.line_number}\0${e.removed ? "1" : "0"}\0${e.quote}`;
   for (const item of candidates) {
-    const copy = { candidate: { ...item.candidate, evidence: [...item.candidate.evidence] }, foundBy: [...item.foundBy] };
+    const copy = {
+      candidate: { ...item.candidate, evidence: [...item.candidate.evidence] },
+      foundBy: [...item.foundBy],
+      ...(item.session !== undefined ? { session: item.session } : {}),
+    };
     const c = copy.candidate;
     const cEnd = c.line_end ?? c.line_number;
     const match = groups.find(
@@ -557,6 +562,7 @@ export function foldNearDuplicateCandidates(
       },
       foundBy: group.foundBy,
       primaryFoundBy: group.primary.foundBy,
+      ...(group.primary.session !== undefined ? { primarySession: group.primary.session } : {}),
       folded: group.folded,
     };
   });
@@ -737,8 +743,8 @@ function mergeDroppedCandidates(
   return extra.length === 0 ? primary : [...primary, ...extra];
 }
 
-const droppedOf = (rejected: ReturnType<typeof checkFindAnswer>["rejected"]): DroppedCandidate[] =>
-  rejected.map(({ candidate: c, reasons }) => ({ title: c.title, file_path: c.file_path, line_number: c.line_number, confidence: c.confidence, reason: reasons.length > 0 ? reasons.join("; ") : "evidence not found", line_end: c.line_end, category: c.category, severity: c.severity }));
+const droppedOf = (rejected: ReturnType<typeof checkFindAnswer>["rejected"], session?: string): DroppedCandidate[] =>
+  rejected.map(({ candidate: c, reasons }) => ({ title: c.title, file_path: c.file_path, line_number: c.line_number, confidence: c.confidence, reason: reasons.length > 0 ? reasons.join("; ") : "evidence not found", line_end: c.line_end, category: c.category, severity: c.severity, ...(session !== undefined ? { session } : {}) }));
 
 // The last three are absent from a checkpoint an older version saved.
 const restoreDropped = (saved: NonNullable<SavedFinderPass["dropped"]>): DroppedCandidate[] =>
@@ -962,9 +968,14 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
     }
 
     const foldedBySurvivorId = new Map<string, { candidate: FindCandidate; foundBy: string[] }[]>();
+    const candidateSessions = new WeakMap<FindCandidate, string>();
     const buildUnitFinderCandidates = (unitFindings: readonly { run: Run; answer: FindAnswer; passRole: string }[], unitIndex: number): Extract<VerifyCandidate, { kind: "finder" }>[] => {
       const raised = unitFindings.flatMap((finding) =>
-        finding.answer.candidates.map((candidate) => ({ candidate, foundBy: [finding.passRole] })),
+        finding.answer.candidates.map((candidate) => ({
+          candidate,
+          foundBy: [finding.passRole],
+          session: candidateSessions.get(candidate) ?? finding.run.role,
+        })),
       );
       const groups = foldNearDuplicateCandidates(raised).map((entry, idx) => ({ ...entry, id: `k${unitIndex * UNIT_CANDIDATE_STRIDE + idx + 1}` }));
       ledger.unitRaised(activeUnits[unitIndex]!.id, [0, unitIndex, 0, 0, 0, 0], groups, unitFindings);
@@ -1468,7 +1479,8 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
             if (result && result.answerErrors.length === 0 && run.talk.errors.every((error) => result.errors.includes(error)) && run.talk.failure === null && (!args.traced || !run.talk.trace.some(leftSnapshot))) {
               const rejected = new Set(result.rejected.map((r) => r.candidate));
               const cleaned: FindAnswer = { ...result.answer, candidates: result.answer.candidates.filter((c) => !rejected.has(c)) };
-              const dropped = droppedOf(result.rejected);
+              for (const c of cleaned.candidates) candidateSessions.set(c, run.role);
+              const dropped = droppedOf(result.rejected, run.role);
               const mergedAnswer: FindAnswer = fallback === null ? cleaned : mergeFallbackAnswer(cleaned, fallback.answer);
               const mergedDropped: NonNullable<Run["dropped"]> = fallback === null ? dropped : mergeDroppedCandidates(dropped, fallback.dropped, cleaned.candidates);
               if (result.unsupported.length === 0) {
@@ -1750,7 +1762,8 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
                     ) {
                       const rejected = new Set(result.rejected.map((r) => r.candidate));
                       deepAnswer = { ...result.answer, candidates: result.answer.candidates.filter((c) => !rejected.has(c)) };
-                      deepRun.dropped = droppedOf(result.rejected);
+                      for (const c of deepAnswer.candidates) candidateSessions.set(c, deepRun.role);
+                      deepRun.dropped = droppedOf(result.rejected, deepRun.role);
                       deepRun.talk.errors = [];
                       findings.push({ run: deepRun, answer: deepAnswer, passRole: deepRole });
                       if (result.unsupported.length === 0) acceptedDeepRun = deepRun;
@@ -1910,8 +1923,10 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
         }
       }
       // A breach seen as its session closed has taken the answer out again.
+      // Candidates isolated as unverified carry synthetic unresolved verdicts
+      // that the verifier did not settle, so exclude them from the ledger.
       const counted = verified.find((v) => v.run === acceptedRun);
-      if (counted) ledger.verdicts(counted.answer, counted.session, order);
+      if (counted) ledger.verdicts({ ...counted.answer, verdicts: counted.answer.verdicts.filter((v) => !unverified.has(v.id)) }, counted.session, order);
       if (accepted && cleanAnswer !== null && acceptedRun !== null && breach === null && counted) {
         savedVerifiers.set(checkpointKey, { key: checkpointKey, roleBase, answer: cleanAnswer });
         persistCheckpoint();
@@ -2191,7 +2206,7 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
           }
         }
       });
-      for (const owner of verified) ledger.verdicts(owner.answer, owner.session);
+      for (const owner of verified) ledger.verdicts({ ...owner.answer, verdicts: owner.answer.verdicts.filter((v) => !unverified.has(v.id)) }, owner.session);
       if (breach === null && reconciledMerges.length > 0) {
         reconciledDrops = applyReconcileMerges(verified, reconciledMerges, reconcileFloor);
       }

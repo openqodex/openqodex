@@ -1694,16 +1694,30 @@ describe("45. the run ledger beside the report", () => {
     expect(existsSync(join(folder, "ledger.json"))).toBe(false);
   });
 
-  it("a one-step run into a folder inside the repository keeps a developer's own ledger.json", async () => {
+  it("a one-step run into a folder inside the repository keeps a developer's own ledger.json, even when it has a plan event", async () => {
     const dir = repo();
     const folder = inside(dir);
     mkdirSync(folder);
-    writeFileSync(join(folder, "ledger.json"), "{\"events\":[\"paid the rent\"]}\n");
+    const custom = "{\"events\":[{\"at\":\"plan\",\"note\":\"budget\"}]}\n";
+    writeFileSync(join(folder, "ledger.json"), custom);
     expect(await runInto(dir, folder, [fake([good])], { stages: "one-step" })).toBe(0);
-    expect(readFileSync(join(folder, "ledger.json"), "utf8")).toBe("{\"events\":[\"paid the rent\"]}\n");
+    expect(readFileSync(join(folder, "ledger.json"), "utf8")).toBe(custom);
   });
 
-  it("side by side each seat keeps its own ledger, and neither the top level nor a seat that could not start keeps an earlier one", async () => {
+  it("an unavailable run into an in-repo folder clears an earlier OpenQodex ledger but preserves a developer's own ledger.json", async () => {
+    const dir = repo();
+    const folder = inside(dir);
+    expect(await runInto(dir, folder, [fake([good])])).toBe(0);
+    expectLedger(folder);
+    expect(await runInto(dir, folder, [fake([good], false)])).toBe(2);
+    expect(existsSync(join(folder, "ledger.json"))).toBe(false);
+    const custom = "{\"events\":[{\"at\":\"plan\",\"note\":\"mine\"}]}\n";
+    writeFileSync(join(folder, "ledger.json"), custom);
+    expect(await runInto(dir, folder, [fake([good], false)])).toBe(2);
+    expect(readFileSync(join(folder, "ledger.json"), "utf8")).toBe(custom);
+  });
+
+  it("side by side each seat keeps its own ledger, clears stale OpenQodex ledgers, and preserves a developer's own ledger in an unavailable seat", async () => {
     const dir = repo();
     const folder = inside(dir);
     const codex: ReviewerDriver = { ...fake([good]), name: "codex" };
@@ -1717,6 +1731,10 @@ describe("45. the run ledger beside the report", () => {
     expect(await runInto(dir, folder, [fake([good], false), codex], seats)).toBe(0);
     expect(existsSync(join(folder, "seats/1-claude/ledger.json"))).toBe(false);
     expectLedger(join(folder, "seats/2-codex"));
+    const custom = "{\"events\":[{\"at\":\"plan\",\"note\":\"mine\"}]}\n";
+    writeFileSync(join(folder, "seats/1-claude/ledger.json"), custom);
+    expect(await runInto(dir, folder, [fake([good], false), codex], seats)).toBe(0);
+    expect(readFileSync(join(folder, "seats/1-claude/ledger.json"), "utf8")).toBe(custom);
   });
 });
 
