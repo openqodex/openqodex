@@ -382,17 +382,21 @@ function placeOf(item: Item, listed: (severity: Severity) => boolean): Place {
   // It has no survivor: the finding shown instead was called its duplicate.
   if (group.superseded) return foldedInto(null);
   // What is left is hidden by the severity threshold, or something else stands
-  // for it: a shown item its links reach, or the keeper of its own place.
-  const underThreshold = group.tier === "observation" ? group.best !== undefined : !listed(item.finding.severity);
+  // for it: a shown item its links reach, or the keeper of its own place. The
+  // threshold hides, and the report counts, only what is sure enough to count.
+  const underThreshold = group.best !== undefined && (group.tier === "observation" || !listed(item.finding.severity));
   return underThreshold ? hidden("below_threshold") : foldedInto((group.owner ?? group).keeper?.id ?? null);
 }
 
 // A shown item keeps the lines in other files that its finder's verdict rests
 // on, and those of the items folded into it. It also names where the ones the
-// reconciler merged into it were.
-function gatherLines(items: readonly Item[]): void {
+// reconciler merged into it were. What an item is folded into is what its place
+// says: one that is listed or hidden on its own keeps its lines to itself.
+function gatherLines(items: readonly Item[], places: ReadonlyMap<string, Place>): void {
+  const byId = new Map(items.map((item) => [item.id, item]));
   for (const item of items) {
-    const root = rootOf(item);
+    const place = places.get(item.id)!;
+    const root = (place.group === "hidden" && byId.get(place.folded_into ?? "")) || item;
     const { elsewhere, alsoAt } = root.group;
     const reliedOn = item.verdict.relied_on ?? [];
     const cited = item.candidate.kind === "finder" ? item.candidate.candidate.evidence.filter((e) => !e.removed && reliedOn.some((r) => r.file_path === e.file_path && r.line_number === e.line_number)) : [];
@@ -435,9 +439,9 @@ function rowsOf(candidates: readonly StagedCandidate[], places: ReadonlyMap<stri
   for (const { candidate: c, folded = [], answer, reconciled } of candidates) {
     const place = places.get(c.id)!;
     const v = answer?.verdict;
-    // An unresolved candidate is called that here, unless it is shown, was given
-    // up on or is older than the change. Only its place says what became of it.
-    const unresolved = v?.verdict === "unresolved" && (place.group === "low_confidence" || (place.group === "hidden" && place.rule !== "below_threshold" && place.rule !== "already_there"));
+    // An unresolved candidate is called that here, unless it is shown or was
+    // given up on. Only its place says what became of it.
+    const unresolved = v?.verdict === "unresolved" && (place.group === "low_confidence" || (place.group === "hidden" && place.rule !== "below_threshold"));
     const outcome = unresolved ? "unresolved" : place.group === "hidden" ? place.rule : place.group;
     const survivor = place.group === "hidden" && !unresolved ? place.folded_into : null;
     verdicts.push({
@@ -502,7 +506,8 @@ export function assembleStagedReport(input: StagedAssemblyInput): StagedAssembly
   const older = olderOf(olderItems);
   const places = new Map([...items.map((item) => [item.id, placeOf(item, listed)] as const), ...olderItems.map((item) => [item.id, placeOfOlder(item)] as const)]);
 
-  // The candidates with no confirmed verdict.
+  // The candidates with no confirmed verdict. Whatever their verdict says of the
+  // cause, none is older than the change: that is said only of a real defect.
   const groupOf = new Map(items.map((item) => [findingKey(rules.toFinding(item.finding)), item.group]));
   const unresolved: ReportFinding[] = [];
   const unresolvedIn = new Map<string, string>();
@@ -525,15 +530,13 @@ export function assembleStagedReport(input: StagedAssemblyInput): StagedAssembly
         if (isolated) unchecked.push(`Unchecked scanner candidate ${c.id} (${c.candidate.filePath}:${c.candidate.lineStart}): the verifier exhausted its correction rounds.`);
       }
       places.set(c.id, { group: "not_verified", rule: cause });
-    } else if (isOlder(answer!)) {
-      places.set(c.id, hidden("already_there"));
     } else if (c.kind === "scanner" || answer!.verdict.verdict === "refuted") {
       places.set(c.id, hidden("refuted"));
+    } else if (rules.disabled(sourceOf(c))) {
+      places.set(c.id, hidden("rule_disabled"));
     } else if (c.candidate.confidence < UNRESOLVED_POSSIBLE_FLOOR) {
       trace(c.candidate, sourceOf(c), "unresolved by the verifier");
       places.set(c.id, { group: "low_confidence", rule: "unresolved" });
-    } else if (rules.disabled(sourceOf(c))) {
-      places.set(c.id, hidden("rule_disabled"));
     } else {
       const finding = openFinding(c.candidate, sourceOf(c), answer!.verdict.reason);
       const key = findingKey(finding);
@@ -545,7 +548,7 @@ export function assembleStagedReport(input: StagedAssemblyInput): StagedAssembly
     }
   }
 
-  gatherLines([...items, ...olderItems]);
+  gatherLines([...items, ...olderItems], places);
   const printed = ({ elsewhere, alsoAt }: Group, entry: ReportFinding): ReportFinding => ({
     ...entry,
     ...(elsewhere.length ? { evidence: rules.redact(elsewhere) } : {}),
@@ -571,13 +574,14 @@ export function assembleStagedReport(input: StagedAssemblyInput): StagedAssembly
     // Without observations and what was folded away. A survivor keeps the
     // severity it was raised to, so a replay blocks too. It never blocks on a
     // problem this change is not known to have caused: a scanner's candidate
-    // needs a word, so it is dropped with why.
+    // needs a word, so it is dropped with why. A note is too, for the saved
+    // answer has no tier, and a replay would take it for a finding.
     submission: {
       ...submission,
-      findings: items.filter((i) => !openCause(i.verdict) && (i.candidate.kind === "scanner" || (i.verdict.tier === "finding" && !i.group.into))).map(({ finding, group }) => (group.raised ? { ...finding, severity: group.raised } : finding)),
+      findings: items.filter((i) => i.verdict.cause !== "cannot_tell" && (i.candidate.kind === "scanner" || (i.verdict.tier === "finding" && !i.group.into))).map(({ finding, group }) => (group.raised ? { ...finding, severity: group.raised } : finding)),
       dropped: [
         ...submission.dropped,
-        ...confirmed.filter((c) => c.candidate.kind === "scanner" && (isOlder(c) || openCause(c.verdict))).map((c) => ({
+        ...confirmed.filter((c) => c.candidate.kind === "scanner" && (isOlder(c) || c.verdict.cause === "cannot_tell")).map((c) => ({
           candidate: c.candidate.id, reason: isOlder(c) ? "The problem was there before this change." : "It is not known whether this change caused the problem.",
           file_path: c.verdict.file_path, line_number: c.verdict.line_number,
         })),

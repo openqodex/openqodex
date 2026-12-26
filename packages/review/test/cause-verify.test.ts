@@ -18,29 +18,34 @@
 //  6. A defect whose cause nobody can tell blocks the push, or is shown without
 //     the question that is still open.
 //  7. "No caller can trigger it" hides a defect although the code graph says its
-//     list of callers is incomplete, or although a caller it lists was not read.
+//     list of callers is incomplete, or although a call it lists was not read: a
+//     caller, or the second call of a file, of a function or of one inside it.
 //  8. Comments, strings and docs that only mention the name are counted as
 //     callers, so a refutation that read every real caller is thrown out.
 //  9. A refutation that has nothing to do with callers is thrown out too.
 // 10. The one implementation the verifier opened hides a defect of the contract,
-//     or the tool makes up a severity or a confidence for it.
+//     a finder's or a scanner's, or the tool makes up a severity or a confidence
+//     for it.
 // 11. A rule the owners wrote no longer puts a candidate out of scope.
 // 12. Two bugs in two files, or far apart in one, are folded into one with no
 //     edit named that repairs both, or with words that name none.
 // 13. The same fold with the shared edit named is not made.
 // 14. A scanner's candidate that is older than the change, or whose cause is
-//     open, loses its disposition, or a replay of the saved answer blocks.
+//     open, loses its disposition, or a replay of the saved answer blocks. Or a
+//     shown note of one is called dropped.
 // 15. The default output prints every note again, or loses one from report.json
 //     or report.html.
 // 16. A saved answer read again after a stop gives another verdict.
 // 17. An issue the first reviewer called older is listed twice when a second
 //     reviewer reports it, or the other older issues leave with it.
 // 18. A true old line that has nothing to do with the code hides a new defect:
-//     one from beside it or from another file, one the change copied, or one of
-//     the place the verifier moved its answer to, or one that any file can have.
-//     Or moved code is taken for new.
+//     one from beside it or from another file, one the change replaced a line or
+//     two away, one the change copied, or one of the place the verifier moved its
+//     answer to, or one that any file can have. Or moved code is taken for new.
 // 19. A change that only adds a file has no older code, and yet a new defect in
 //     that file stops blocking, on a doubt about who caused it.
+// 20. The word that the old code had it too hides a defect that no line
+//     disproves, or one the verifier left open: it is in no list.
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
@@ -312,6 +317,18 @@ describe("what a refutation rests on", () => {
     expect(both.places).toEqual({ k1: "hidden refuted" });
   }, 240_000);
 
+  it.each<[string, Partial<VerifyVerdict>, string, string]>([
+    ["disproves nothing on its own", refuted("The old loop read one place past the end too."), "unresolved", "possible unresolved"],
+    ["does not settle an open question", { verdict: "unresolved", reason: "Is the list ever longer than its caller says?" }, "unresolved", "possible unresolved"],
+    ["does not weaken a line that disproves it", refuted("The old loop had it too, and src/pay.ts:1 takes no list of that kind."), "refuted", "hidden refuted"],
+  ])("20. the word that the old code had it too %s", async (_name, said, verdict, place) => {
+    const r = await review(rename(), [PAST_END], { [PAST_END.title]: { ...said, cause: "already_there", cause_evidence: old() } });
+    expect([r.corrections, r.places, r.report.verdict]).toEqual([[], { k1: place }, "passed"]);
+    expect(r.rows["k1"]).toMatchObject({ verdict, outcome: place.split(" ")[verdict === "refuted" ? 1 : 0] });
+    expect(titles(r.report.possible)).toEqual(verdict === "refuted" ? [] : [PAST_END.title]);
+    expect(r.report).not.toHaveProperty("pre_existing");
+  }, 120_000);
+
   it("10, 11. one implementation does not disprove a contract, and an owner's rule still does", async () => {
     const contract = { [ON_NULL.title]: refuted("src/a.ts:4 is the one user here, and it passes a literal.", { only_implementation: true }) };
     const open = await review(parsed(), [ON_NULL], contract);
@@ -369,9 +386,10 @@ describe("what the developer sees by default", () => {
 describe("a scanner's candidate", () => {
   // The built-in SQL check flags this function; the head only reformats it.
   const REFORMATTED = SQL.replace("LANGUAGE sql STABLE", "LANGUAGE sql  STABLE").replace("CREATE OR REPLACE FUNCTION ", "CREATE  OR REPLACE FUNCTION ");
-  it.each<{ says: string; said: Partial<VerifyVerdict>; list: "pre_existing" | "possible"; outcome: string }>([
+  it.each<{ says: string; said: Partial<VerifyVerdict>; list: "pre_existing" | "possible" | "observations"; outcome: string }>([
     { says: "older than the change", said: { cause: "already_there", cause_evidence: old("CREATE OR REPLACE FUNCTION public.admin_get_hygiene()", 1, "db/x.sql") }, list: "pre_existing", outcome: "dropped" },
     { says: "of an open cause", said: { cause: "cannot_tell", reason: "The role that runs it is not in this snapshot." }, list: "possible", outcome: "raised" },
+    { says: "of an open cause and only a note", said: { cause: "cannot_tell", tier: "observation" }, list: "observations", outcome: "raised" },
   ])("14. $says has one disposition, and neither the review nor a replay blocks on it", async ({ said, list, outcome }) => {
     const repo = commits({ "db/x.sql": SQL }, { "db/x.sql": REFORMATTED });
     const { result, report } = await throughLibrary(repo, model([], { c1: { title: "Function runs with open rights", ...said } }));
@@ -379,6 +397,23 @@ describe("a scanner's candidate", () => {
     expect(report[list]!.map((f) => f.candidate)).toEqual(["c1"]);
     expect(result.findings).toEqual([]);
     expect(result.dispositions.map((d) => [d.candidate, d.outcome])).toEqual([["c1", outcome]]);
+  }, 120_000);
+
+  const ONE = refuted("The one role that runs it owns the table, see db/x.sql:1.", { only_implementation: true });
+  it.each<{ says: string; next: Partial<VerifyVerdict>; place: string; verdict: string }>([
+    { says: "is a finding once the verifier confirms it", next: { title: "Function runs with open rights" }, place: "finding confirmed", verdict: "blocked" },
+    { says: "is hidden once the verifier has read the others", next: refuted("Every role that runs it owns the table, see db/x.sql:1."), place: "hidden refuted", verdict: "passed" },
+    { says: "is listed as not reviewed when the verifier insists", next: ONE, place: "not_verified answer_rejected", verdict: "blocked" },
+  ])("10. refuted by one implementation, it goes back, and $says", async ({ next, place, verdict }) => {
+    const r = await review(commits({ "db/x.sql": SQL }, { "db/x.sql": REFORMATTED }), [], (sent) => ({ c1: sent.includes("candidate c1.only_implementation: ") ? next : ONE }));
+    expect(r.corrections[0]).toMatch(/^candidate c1\.only_implementation: .*confirm it.*other implementations/i);
+    expect([r.places, r.report.verdict]).toEqual([{ c1: place }, verdict]);
+  }, 120_000);
+
+  it("11. an owner's rule refutes it, whatever the verifier opened", async () => {
+    const rule = "Every function in db runs with the rights of its owner.";
+    const r = await review(commits({ "db/x.sql": SQL }, { "db/x.sql": REFORMATTED }), [], { c1: refuted(`repo instructions: "${rule}"`, { only_implementation: true }) }, rule);
+    expect([r.corrections, r.places]).toEqual([[], { c1: "hidden refuted" }]);
   }, 120_000);
 });
 
@@ -399,12 +434,15 @@ const BEFORE: Files = {
   "src/was.ts": `const alpha = 1;\nconst beta = open();\nconst gamma = 3;\n${LONG.join("")}`,
   "src/gone.ts": "const lost = open();\nconst also = 2;\nexport {};\n",
   "src/same.ts": "const shared = open();\n",
+  "src/near.ts": "load();\nconst two = 2;\nconst three = load();\nconst four = 4;\nconst five = 5;\nconst six = read();\n",
 };
 const kinds = () => commits(BEFORE, {
   // Ten lines come in above, line 31 is renamed, and line 34 is new.
   "src/edit.ts": `${Array.from({ length: 10 }, (_, i) => `const fresh${i + 1} = 0;\n`).join("")}${BEFORE["src/edit.ts"]!.replace("oldName", "newName").replace("= 22;\n", "= 22;\nconst extra = open();\n")}`,
   "src/now.ts": BEFORE["src/was.ts"]!.replace("beta", "delta"),
   "src/new.ts": "const added = open();\nexport {};\n",
+  // Three edits, each with one line between: line 1, lines 3 and 4, and line 6.
+  "src/near.ts": "open();\nconst two = 2;\nconst tres = load();\nconst cuatro = 4;\nconst five = 5;\nconst seis = read();\n",
   // Line 5 comes from the file that goes, line 10 is a copy of one that stays.
   "src/parts.ts": `${LONG.slice(0, 4).join("")}const lost = open();\n${LONG.slice(4, 8).join("")}const shared = open();\n`,
 }, [["mv", "src/was.ts", "src/now.ts"], ["rm", "-q", "src/gone.ts"]]);
@@ -456,12 +494,18 @@ describe("the old line a verifier quotes", () => {
   const at = (place: string, quote: string) => finder(1, { at: place, quote, title: "Can fail" });
   const renamed = at("src/now.ts:2", "const delta = open();");
   const extra = at("src/edit.ts:34", "const extra = open();");
+  const near = at("src/near.ts:3", "const tres = load();");
   it.each<[string, ReturnType<typeof finder>, VerifyVerdict["cause_evidence"] | null, boolean, Partial<VerifyVerdict>?]>([
     ["the line it replaces", item, old("const oldName = load();", 21, "src/edit.ts"), true],
     ["the line it replaces, in a renamed file by its old name", renamed, old("const beta = open();", 2, "src/was.ts"), true],
     ["the line it replaces, in a renamed file by its new name", renamed, old("const beta = open();", 2, "src/now.ts"), true],
     ["the line it replaces, for a range that holds it", finder(1, { at: "src/edit.ts:30", quote: "const line20 = 20;", title: "Can fail", line_end: 32 }), old("const oldName = load();", 21, "src/edit.ts"), true, { line_number: 31 }],
     ["the line that was moved there from another file", at("src/parts.ts:5", "const lost = open();"), old("const lost = open();", 1, "src/gone.ts"), true],
+    ["the line it replaces, two lines off", near, old("const three = load();", 5, "src/near.ts"), true],
+    ["a part of the line it replaces", near, old("three = load()", 3, "src/near.ts"), true],
+    ["both lines of the edit it is in", near, old("const three = load();\nconst four = 4;", 3, "src/near.ts"), true],
+    ["the line another edit replaced just below", near, old("const six = read();", 6, "src/near.ts"), false],
+    ["the line another edit replaced just above, though its own holds the same words", near, old("load();", 1, "src/near.ts"), false],
     ["a line beside it that did not change", item, old("const line20 = 20;", 20, "src/edit.ts"), false],
     ["the line replaced just above a new one", extra, old("const oldName = load();", 21, "src/edit.ts"), false],
     ["the line replaced where the verifier put its answer", extra, old("const oldName = load();", 21, "src/edit.ts"), false, { line_number: 31 }],
@@ -517,7 +561,10 @@ describe("the old line a verifier quotes", () => {
     ["a finding of this change loses a false quote, and stays a finding", { cause: "this_change", cause_evidence: made }, { verdict: "confirmed", cause: "this_change", cause_evidence: undefined }],
     ["a true quote of the new code is kept", { cause: "this_change", cause_evidence: { ...old("const newName = load();", 31, "src/edit.ts"), side: "head" } }, { cause_evidence: { ...old("const newName = load();", 31, "src/edit.ts"), side: "head" } }],
     ["an open cause needs no quote", { cause: "cannot_tell" }, { verdict: "confirmed", cause: "cannot_tell" }],
-    ["a disproved defect that is older too stays so, on the old line alone", refuted("It was so before.", { cause: "already_there", cause_evidence: true_ }), { verdict: "refuted", cause: "already_there" }],
+    ["a disproved defect that is older too stays so on a line that disproves it", refuted("It was so before, and src/edit.ts:33 guards it.", { cause: "already_there", cause_evidence: true_ }), { verdict: "refuted", cause: "already_there" }],
+    ["a disproof on a true old line alone is an open question, and no older defect", refuted("It was so before.", { cause: "already_there", cause_evidence: true_ }), { verdict: "unresolved", cause: undefined, cause_evidence: undefined }],
+    ["a disproof by one implementation is one too, older or not", refuted("It was so before, and src/edit.ts:33 guards it.", { cause: "already_there", cause_evidence: true_, only_implementation: true }), { verdict: "unresolved", cause: undefined, cause_evidence: undefined }],
+    ["an unsettled defect with a true old line is no older defect", { verdict: "unresolved", cause: "already_there", cause_evidence: true_ }, { verdict: "unresolved", cause: undefined, cause_evidence: undefined }],
     ["a disproved defect with a false old line is only as good as its other proof", refuted("It was so before.", { cause: "already_there", cause_evidence: made }), { verdict: "unresolved", cause: undefined, cause_evidence: undefined }],
     ["an unsettled defect with a false old line stays unsettled", { verdict: "unresolved", cause: "already_there", cause_evidence: made }, { verdict: "unresolved", cause: undefined }],
     ["nulls are read as left out", { cause: null, cause_evidence: null, disproved_step: null, only_implementation: null, same_fix: null } as never, { verdict: "confirmed", cause: undefined, cause_evidence: undefined }],
@@ -574,6 +621,33 @@ describe("which refutations rest on callers", () => {
     short ??= graphOf(parsed(AS_VALUE));
     expect(await verdictOf(whole, said)).toBe(complete);
     expect(await verdictOf(short, said)).toBe(incomplete);
+  }, 60_000);
+
+  // Two calls each: outside any function, in one function behind a guard, and in
+  // one function and the one inside it.
+  const CALLS = {
+    "a file": 'export const first = parse("12");\nexport const second = parse("7");\n',
+    "a function": 'export function price(text?: string): number {\n  if (!text) return 0;\n  const net = parse(text);\n  return net + parse("7");\n}\n',
+    "nested functions": 'export function price(): number {\n  const read = (text: string): number => {\n    return parse(text);\n  };\n  return read("1") + parse("7");\n}\n',
+  };
+  const graphs = new Map<string, Promise<Checked>>();
+  it.each<[keyof typeof CALLS, string, number[], number | null]>([
+    ["a file", "one call", [3], 4],
+    ["a file", "both calls", [3, 4], null],
+    ["a function", "one call", [5], 6],
+    ["a function", "both calls", [5, 6], null],
+    ["a function", "the guard before them", [4], null],
+    ["a function", "the guard and one call", [4, 5], null],
+    ["nested functions", "the inner call", [5], 7],
+    ["nested functions", "the outer call", [7], 5],
+    ["nested functions", "both calls", [5, 7], null],
+  ])("7. of two calls in %s, naming %s", async (where, _name, lines, open) => {
+    const on = graphs.get(where) ?? graphOf(parsed({ "src/a.ts": `import { parse } from "./parse";\n\n${CALLS[where]}` }));
+    graphs.set(where, on);
+    const reason = `No caller passes a missing text, see ${lines.map((n) => `src/a.ts:${n}`).join(" and ")}.`;
+    const { errors, verdicts } = check(await on, [item], [saidOf(item, refuted(reason))]);
+    expect(errors).toEqual([]);
+    expect(verdicts[0]).toMatchObject(open === null ? { verdict: "refuted", reason } : { verdict: "unresolved", reason: `Can the call to \`parse\` at src/a.ts:${open} trigger it? The verifier did not name it: ${reason}` });
   }, 60_000);
 
   it("7. a function the change removes is known by its name", async () => {
