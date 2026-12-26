@@ -25,17 +25,20 @@
 // 10. Every seat fails: each seat's folder keeps its live record ("had not
 //     ended") and no usage.json, and the top level does not say how each
 //     seat ended.
+// 15. A keyed provider's staged review, alone or in a seat, saves no ledger.
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Report, ReviewerEntry } from "@openqodex/core";
+import { validateLedger } from "@openqodex/core";
+import type { LedgerRecord, Report, ReviewerEntry } from "@openqodex/core";
 import { parseFlags } from "../src/flags.js";
 import { runReview } from "../src/review-run.js";
 import { DEPTH_ENV, reviewerError } from "@openqodex/review";
 import type { ReviewerDriver, ReviewerSession, Turn } from "@openqodex/review";
+import { chatReply, reviewAnswer, startChatStub } from "../../../tests/chat-stub.mjs";
 import { removeTempDirs, tempDir } from "../../../tests/temp-dirs.mjs";
 
 afterAll(removeTempDirs);
@@ -118,7 +121,7 @@ afterEach(() => {
 
 let runDir = "";
 let repoDir = "";
-async function review(drivers: ReviewerDriver[], sideBySide: ReviewerEntry[] | undefined, format = "terminal", more: { all?: boolean } = {}, config = ""): Promise<number> {
+async function review(drivers: ReviewerDriver[], sideBySide: ReviewerEntry[] | undefined, format = "terminal", more: { all?: boolean; stages?: "staged" } = {}, config = ""): Promise<number> {
   const dir = repo(config);
   repoDir = dir;
   const { global } = parseFlags(["--cwd", dir, "--no-color", "--format", format], {});
@@ -342,6 +345,32 @@ describe("the command with reviewers side by side", () => {
       expect(json("reviewer.json")).toMatchObject({ started: true, driver: "local", kind: "keyed", host: localHost, sent_to: [localHost], keyless: [localHost] });
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
+  it("15. a keyed provider's staged review saves its ledger, alone and in a seat", async () => {
+    for (const k of ["NODE_USE_ENV_PROXY", "NODE_OPTIONS", "NODE_TLS_REJECT_UNAUTHORIZED", "NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE", "SSL_CERT_DIR"]) vi.stubEnv(k, "");
+    // The stand-in raises it as major, which blocks here.
+    const plant = { file: "notes.txt", line: 2, title: "Planted" };
+    const stub = await startChatStub((request: { body: { messages: { content: string }[] } }) => {
+      const brief = request.body.messages.map((m) => m.content).find((text) => text.startsWith("# OpenQodex review brief")) ?? "";
+      return { body: chatReply({ text: reviewAnswer(brief, plant, () => "new 2"), model: "m-b" }) };
+    });
+    try {
+      writeFileSync(join(process.env.OPENQODEX_HOME!, "config.yaml"), `providers:\n  local:\n    base_url: http://localhost:${stub.port}/v1\n    key_env: none\n`, { mode: 0o600 });
+      const placed = (path: string): string[] => {
+        const { events } = json(path) as LedgerRecord;
+        expect(validateLedger(events)).toEqual({ ok: true, errors: [] });
+        return events.flatMap((e) => (e.at === "placed" ? [`${e.id} ${e.group}`] : []));
+      };
+      expect(await review([], undefined, "terminal", { stages: "staged" }, "  reviewers:\n    - provider: local\n      model: m-b\n")).toBe(1);
+      expect(placed("ledger.json")).toEqual(["k1 finding"]);
+      expect(await review([], [{ provider: "local", model: "m-a" }, { provider: "local", model: "m-b" }], "terminal", { stages: "staged" })).toBe(1);
+      expect(placed("seats/1-local-m-a/ledger.json")).toEqual(["k1 finding"]);
+      expect(placed("seats/2-local-m-b/ledger.json")).toEqual(["k1 finding"]);
+      expect(existsSync(join(runDir, "ledger.json"))).toBe(false);
+    } finally {
+      await stub.close();
     }
   });
 });

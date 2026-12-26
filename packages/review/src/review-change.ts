@@ -99,6 +99,7 @@ import type {
   ReviewUnit,
   InstructionFile,
   InstructionProvenance,
+  LedgerRecord,
   PhaseClock,
   Report,
   ResolveTool,
@@ -452,6 +453,8 @@ export type ReviewCoreResult =
       // Staged only: every candidate the verifiers were given, with its
       // verdict, reason and outcome (stages.ts VerdictRecord).
       verdicts?: VerdictRecord[];
+      // Staged only: every step of every candidate, in order.
+      ledger?: LedgerRecord;
       context?: NonNullable<RunManifest["context"]>;
       // A staged review no finder or verifier answered: its summary is
       // written, but it gave no answer.
@@ -466,7 +469,8 @@ export type ReviewCoreResult =
   // `second`: the second reviewer's run, when one ran. `context`: the context
   // items as the manifest lists them, when any were given. `neighbourhood`:
   // how the code around the change reached the briefs. `causes`: what the
-  // staged review recorded about each part it could not finish.
+  // staged review recorded about each part it could not finish. `ledger`:
+  // staged only, every step of every candidate, in order.
   // `progress.paths`: the changed files this review was obliged to read
   // (the delta, for a delta review). `progress.unfinished`: those a staged
   // review did not finish (stages.ts fileProgress); null for a single pass,
@@ -484,6 +488,7 @@ export type ReviewCoreResult =
       secrets: string[];
       usage: { calls: CallRecord[]; totals: UsageTotals };
       rounds: CorrectionRound[];
+      ledger?: LedgerRecord;
       second?: SecondRun;
       context?: NonNullable<RunManifest["context"]>;
       // A list's keyed provider reviewed: where the change went. `passed`:
@@ -1627,7 +1632,7 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
           }
           const calls = [...ctx.earlierCalls, ...stagedRun.usage.calls, ...(second?.evidence.attempts ?? [])];
           const progress = { paths: change.files.map((f) => f.path), unfinished: fileProgress({ paths: change.files.map((f) => f.path), units, finishedUnits: stagedRun.finishedUnits, unread: coverage.unread, unverifiedFiles: stagedRun.unverifiedFiles }).unfinished };
-          return { ended: "model-reviewed", neighbourhood: neighbourhoodStatus(neighbourhood), causes: stagedRun.causes, progress, report, evidence, submission: stagedRun.submission, change: full, scan, secrets: p.secrets, usage: { calls, totals: usageTotals(calls) }, rounds: redactStored(stagedRun.rounds, p.secrets), ...(second ? { second } : {}), ...(context ? { context: context.manifest } : {}), ...keyedResult(ctx, keyed), ...(stagedRun.answered ? {} : { unanswered: true as const }) };
+          return { ended: "model-reviewed", neighbourhood: neighbourhoodStatus(neighbourhood), causes: stagedRun.causes, progress, report, evidence, submission: stagedRun.submission, change: full, scan, secrets: p.secrets, usage: { calls, totals: usageTotals(calls) }, rounds: redactStored(stagedRun.rounds, p.secrets), ledger: redactStored(stagedRun.ledger, p.secrets), ...(second ? { second } : {}), ...(context ? { context: context.manifest } : {}), ...keyedResult(ctx, keyed), ...(stagedRun.answered ? {} : { unanswered: true as const }) };
         }
         const totals = stagedRun.usage.totals;
         const reviewer: ReviewerRecord = {
@@ -1654,7 +1659,7 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
         const completion = redactStored(completionRecord({ change, reviewer, snapshot: { tree: prep.tree, before, after }, candidates: { total: stagedRun.required, disposed: stagedRun.disposed }, ...(stagedRun.isolatedUnchecked ? { isolatedUnchecked: stagedRun.isolatedUnchecked } : {}), coverage, trace: stagedRun.trace, submissionErrors: [], wholeRepo: false, missing: stagedRun.missing, traced, tools, ...(stagedBreached ? { boundary: true } : {}) }), p.secrets);
         report.completion = completion;
         if (completion.status !== "complete") report.verdict = "incomplete";
-        return { ended: "reviewed", report, completion, display: buildDisplay({ change: full, secrets: p.secrets }), submission: stagedRun.submission, trace: redactStored(stagedRun.trace, p.secrets), change: full, secrets: p.secrets, whole: false, target: prep.target ?? null, usage: redactStored(withEarlier(ctx, stagedRun.usage), p.secrets), rounds: redactStored(stagedRun.rounds, p.secrets), verdicts: redactStored(stagedRun.verdicts, p.secrets), ...(context ? { context: context.manifest } : {}), ...(stagedRun.answered ? {} : { unanswered: true as const }) };
+        return { ended: "reviewed", report, completion, display: buildDisplay({ change: full, secrets: p.secrets }), submission: stagedRun.submission, trace: redactStored(stagedRun.trace, p.secrets), change: full, secrets: p.secrets, whole: false, target: prep.target ?? null, usage: redactStored(withEarlier(ctx, stagedRun.usage), p.secrets), rounds: redactStored(stagedRun.rounds, p.secrets), verdicts: redactStored(stagedRun.verdicts, p.secrets), ledger: redactStored(stagedRun.ledger, p.secrets), ...(context ? { context: context.manifest } : {}), ...(stagedRun.answered ? {} : { unanswered: true as const }) };
       }
       let modelTalk: ModelSession | null = null;
       // An agent's usage is recorded round by round as its turns come back;

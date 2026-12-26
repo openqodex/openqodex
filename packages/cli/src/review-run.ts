@@ -22,7 +22,7 @@ import { lstatSync } from "node:fs";
 import { totalmem } from "node:os";
 import { basename, join, relative, resolve, sep } from "node:path";
 import { OpenQodexError, STATE_DIR, buildDisplay, diffReportFindings, gateReceipt, getChange, openReportDir, reviewPolicyHash, reviewerPolicy, phaseClock, redactSecrets, renderUnavailableHtml, resolveInstructionRef, unchangedUntrackedPaths, writeLatest, writeReportFiles } from "@openqodex/core";
-import type { Change, ChangeScope, Config, Display, HtmlUsage, Latest, ModelCompletionRecord, Report, ReviewerEntry, ReviewerSessionRecord, RunTarget, Severity } from "@openqodex/core";
+import type { Change, ChangeScope, Config, Display, HtmlUsage, Latest, LedgerRecord, ModelCompletionRecord, Report, ReviewerEntry, ReviewerSessionRecord, RunTarget, Severity } from "@openqodex/core";
 import { AUTO_LIMITS, DEPTH_ENV, TIMED_OUT, closeModelReview, openaiChatReviewer, redactStored, reviewerOrder, runReviewCore } from "@openqodex/review";
 import { ANTIGRAVITY_DEFAULT_MODEL, REVIEWER_NAMES, defaultReviewerEffort, entryName, loadConfig, passedLines, reviewerLabel, reviewerSpec, seatNames } from "@openqodex/core";
 import { machineProviders, resolveProvider, untrustedHomeLines } from "./providers.js";
@@ -293,6 +293,7 @@ export const RUN_FILES = [
   "reviewer.json",
   "rounds.json",
   "verdicts.json",
+  "ledger.json",
   "usage.json",
   "submission.json",
   "trace.json",
@@ -306,6 +307,7 @@ export const SEAT_FILES = [
   "reviewer.json",
   "rounds.json",
   "verdicts.json",
+  "ledger.json",
   "usage.json",
   "submission.json",
   "trace.json",
@@ -354,6 +356,19 @@ function clearReusedReportDir(reportWriter: ReportFolderWriter, repoRoot: string
   }
   if (!isReviewerRecord(raw)) return;
   reportWriter.clear(RUN_FILES, RUN_DIR_RULES);
+}
+
+// Removes the ledger.json an earlier run left, for a run that has none. The
+// cleanup above skips a folder inside the repository, where the file can be
+// the developer's own: only a run's ledger starts with a plan.
+function clearEarlierLedger(dir: string, repoRoot: string): void {
+  try {
+    const folder = reportFolderWriter(dir, repoRoot);
+    const raw = folder.read("ledger.json", 32 * 1024 * 1024);
+    if (raw !== null && (JSON.parse(raw.toString("utf8")) as LedgerRecord).events[0]?.at === "plan") folder.clear(["ledger.json"]);
+  } catch {
+    // not a file a run wrote
+  }
 }
 
 type RunFolder = { dir: string; shown: string; write: (files: Record<string, string>) => void };
@@ -677,6 +692,21 @@ export async function runReview(o: ReviewOptions): Promise<number> {
       warn(`openqodex: could not write verdicts.json, so this run's verifier verdicts are not saved: ${redact((error as Error).message.split("\n")[0] ?? "")}`);
     }
   };
+  // ledger.json: every step of every candidate of a staged review, a record
+  // of the review like the two above. A run that has none leaves none.
+  const writeLedger = (ledger: LedgerRecord | undefined, under = ""): void => {
+    if (ledger === undefined) {
+      if (o.reportDir !== undefined) clearEarlierLedger(join(folder!.dir, under), repoRoot);
+      return;
+    }
+    try {
+      const file = { "ledger.json": `${JSON.stringify(ledger, null, 2)}\n` };
+      if (under === "") write(file);
+      else writeIn(join(folder!.dir, under), file);
+    } catch (error) {
+      warn(`openqodex: could not write ledger.json, so this run's candidate ledger is not saved: ${redact((error as Error).message.split("\n")[0] ?? "")}`);
+    }
+  };
   // Ctrl-C or a kill: the core's stop ends the reviewer's process group and
   // removes the snapshot, synchronously, since the process exits right after.
   let onSignal: ((signal: NodeJS.Signals) => void) | null = null;
@@ -842,19 +872,21 @@ export async function runReview(o: ReviewOptions): Promise<number> {
         if (o.reportDir !== undefined) {
           const seatDir = join(folder!.dir, under);
           if (lstatSync(seatDir, { throwIfNoEntry: false })?.isDirectory()) {
-            reportFolderWriter(seatDir, repoRoot).clear(["verdicts.json", "rounds.json"]);
+            reportFolderWriter(seatDir, repoRoot).clear(["verdicts.json", "rounds.json", "ledger.json"]);
           }
         }
       } else if (r.ended === "model-reviewed") {
         note = { started: true, driver: r.keyed?.provider, version: r.evidence.model, kind: "keyed", host: r.keyed?.host, ...(r.passed?.length ? { passed: passedLines(r.passed) } : {}), sessions: r.evidence.sessions };
         writeRounds(r.rounds, under);
         writeVerdicts([], under);
+        writeLedger(r.ledger, under);
         seatFiles({ "usage.json": `${JSON.stringify(redactStored(r.usage, secrets), null, 2)}\n`, "submission.json": `${JSON.stringify(redactStored(r.submission, secrets), null, 2)}\n`, "trace.json": `${JSON.stringify(redactStored(r.evidence.toolLog, secrets), null, 2)}\n` });
       } else {
         const served = r.completion.reviewer;
         note = { started: served !== null, driver: served?.driver, version: served?.version, model: served?.model, effort: served?.effort, ...(served?.passed?.length ? { passed: passedLines(served.passed) } : {}), sessions: served?.sessions };
         writeRounds(r.rounds ?? liveOf(seat.seat).rounds, under);
         writeVerdicts(r.verdicts ?? [], under);
+        writeLedger(r.ledger, under);
         seatFiles({ "usage.json": `${JSON.stringify(redactStored(r.usage, secrets), null, 2)}\n`, "submission.json": `${JSON.stringify(redactStored(r.submission, secrets), null, 2)}\n`, "trace.json": `${JSON.stringify(redactStored(r.trace, secrets), null, 2)}\n` });
       }
       noteReviewer(note, under);
@@ -880,11 +912,12 @@ export async function runReview(o: ReviewOptions): Promise<number> {
     const { report } = result;
     const status = report.completion?.status === "complete" ? "complete" : "incomplete";
     const leadNote = writeSeats(result.seats);
-    // Side-by-side seats write their own rounds.json and verdicts.json inside
-    // seats/<n>-<name>/; clear top-level files so a reused --report-dir does
-    // not keep an earlier single-reviewer run's records.
+    // Side-by-side seats write their own rounds.json, verdicts.json and
+    // ledger.json inside seats/<n>-<name>/; clear top-level files so a reused
+    // --report-dir does not keep an earlier single-reviewer run's records.
     writeRounds([]);
     writeVerdicts([]);
+    writeLedger(undefined);
     noteReviewer({ ...leadNote, seats: seatList(result.seats) });
     const redactedUsage = redactStored(result.usage, secrets);
     const written = writeOutputs(report, result.display, status, { "usage.json": `${JSON.stringify(redactedUsage, null, 2)}\n` }, result.change, result.whole, result.target, redactedUsage);
@@ -965,6 +998,7 @@ export async function runReview(o: ReviewOptions): Promise<number> {
       target = result.target ?? null;
       writeRounds(result.rounds);
       writeVerdicts([]);
+      writeLedger(result.ledger);
       noteReviewer({ started: true, driver: result.keyed?.provider, version: result.evidence.model, kind: "keyed", host: result.keyed?.host, ...(report.sent_to?.length ? { sent_to: report.sent_to } : {}), ...(report.keyless?.length ? { keyless: report.keyless } : {}), ...(result.passed?.length ? { passed: passedLines(result.passed) } : {}), sessions: result.evidence.sessions });
     } else {
       const { completion } = result;
@@ -974,6 +1008,7 @@ export async function runReview(o: ReviewOptions): Promise<number> {
       // an earlier run's verdicts beside this report, where a reader would
       // take them for its own.
       writeVerdicts(result.verdicts ?? []);
+      writeLedger(result.ledger);
       const served = completion.reviewer;
       const picked = unlisted && served !== null ? reviewerLabel(served.driver) : null;
       report = picked === null ? result.report : { ...result.report, notes: [...(result.report.notes ?? []), `Reviewer list: none set for this project, so the automatic order picked ${picked}. Run \`openqodex init\` to pin the reviewers for the whole team.`] };
