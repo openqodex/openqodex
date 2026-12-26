@@ -108,8 +108,8 @@ function answerTo(brief: string, raised: readonly Raised[], said: Said): unknown
     const hunks = [...brief.matchAll(/^### (h\d+) (\S+) /gm)].map((m) => ({ id: m[1]!, path: m[2]! }));
     const ids = hunks.map((h) => h.id);
     return {
-      version: "find-2", change_id, unit: /^Unit: (u\d+)$/m.exec(brief)![1], examined: ids,
-      analysis: ids.length ? [{ hunks: ids, changed: "The code changed.", could_break: "A caller can break.", outcome: "ruled_out", why: "No defect here." }] : [],
+      version: "find-3", change_id, unit: /^Unit: (u\d+)$/m.exec(brief)![1], examined: ids,
+      summary: "The code changed.",
       candidates: raised.map(raisedBy).filter((c) => hunks.some((h) => h.path === c.file_path)),
     };
   }

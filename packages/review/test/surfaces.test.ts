@@ -524,17 +524,11 @@ describe("end-to-end surface block delivery in staged and one-step review", () =
           const hunks = [...brief.matchAll(/^### (h\d+) /gm)].map((m) => m[1]!);
           const raise = pass === "all" || pass === "contracts";
           const answer = {
-            version: "find-2",
+            version: "find-3",
             change_id: changeId,
             unit: /^Unit: (u\d+)$/m.exec(brief)![1],
             examined: hunks,
-            analysis: [{
-              hunks,
-              changed: "The CLI flag changed from --old-flag to --new-flag.",
-              could_break: "README.md still documents --old-flag.",
-              outcome: raise ? "candidate" : "ruled_out",
-              ...(raise ? {} : { why: "Local logic is valid." }),
-            }],
+            summary: "The CLI flag changed from --old-flag to --new-flag.",
             candidates: raise ? [{
               severity: "minor",
               category: "bug",

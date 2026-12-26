@@ -34,7 +34,8 @@ const severity = z.enum(["critical", "major", "minor", "nitpick", "info"]);
 const category = z.enum(["bug", "security", "performance", "maintainability", "style"]);
 const citation = z.object({ file_path: z.string().min(1), line_number: line, quote: z.string().min(1), removed: z.literal(true).optional() });
 const candidate = z.object({ severity, category, confidence: z.number().min(FINDER_CONFIDENCE_FLOOR).max(1), file_path: z.string().min(1), line_number: line, line_end: line.optional(), title: z.string().min(1), claim: z.string().min(1), evidence: z.array(citation).min(1).max(3), lens: z.string().nullable().optional() });
-const findSchema = z.object({ version: z.literal("find-2"), change_id: z.string(), unit: z.string(), examined: z.array(z.string()), analysis: z.array(z.object({ hunks: z.array(z.string()).min(1), changed: z.string().min(1), could_break: z.string().min(1), outcome: z.enum(["candidate", "ruled_out"]), why: z.string().nullable().optional() })), candidates: z.array(candidate) });
+// A summary that is no text decides nothing, so it is left out, never sent back.
+const findSchema = z.object({ version: z.literal("find-3"), change_id: z.string(), unit: z.string(), examined: z.array(z.string()), summary: z.string().optional().catch(undefined), candidates: z.array(candidate) });
 // The fields a verifier may leave out, or give as null. A wrong label for the
 // disproved step decides nothing, and a quote without its parts is no quote.
 const said = <T extends z.ZodType>(schema: T) => schema.nullish().transform((value) => value ?? undefined);
@@ -248,14 +249,14 @@ function namesHunk(c: FindCandidate, id: string, unit: ReviewUnit, change: Chang
 }
 
 export type RejectedEvidence = { candidate: FindCandidate; errors: string[]; reasons: string[] };
-export type UnsupportedAnalysis = { hunks: string[]; error: string };
 // The finder gets all errors for correction. Only `answerErrors` reject the whole answer.
-// `unsupported`: analysis entries whose only matching candidates failed validation;
-// callers still ask for a correction and can keep valid findings as a fallback.
+// `unsupported`: the hunks where every candidate failed its checks, or null.
+// The finder saw something there that nobody can judge, so they do not count as
+// read: callers ask for a correction and can keep valid findings as a fallback.
 // `notes`: the claims' length notes (lengthNotes), never a reason to reject.
-export function checkFindAnswer(value: unknown, unit: ReviewUnit, change: Change, snapshotText: SnapshotText, lenses: readonly string[] = [], opts?: { pass?: FindPass }): { answer: FindAnswer; errors: string[]; notes: string[]; answerErrors: string[]; unsupported: UnsupportedAnalysis[]; rejected: RejectedEvidence[]; parsed: boolean } {
+export function checkFindAnswer(value: unknown, unit: ReviewUnit, change: Change, snapshotText: SnapshotText, lenses: readonly string[] = [], opts?: { pass?: FindPass }): { answer: FindAnswer; errors: string[]; notes: string[]; answerErrors: string[]; unsupported: { hunks: string[]; error: string } | null; rejected: RejectedEvidence[]; parsed: boolean } {
   const parsed = findSchema.safeParse(value);
-  if (!parsed.success) return { answer: { version: "find-2", change_id: change.id, unit: unit.id, examined: [], analysis: [], candidates: [] }, errors: shapeErrors(parsed.error), notes: [], answerErrors: shapeErrors(parsed.error), unsupported: [], rejected: [], parsed: false };
+  if (!parsed.success) return { answer: { version: "find-3", change_id: change.id, unit: unit.id, examined: [], candidates: [] }, errors: shapeErrors(parsed.error), notes: [], answerErrors: shapeErrors(parsed.error), unsupported: null, rejected: [], parsed: false };
   const answer = parsed.data;
   const deep = opts?.pass === "deep";
   const errors: string[] = [];
@@ -275,7 +276,7 @@ export function checkFindAnswer(value: unknown, unit: ReviewUnit, change: Change
     for (const h of required) if (!answer.examined.includes(h.id)) errors.push(`hunk ${h.id} of ${h.path}:${h.start}-${h.end} was not examined`);
   }
   for (const id of new Set(answer.examined.filter((id, i) => answer.examined.indexOf(id) !== i))) errors.push(`examined: hunk ${id} is listed more than once`);
-  for (const id of [...answer.examined, ...answer.analysis.flatMap((a) => a.hunks)]) if (!all.some((h) => h.id === id)) errors.push(`hunk ${id} is not in unit ${unit.id}`);
+  for (const id of answer.examined) if (!all.some((h) => h.id === id)) errors.push(`hunk ${id} is not in unit ${unit.id}`);
   const validCandidates: FindCandidate[] = [];
   const rejected: RejectedEvidence[] = [];
   expectCitations(snapshotText, answer.candidates.flatMap((c) => c.evidence));
@@ -312,28 +313,11 @@ export function checkFindAnswer(value: unknown, unit: ReviewUnit, change: Change
     if (candidateErrors.length) rejected.push({ candidate: c, errors: candidateErrors, reasons });
     else validCandidates.push(c);
   });
-  // A rejected candidate never reaches the verifier, so it cannot back the analysis.
-  const analysis: FindAnswer["analysis"] = [];
-  const unsupported: UnsupportedAnalysis[] = [];
-  for (const a of answer.analysis) {
-    const ids = a.hunks.join(", ");
-    if (a.outcome === "ruled_out" && !a.why?.trim()) errors.push(`analysis for ${ids} is ruled_out and needs \`why\`, one sentence`);
-    const matches = (c: FindCandidate) => a.hunks.some((id) => namesHunk(c, id, unit, change));
-    if (a.outcome === "candidate" && !validCandidates.some(matches)) {
-      const error = `analysis for ${ids} says candidate, and no valid candidate names those hunks`;
-      // When every matching candidate failed evidence validation, keep the error
-      // for correction and report it in `unsupported` so callers can retry without
-      // discarding independent valid candidates in the same unit. An entry that
-      // never had any matching candidate still rejects the whole answer.
-      if (rejected.some((r) => matches(r.candidate))) {
-        unsupported.push({ hunks: [...a.hunks], error });
-        continue;
-      }
-      errors.push(error);
-    }
-    analysis.push(a);
-  }
-  return { answer: { ...answer, analysis }, errors: [...errors, ...unsupported.map((u) => u.error), ...rejected.flatMap((r) => r.errors)], notes, answerErrors: errors, unsupported, rejected, parsed: true };
+  // A rejected candidate never reaches the verifier, so its hunks need another.
+  const names = (c: FindCandidate, id: string) => namesHunk(c, id, unit, change);
+  const open = required.map((h) => h.id).filter((id) => rejected.some((r) => names(r.candidate, id)) && !validCandidates.some((c) => names(c, id)));
+  const unsupported = open.length > 0 ? { hunks: open, error: `every candidate raised on ${open.join(", ")} failed a check` } : null;
+  return { answer, errors: [...errors, ...(unsupported ? [unsupported.error] : []), ...rejected.flatMap((r) => r.errors)], notes, answerErrors: errors, unsupported, rejected, parsed: true };
 }
 
 // Prose files and comment syntax by file kind, matching neighbourhood.ts.

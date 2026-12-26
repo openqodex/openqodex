@@ -55,13 +55,11 @@ function setup(opts: SetupOpts = {}) {
       const parsed = JSON.parse(briefText.split("\nPrevious answer:")[0]!) as { unit?: ReviewUnit; batch?: VerifyBatch; pass?: string };
       if (parsed.unit) {
         const base: FindAnswer = {
-          version: "find-2",
+          version: "find-3",
           change_id: f.change.id,
           unit: parsed.unit.id,
           examined: parsed.unit.hunks.map((h) => h.id),
-          analysis: parsed.unit.hunks.length
-            ? [{ hunks: parsed.unit.hunks.map((h) => h.id), changed: "The operation changed.", could_break: "Inputs can be unsafe.", outcome: "candidate" }]
-            : [],
+          summary: "The operation changed.",
           candidates: [candidate(parsed.unit.files[0]!)],
         };
         return reply(opts.onFind ? opts.onFind(base, parsed.unit, request) : base);
@@ -417,10 +415,7 @@ describe("Lever 3: end-to-end post-verification causal reconciliation in runStag
     const f = setup({
       files: ["a.ts", "b.ts", "c.ts", "d.ts"],
       onFind: (answer, unit) => {
-        if (unit.files[0] === "a.ts") {
-          answer.candidates = [];
-          answer.analysis = answer.analysis.map((a) => ({ ...a, outcome: "ruled_out" as const, why: "Handled by scanner." }));
-        }
+        if (unit.files[0] === "a.ts") answer.candidates = [];
         return answer;
       },
       onReconcile: () => ({

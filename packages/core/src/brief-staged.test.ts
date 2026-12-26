@@ -30,9 +30,22 @@
 //     or because the one implementation it opened handles it, or fold two far
 //     candidates without naming the edit that repairs both.
 // 26. The finder's brief changes along with the verifier's.
-// 21. The finder's answer example repeats one entry per hunk, so a large unit
-//     buries real bugs in notes, or the finder is not told how to group,
-//     raise or rule out a change, or to check the siblings of a fixed piece.
+// 21. The finder's answer asks for notes per hunk or per change, so a large
+//     unit buries real bugs in them, or the finder is not told to check the
+//     siblings of a fixed piece.
+// 27. A unit's or a batch's own text sits in front of what every brief of the
+//     role and the review shares, so a provider can reuse nothing of the
+//     prompt after it: an id, a path, a callers line or a digest's rule.
+// 28. A second pass on the same unit differs before its own questions: in the
+//     deep pass's words, the list of what Pass 1 raised, or the example.
+// 29. The answer's example takes an id, a path or a line from the unit, the
+//     batch or the change.
+// 30. The ids that left the example are not given at the end, so no answer can
+//     be right, or a later block pushes them away from the end.
+// 31. The finder is asked to account for each change or to rule it out itself,
+//     or is not told that a verifier judges its doubts and that an empty list
+//     is an answer.
+// 32. A block that moved in front of another still points "above" at it.
 import { describe, expect, it } from "vitest";
 import { buildFindBrief, buildVerifyBrief, FINDER_CONFIDENCE_FLOOR, hunkRows, setFragmentSource, verifyPartDistance } from "./brief-staged.js";
 import type { StagedBriefArgs, VerifyBatch } from "./brief-staged.js";
@@ -42,7 +55,7 @@ import { textByteLine } from "./delivery.js";
 import { checkSubmission } from "./finalize.js";
 import { redactSecrets } from "./redact.js";
 import { makeChange, makeConfig, makeManifest, makeScan, SECRET, SQL_CANDIDATE } from "./test-fixtures.js";
-import type { FindCandidate, ReviewUnit, RunTarget, SubmissionV2, VerifyAnswer } from "./types.js";
+import type { FindCandidate, FindPass, FindPrior, ReviewUnit, RunTarget, SubmissionV2, VerifyAnswer } from "./types.js";
 
 const searchDiff = [
   "diff --git a/app/search.py b/app/search.py",
@@ -282,7 +295,7 @@ describe("find brief", () => {
   it("keeps owner, convention, host, target, neighbourhood and lens blocks in order", () => {
     const target: RunTarget = { spec: "feature", base_ref: "main", base_source: "--base", base_sha: "a".repeat(40), merge_base: "a".repeat(40), head_sha: "b".repeat(40), repo_root: "/tmp/repo", checkout: "/tmp/target" };
     const { text } = buildFindBrief(args({ target, instructions: "Scope.", instructionFiles: [{ path: "STYLE.md", text: "Rule." }], context: [{ kind: "comment", source: "host", text: "Context." }], neighbourhoodBlock: "## Code around the change\n\nA caller.", lenses: [{ name: "query", description: "Queries", body: "Check parameters.", confidenceFloor: 0.8 }] }), unit, "local");
-    const headings = ["# OpenQodex review brief: find pass", "## Where to read the code", "## Instructions from this repo's owners", "## Conventions chosen by this repo's owners", "## Comments given with this review", "## Your unit", "### h1 app/search.py 14-15", "## Code around the change", "## Patterns to weigh", "## Your pass", "## How to work", "## Answer"];
+    const headings = ["# OpenQodex review brief: find pass", "## How to work", "## Answer", "## This change", "## Where to read the code", "## Instructions from this repo's owners", "## Conventions chosen by this repo's owners", "## Comments given with this review", "## Your unit", "### h1 app/search.py 14-15", "## Code around the change", "## Patterns to weigh", "## Your pass"];
     const positions = headings.map((heading) => text.indexOf(heading));
     expect(positions.every((position) => position >= 0)).toBe(true);
     expect(positions).toEqual([...positions].sort((a, b) => a - b));
@@ -351,11 +364,10 @@ describe("verify brief", () => {
   });
 
   it("provides a confirmed example accepted by the final submission's prose and anchor checks", () => {
-    const example = answer(buildVerifyBrief(args(), batch).text);
-    const confirmed = example.verdicts[0]!;
+    const confirmed = answer(buildVerifyBrief(args(), batch).text).verdicts[0]!;
     expect(confirmed.verdict).toBe("confirmed");
     const submission: SubmissionV2 = {
-      version: 2, change_id: example.change_id, summary: "Reviews the search query.",
+      version: 2, change_id: change.shortId, summary: "Reviews the search query.",
       findings: [{ ...confirmed, category: candidate.category, source: null }], dropped: [],
     };
     const checked = checkSubmission({ change, scan: makeScan({ candidates: [] }), manifest: makeManifest(change), config: makeConfig(), submission, lineCount: () => 100 });
@@ -363,14 +375,12 @@ describe("verify brief", () => {
     expect(checked.ok).toBe(true);
   });
 
-  it("uses the scanner id in a scanner-first batch's confirmed example", () => {
-    const example = answer(buildVerifyBrief(args(), { ...batch, candidates: [...batch.candidates].reverse() }).text);
-    const confirmed = example.verdicts[0]!;
-    expect(confirmed.id).toBe(SQL_CANDIDATE.id);
-    expect(confirmed.line_number).toBe(SQL_CANDIDATE.lineStart);
+  it("names no candidate in the example, and it fits a scanner's candidate as well as a finder's", () => {
+    const confirmed = answer(buildVerifyBrief(args(), { ...batch, candidates: [...batch.candidates].reverse() }).text).verdicts[0]!;
+    expect(confirmed.id).not.toMatch(/^[kc]\d+$/);
     const submission: SubmissionV2 = {
-      version: 2, change_id: example.change_id, summary: "Reviews the search query.",
-      findings: [{ ...confirmed, category: "security", source: SQL_CANDIDATE.token, candidate: confirmed.id }], dropped: [],
+      version: 2, change_id: change.shortId, summary: "Reviews the search query.",
+      findings: [{ ...confirmed, category: "security", source: SQL_CANDIDATE.token, candidate: SQL_CANDIDATE.id }], dropped: [],
     };
     const checked = checkSubmission({ change, scan: makeScan({ candidates: [SQL_CANDIDATE] }), manifest: makeManifest(change), config: makeConfig(), submission, lineCount: () => 100 });
     expect(checked.ok ? [] : checked.errors).toEqual([]);
@@ -427,7 +437,7 @@ it("asks the finder to follow changed operations through the whole flow across h
   const text = buildFindBrief(args(), unit, "local").text;
   expect(text).toContain("Then follow each changed condition, mutation, async completion and cleanup through the whole flow it belongs to.\nLook across the other hunks of this unit and the code around the change.");
   const shape = JSON.parse(/```json\n([\s\S]*?)\n```/.exec(text)![1]!);
-  expect(Object.keys(shape)).toEqual(["version", "change_id", "unit", "examined", "analysis", "candidates"]);
+  expect(Object.keys(shape)).toEqual(["version", "change_id", "unit", "examined", "summary", "candidates"]);
 });
 
 // Failure cases: the verifier is told to file a wrong doc with style notes, so
@@ -542,30 +552,35 @@ it("names a cut part once and retains old lines on an unsplit deletion", () => {
   expect(buildFindBrief(args(), { ...unit, hunks: [deletion] }, "local").text).toContain("(old lines 8-9)");
 });
 
-describe("grouped finder answer", () => {
+describe("open finder answer", () => {
   const many: ReviewUnit = { ...unit, hunks: Array.from({ length: 81 }, (_, i) => ({ id: `h${i + 1}`, path: "app/search.py", start: 14, end: 15, deletion: false })) };
-  const example = (text: string) => JSON.parse(/```json\n([\s\S]*?)\n```/.exec(text)![1]!);
+  const rules = { instructions: "Scope.", instructionFiles: [{ path: "STYLE.md", text: "Rule." }] };
 
-  it("shows one analysis entry in the example of an 81 hunk unit, and leaves the examined list for the finder to write", () => {
-    const text = buildFindBrief(args(), many, "local").text;
-    const shape = example(text);
-    expect(shape.version).toBe("find-2");
-    expect(shape.analysis).toHaveLength(1);
-    expect(Object.keys(shape.analysis[0])).toEqual(["hunks", "changed", "could_break", "outcome"]);
-    expect(shape.examined).toEqual(["h1"]);
-    expect(text).toContain("- `examined`: every hunk id of this unit, exactly once. Listing a hunk states that you read it.");
-    expect(text.match(/The query now includes request input directly\./g)).toHaveLength(1);
+  it("21, 31. asks for the hunks read and the candidates, and for no account of each change, however many hunks a unit has", () => {
+    for (const pass of ["all", "deep", "local", "contracts"] as const) {
+      const text = buildFindBrief(args(rules), many, pass, pass === "deep" ? { candidates: [] } : undefined).text;
+      const shape = JSON.parse(/```json\n([\s\S]*?)\n```/.exec(text)![1]!);
+      expect(shape.version).toBe("find-3");
+      expect(text).toContain('- `version`: always "find-3".');
+      expect(shape.examined).toHaveLength(1);
+      expect(text).not.toMatch(/analysis|could_break|rul(?:e|ed|ing)[ _](?:it )?out/i);
+    }
+    expect(buildFindBrief(args(), many, "all").text).toContain("- `examined`: every hunk id of this unit, exactly once. Listing a hunk states that you read it.");
   });
 
-  it("tells the finder to group changes, decide each one and check the siblings of a fixed piece", () => {
+  it("31. asks for real defects and doubts with their lines, leaves the judging to the verifier, and takes an empty list", () => {
+    const text = buildFindBrief(args(), unit, "all").text;
+    expect(text).toContain("For each change that alters behaviour, ask what it could break.");
+    expect(text).toContain("Raise every real defect, and every doubt you can tie to a line of code, at confidence 0.5 or higher.");
+    expect(text).toContain("state the concrete failure path from the changed code to the broken outcome. Cite the exact lines that show it.");
+    expect(text).toContain("An independent verifier reads the code and judges every candidate. Do not hold back a doubt or argue it away yourself.");
+    expect(text).toContain("When nothing in the unit looks wrong, return `candidates: []`.");
+  });
+
+  it("21. keeps the checks that no longer have an entry of their own: a changed comment and the siblings of a fixed piece", () => {
     const text = buildFindBrief(args(), unit, "local").text;
-    expect(text).toContain("For each change that alters behaviour, write what changed and what it could break. Then decide: raise it or rule it out.");
-    expect(text).not.toContain("For each hunk, write what changed");
+    expect(text).toContain("Check that a changed comment on or directly above a declaration is still true.");
     expect(text).toContain("When the change fixes one of several similar pieces, check the others. Raise the gap on the changed line and cite the unchanged sibling as evidence.");
-    expect(text).toContain('- `version`: always "find-2".');
-    expect(text).toContain("- `analysis`: one entry per change that alters behaviour, before candidates. A comment-only hunk on or directly above a declaration also needs an entry: check that the comment is still true. Other comment-only hunks, blank lines, imports and formatting need no entry.");
-    expect(text).toContain("- `outcome`: `candidate` when a candidate below raises it, or `ruled_out` when the code shows it is safe.");
-    expect(text).toContain("- `why`: for `ruled_out` only, one sentence naming the code that rules it out.");
   });
 });
 
@@ -576,6 +591,7 @@ describe("graph work steps", () => {
   const CALLERS = 'Then read "Callers of the changed declarations". It quotes the code at each caller: check that each still fits the change.';
   const graph = { hasGraph: true, impactBlock: "## What this change reaches" };
   const work = (text: string) => text.slice(text.indexOf("## How to work"), text.indexOf("## Answer"));
+  const asked = (text: string) => text.slice(text.indexOf("## Your pass"));
 
   it("opens the finder's work steps with the graph block, its callers and callees, and its answer files", () => {
     const find = buildFindBrief(args(graph), unit, "local").text;
@@ -584,12 +600,12 @@ describe("graph work steps", () => {
     expect(find).not.toContain(CALLERS);
   });
 
-  it("names the callers block in the interfaces finder's steps only when that block is in the brief", () => {
+  it("names the callers block in the interfaces finder's pass only when that block is in the brief", () => {
     const callers = "## Callers of the changed declarations\n\nEach declaration this change adds.";
     const with_ = buildFindBrief(args({ ...graph, neighbourhoodBlock: callers }), unit, "contracts").text;
-    expect(work(with_)).toContain(`${CUT}\n${CALLERS}\nFor each change that alters behaviour,`);
-    expect(work(buildFindBrief(args(graph), unit, "contracts").text)).not.toContain(CALLERS);
-    expect(work(buildFindBrief(args({ ...graph, neighbourhoodBlock: callers }), unit, "local").text)).not.toContain(CALLERS);
+    expect(asked(with_)).toContain(`\n${CALLERS}\n`);
+    expect(buildFindBrief(args(graph), unit, "contracts").text).not.toContain(CALLERS);
+    expect(buildFindBrief(args({ ...graph, neighbourhoodBlock: callers }), unit, "local").text).not.toContain(CALLERS);
   });
 
   it("points the verifier at callers, callees and overrides in the graph block", () => {
@@ -601,9 +617,10 @@ describe("graph work steps", () => {
     const before = [
       "## How to work",
       "",
-      "For each change that alters behaviour, write what changed and what it could break. Then decide: raise it or rule it out.",
+      "For each change that alters behaviour, ask what it could break.",
       "Then follow each changed condition, mutation, async completion and cleanup through the whole flow it belongs to.",
       "Look across the other hunks of this unit and the code around the change.",
+      "Check that a changed comment on or directly above a declaration is still true.",
       "Rows that start with a space are unchanged code. They are there for reading.",
       "Before judging a changed call, contract, default or fallback, read the other side in the other file.",
       "Before raising any candidate claiming an imported module, symbol or file does not exist, check the snapshot with your tools to confirm it is actually absent; never infer absence because a file was omitted from the brief.",
@@ -722,7 +739,7 @@ it("gives find briefs one-finding-one-defect guidance and protects real test bug
 it("hides finder severity and confidence from verifier candidates while keeping scanner severity, and stops over-refutation of public-API/contract/feature-flag/test-double defects", () => {
   const verifier = buildVerifyBrief(args(), batch).text;
   const finderBlock = verifier.slice(verifier.indexOf("### k1 (finder)"), verifier.indexOf("### c1 (scanner)"));
-  const scannerBlock = verifier.slice(verifier.indexOf("### c1 (scanner)"), verifier.indexOf("## How to verify"));
+  const scannerBlock = verifier.slice(verifier.indexOf("### c1 (scanner)"), verifier.lastIndexOf("\n## "));
   expect(finderBlock).not.toContain("- Severity:");
   expect(finderBlock).not.toContain("- Confidence:");
   expect(finderBlock).toContain(`- Category: ${candidate.category}`);
@@ -865,5 +882,120 @@ describe("what the verifier is asked about the cause and the proof", () => {
   it("26. asks the finder for none of it", () => {
     const finder = buildFindBrief(args(), unit, "all").text;
     for (const word of ["already_there", "cannot_tell", "cause_evidence", "disproved_step", "only_implementation", "same_fix", "callers checked:"]) expect(finder).not.toContain(word);
+  });
+});
+
+describe("the layers of a staged brief", () => {
+  const target: RunTarget = { spec: "feature", base_ref: "main", base_source: "--base", base_sha: "a".repeat(40), merge_base: "a".repeat(40), head_sha: "b".repeat(40), repo_root: "/tmp/repo", checkout: "/tmp/target" };
+  // What a review gives every one of its briefs.
+  const everything: Partial<StagedBriefArgs> = {
+    target, hasGraph: true, confidenceFloor: 0.85, instructions: "Keep public names concise.", instructionFiles: [{ path: "STYLE.md", text: "Require JSDoc on exports." }],
+    context: [{ kind: "intent", source: "Pull request title", text: "Match partial names." }, { kind: "note", source: "host", text: "The search is public." }],
+  };
+  const reviews: [string, Partial<StagedBriefArgs>, string[]][] = [
+    ["of nothing but the change", {}, []],
+    ["with a code graph", { hasGraph: true }, []],
+    ["with owners' rules, a target and context", everything, ["## Where to read the code", "## Instructions from this repo's owners", "## Conventions chosen by this repo's owners", "## What the author says this change does", "## Notes given with this review"]],
+  ];
+  // What differs between two units of one review, in every way it can.
+  const callers = "## Callers of the changed declarations\n\n### key, declared at app/settings.py:1";
+  const settings: ReviewUnit = { id: "u2", files: ["app/settings.py"], hunks: [{ id: "h2", path: "app/settings.py", start: 1, end: 1, deletion: false }], diffBytes: 40 };
+  const units: [string, ReviewUnit, Partial<StagedBriefArgs>][] = [
+    ["code", unit, { impactBlock: "## What this change reaches\n\nsearch() is called from app/api.py:3." }],
+    ["called code", settings, { impactBlock: "## What this change reaches\n\nNothing calls it.", neighbourhoodBlock: callers, surfaceBlock: "## Docs and surfaces this change touches\n\nREADME.md:3", lenses: [{ name: "query", description: "Queries", body: "Check parameters.", confidenceFloor: 0.8 }] }],
+    ["many hunks", { ...unit, id: "u3", hunks: Array.from({ length: 81 }, (_, i) => ({ ...unit.hunks[0]!, id: `h${i + 1}` })) }, {}],
+    ["deletion", { ...unit, id: "u4", hunks: [{ id: "h3", path: "app/search.py", start: 50, end: 51, deletion: true }] }, { neighbourhoodBlock: "## Code around the change\n\nA caller." }],
+    ["digest", { id: "u5", files: ["data/items.json"], hunks: [{ id: "h9", path: "data/items.json", start: 1, end: 400, deletion: false }], diffBytes: 0, digest: { id: "d1", kind: "json", text: "array length 300", processed: ["h9"], omitted: [] } }, {}],
+  ];
+  const finder = (id: string, foundBy: string[], over: Partial<FindCandidate> = {}) => ({ id, kind: "finder" as const, candidate: { ...candidate, ...over }, foundBy });
+  const batches: [string, VerifyBatch, Partial<StagedBriefArgs>][] = [
+    ["finder first", batch, { impactBlock: "## What this change reaches\n\nsearch() is called from app/api.py:3." }],
+    ["scanner first", { ...batch, candidates: [...batch.candidates].reverse() }, {}],
+    ["evidence in another file", { ...batch, candidates: [finder("k7", ["finder:u1:deep"], { evidence: [{ file_path: "app/api.py", line_number: 3, quote: "search(request)" }] })] }, { neighbourhoodBlock: callers }],
+    ["two files", { file: "app/search.py", files: ["app/search.py", "app/settings.py"], unit: "u2", hunks: [...unit.hunks, ...settings.hunks], candidates: [finder("k2", ["finder:u2:all"], { file_path: "app/settings.py", line_number: 1 })] }, { surfaceBlock: "## Docs and surfaces this change touches\n\nREADME.md:3" }],
+    ["digest", { file: "data/items.json", unit: "u5", hunks: units[4]![1].hunks, digest: units[4]![1].digest, citedText: "data/items.json:7 {}", candidates: [finder("k3", ["finder:u5:all"], { file_path: "data/items.json", line_number: 7 })] }, {}],
+  ];
+  const prior: FindPrior = { candidates: [{ file_path: "app/search.py", line_number: 14, title: "Query built from request input", claim: "The query includes request input directly." }] };
+  const passes: FindPass[] = ["all", "deep", "local", "contracts"];
+  const find = (over: Partial<StagedBriefArgs>, of: ReviewUnit, pass: FindPass) => buildFindBrief(args(over), of, pass, pass === "deep" ? prior : undefined).text;
+  // The text before a heading, which must be there.
+  const before = (text: string, heading: RegExp) => {
+    const at = text.search(heading);
+    expect(at, String(heading)).toBeGreaterThan(0);
+    return text.slice(0, at);
+  };
+  const last = (text: string) => text.slice(text.lastIndexOf("\n## ") + 1);
+  const UNIT = /\n## Your unit\n/;
+  const FILES = /\n## The files?\n/;
+
+  it.each(reviews)("27. starts the finder briefs of all units alike, up to the unit, in a review %s", (_name, review, blocks) => {
+    const starts = units.map(([, of, over]) => before(find({ ...review, ...over }, of, "all"), UNIT));
+    for (const start of starts) expect(start).toBe(starts[0]);
+    for (const heading of ["## How to work", "## Answer", "## This change", ...blocks]) expect(starts[0]).toContain(`\n${heading}\n`);
+  });
+
+  it.each(reviews)("27. starts the verifier briefs of all batches alike, up to the files, in a review %s", (_name, review, blocks) => {
+    const starts = batches.map(([, of, over]) => before(buildVerifyBrief(args({ ...review, ...over }), of).text, FILES));
+    for (const start of starts) expect(start).toBe(starts[0]);
+    for (const heading of ["## How to verify", "## Answer", "## This change", ...blocks]) expect(starts[0]).toContain(`\n${heading}\n`);
+  });
+
+  it.each(units)("28. starts every pass on one unit alike, up to the pass: %s", (_name, of, over) => {
+    for (const [, review] of reviews) {
+      const starts = passes.map((pass) => before(find({ ...review, ...over }, of, pass), /\n## Your pass\n/));
+      for (const start of starts) expect(start).toBe(starts[0]);
+      expect(starts[0]).toContain(`\nUnit: ${of.id}\n`);
+      expect(starts[0]).toContain("\n## Patterns to weigh\n");
+      for (const block of [over.impactBlock, over.neighbourhoodBlock, over.surfaceBlock]) expect(starts[0]).toContain(block ?? "");
+    }
+  });
+
+  it("28. starts two batches of the same hunks alike, up to their candidates", () => {
+    const starts = [batch, batches[1]![1], { ...batch, candidates: [finder("k9", ["finder:u1:deep"], { title: "Search returns nothing" })] }]
+      .map((of) => before(buildVerifyBrief(args(everything), { ...of, shown: ["h1"] }).text, /\n## Candidates to verify\n/));
+    for (const start of starts) expect(start).toBe(starts[0]);
+    expect(starts[0]).toContain("### h1 app/search.py 14-15");
+  });
+
+  it("27, 29. gives the briefs of another change the same rules, answer shape and example", () => {
+    const other = makeChange({ id: "b".repeat(64), shortId: "b".repeat(12), baseSha: "c".repeat(40), stats: { files: 9, additions: 90, deletions: 9 } });
+    const role = (text: string) => before(text, /\n## This change\n/);
+    const texts = [change, other].map((of) => [find({ change: of }, unit, "all"), buildVerifyBrief(args({ change: of }), batch).text]);
+    expect(role(texts[1]![0]!)).toBe(role(texts[0]![0]!));
+    expect(role(texts[1]![1]!)).toBe(role(texts[0]![1]!));
+    for (const text of texts[0]!) {
+      expect(role(text)).not.toContain(change.shortId);
+      expect(text.slice(role(text).length)).toContain(`- Change: ${change.shortId} (full id ${change.id})`);
+    }
+  });
+
+  it.each(units)("30. ends a finder's brief with the ids its answer needs: %s", (_name, of, over) => {
+    for (const pass of passes) {
+      const end = last(find({ ...everything, ...over }, of, pass));
+      expect(end).toContain(`\`change_id\`: \`${change.shortId}\``);
+      expect(end).toContain(`\`unit\`: \`${of.id}\``);
+      const examined = end.split("\n").find((row) => row.startsWith("- `examined`:")) ?? "";
+      expect(examined).toContain(pass === "deep" ? "optional in the deep pass" : of.digest ? '["d1"]' : "every hunk id of this unit, exactly once");
+      expect(end.trimEnd().split("\n").at(-1)).toContain("one JSON object");
+    }
+  });
+
+  it.each(batches)("30. ends a verifier's brief with the change id, and asks for `relied_on` only when a candidate cites another file: %s", (name, of, over) => {
+    const text = buildVerifyBrief(args({ ...everything, ...over }), of).text;
+    expect(last(text)).toContain(`\`change_id\`: \`${change.shortId}\``);
+    expect(last(text).trimEnd().split("\n").at(-1)).toContain("one JSON object");
+    // The two files and the digest cite app/search.py from a candidate elsewhere.
+    expect(/^- `relied_on`:/m.test(text)).toBe(!["finder first", "scanner first"].includes(name));
+  });
+
+  it("32. says where the convention files and the scale are, once they no longer come first", () => {
+    const text = buildVerifyBrief(args(everything), batch).text;
+    const rule = text.split("\n").find((row) => row.startsWith("- `rule`:")) ?? "";
+    expect(rule).toContain("a convention file below");
+    expect(text.indexOf(rule)).toBeLessThan(text.indexOf("> From: STYLE.md"));
+    // The one-step brief keeps its files in front of the answer's shape.
+    const single = buildReviewerBrief(args({ instructionFiles: everything.instructionFiles! })).text;
+    expect(single).toContain("a convention file above");
+    expect(single.indexOf("> From: STYLE.md")).toBeLessThan(single.indexOf("- `rule`:"));
   });
 });

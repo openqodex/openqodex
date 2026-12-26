@@ -106,7 +106,7 @@ async function review(script: Script = {}) {
           brief ??= JSON.parse(text.split("\nPrevious answer:")[0]!) as NonNullable<typeof brief>;
           if (brief.unit) {
             const hunks = brief.unit.hunks.map((h) => h.id);
-            const answer: FindAnswer = { version: "find-2", change_id: f.change.id, unit: brief.unit.id, examined: hunks, analysis: [{ hunks, changed: "The operation changed.", could_break: "Inputs can be unsafe.", outcome: "ruled_out", why: "No defect here." }], candidates: script.find ? script.find(role, brief.unit) : [raise(brief.unit.files[0]!, 3, "Missing check")] };
+            const answer: FindAnswer = { version: "find-3", change_id: f.change.id, unit: brief.unit.id, examined: hunks, summary: "The operation changed.", candidates: script.find ? script.find(role, brief.unit) : [raise(brief.unit.files[0]!, 3, "Missing check")] };
             return says(answer);
           }
           const answer: VerifyAnswer = { version: "verify-1", change_id: f.change.id, verdicts: brief.batch!.candidates.map((c) => ({ ...verdict(c), line_number: c.kind === "finder" ? c.candidate.line_number : c.candidate.lineStart })) };
@@ -473,7 +473,7 @@ describe("what the ledger keeps to itself", () => {
   });
 
   it("adds nothing to a session's record and cannot be edited", async () => {
-    const { r } = await review({ find: () => [raise("a.ts", 9, "Invented", { evidence: [{ file_path: "a.ts", line_number: 9, quote: "nowhere in the file" }] })] });
+    const { r } = await review({ find: () => [raise("a.ts", 9, "Invented", { evidence: [{ file_path: "a.ts", line_number: 9, quote: "nowhere in the file" }] }), raise("a.ts", 3, "Missing check")] });
     expect(JSON.stringify(r.sessions[0]!.dropped)).toBe(JSON.stringify([{ title: "Invented", file_path: "a.ts", line_number: 9, confidence: 0.8, reason: "evidence not found" }]));
     expect(() => r.ledger.events.pop()).toThrow(TypeError);
     expect(() => { (r.ledger.events[0] as { mode: string }).mode = "deep"; }).toThrow(TypeError);

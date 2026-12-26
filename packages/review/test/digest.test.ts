@@ -86,7 +86,7 @@ it("renders a JSON summary with processed ranges, omissions and digest ids, with
   expect(unit.digest?.kind).toBe("json");
   const brief = f.render(unit);
   expect(brief).toContain("### d1 runs.json (structural summary: json)");
-  expect(brief).toContain('"examined": [\n    "d1"');
+  expect(brief).toContain('- `examined`: ["d1"], the structural summary id, exactly once.');
   expect(brief).toContain("Processed ranges:");
   expect(brief).not.toContain("```diff");
   expect(brief).not.toContain("### h1");

@@ -2,21 +2,23 @@
 // Failure cases guarded:
 // 1. Summary leads with a 1-line import sort or `.md` changeset instead of the
 //    largest code changes (40-line auth change, then 25-line second code file).
-// 2. Entry weighting uses the unit's total size instead of the entry's own hunks,
-//    or ranks prose/lockfile/config/digest entries ahead of code entries.
-// 3. A docs-only change fails to lead with its largest prose entry.
+// 2. A unit is weighed by its bytes instead of its changed lines, or a
+//    prose/lockfile/config/digest unit ranks ahead of a code unit.
+// 3. A docs-only change fails to lead with its largest prose unit.
 // 4. Shuffling unit completion order changes the summary text.
-// 5. Two-pass finder answers double-count changed lines or alter a one-unit
-//    single-topic review's exact summary string.
+// 5. The second pass's sentence replaces the first pass's, or a one-unit
+//    review's exact summary string changes.
 // 6. Unmentioned files omit or mis-pluralize "It also changes N other files."
-//    or exceed the ~280-character multi-entry cap.
+//    or exceed the ~280-character multi-sentence cap.
 // 7. A changed file with no hunk (a binary) adds "It also changes 1 other file."
-//    to a one-unit, one-topic review.
+//    to a one-unit review.
+// 8. A file cut into two units is described twice.
+// A review whose finders write no summary is in open-finder.test.ts.
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { DEFAULT_CONFIG, buildFindBrief, buildVerifyBrief, configHash, getChange } from "@openqodex/core";
-import type { Change, FindAnalysis, FindAnswer, ReviewUnit, RunManifest, ScanResult, VerifyAnswer, VerifyBatch } from "@openqodex/core";
+import type { Change, FindAnswer, ReviewUnit, RunManifest, ScanResult, VerifyAnswer, VerifyBatch } from "@openqodex/core";
 import { runStagedReview, synthesizeSummary } from "../src/stages.js";
 import type { StagedArgs } from "../src/stages.js";
 import { modelSession } from "../src/model-loop.js";
@@ -51,7 +53,7 @@ type RunOpts = {
   dir: string;
   change: Change;
   units?: ReviewUnit[];
-  analysisFor: (unit: ReviewUnit, pass: string) => FindAnalysis[];
+  summaryFor: (unit: ReviewUnit) => string;
   delayMs?: (unit: ReviewUnit, pass: string) => number;
 };
 
@@ -86,11 +88,11 @@ async function runSummaryReview(opts: RunOpts) {
         if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait));
         const ids = unit.digest ? [unit.digest.id] : unit.hunks.map((h) => h.id);
         const answer: FindAnswer = {
-          version: "find-2",
+          version: "find-3",
           change_id: change.shortId,
           unit: unit.id,
           examined: ids,
-          analysis: opts.analysisFor(unit, meta.pass!),
+          summary: opts.summaryFor(unit),
           candidates: [],
         };
         return reply(answer);
@@ -175,8 +177,9 @@ function makeSeededShuffle(seed: number) {
 }
 
 describe("Issue #573: deterministic multi-unit summary synthesis", () => {
-  it("leads with the 40-line auth change, then the 25-line second code file, never leading with import sort or .md across 3 units", async () => {
-    const pad = "x".repeat(900);
+  it("leads with the 40-line auth change, then the 25-line second code file, never leading with import sort or .md across 4 units", async () => {
+    // Long enough for each of the two to be a unit of its own.
+    const pad = "x".repeat(1250);
     const authLines = Array.from({ length: 40 }, (_, i) => `export const authRule_${i} = "${pad}";`).join("\n") + "\n";
     const billingLines = Array.from({ length: 25 }, (_, i) => `export const billingRule_${i} = "${pad}";`).join("\n") + "\n";
 
@@ -202,61 +205,39 @@ describe("Issue #573: deterministic multi-unit summary synthesis", () => {
       "src/billing.ts": "Billing worker retries failed webhook deliveries with exponential backoff. Extra detail omitted.",
     };
 
-    const run = await runSummaryReview({
-      dir,
-      change,
-      analysisFor: (unit) =>
-        unit.hunks.map((h) => ({
-          hunks: [h.id],
-          changed: sentences[h.path]!,
-          could_break: "Could affect callers.",
-          outcome: "ruled_out" as const,
-          why: "Checked carefully.",
-        })),
-    });
+    const run = await runSummaryReview({ dir, change, summaryFor: (unit) => sentences[unit.files[0]!]! });
 
-    expect(run.plannedUnits).toHaveLength(3);
-    const summary = run.result.report.summary;
-    expect(summary).toMatch(/^Reviewed units u1, u2, u3\. Auth middleware enforces signed session tokens on admin routes\. Billing worker retries failed webhook deliveries with exponential backoff\./);
-    expect(summary.indexOf("Auth middleware")).toBeLessThan(summary.indexOf("Billing worker"));
-    expect(summary).not.toMatch(/^Reviewed units [^.]+\. Import statements/);
-    expect(summary).not.toMatch(/^Reviewed units [^.]+\. Release notes/);
-    expect(summary).toContain("It also changes 1 other file.");
+    expect(run.plannedUnits.map((u) => u.files)).toEqual([[".changeset/release.md"], ["src/auth.ts"], ["src/billing.ts"], ["src/imports.ts"]]);
+    expect(run.result.report.summary).toBe(
+      "Reviewed units u1, u2, u3, u4. Auth middleware enforces signed session tokens on admin routes. Billing worker retries failed webhook deliveries with exponential backoff. Import statements were sorted alphabetically. It also changes 1 other file.",
+    );
   });
 
-  it("leads with the largest prose entry on a docs-only change", async () => {
-    const smallDoc = "# Small\n\nLine 1.\nLine 2.\n";
-    const largeDoc = "# Guide\n\n" + Array.from({ length: 30 }, (_, i) => `Section line ${i + 1}.`).join("\n") + "\n";
-
+  it("leads with the largest prose unit on a docs-only change", async () => {
+    const pad = "word ".repeat(220);
     const { dir, change } = await makeGitChange(
       {
         "docs/a-small.md": "# Small\n",
         "docs/b-guide.md": "# Guide\n",
       },
       {
-        "docs/a-small.md": smallDoc,
-        "docs/b-guide.md": largeDoc,
+        "docs/a-small.md": "# Small\n\nLine 1.\nLine 2.\n",
+        "docs/b-guide.md": "# Guide\n\n" + Array.from({ length: 30 }, (_, i) => `Section line ${i + 1}: ${pad}.`).join("\n") + "\n",
       },
     );
 
     const run = await runSummaryReview({
       dir,
       change,
-      analysisFor: (unit) =>
-        unit.hunks.map((h) => ({
-          hunks: [h.id],
-          changed:
-            h.path === "docs/a-small.md"
-              ? "Short intro paragraph updated."
-              : "Deployment guide documents the new staging environment and verification checks.",
-          could_break: "Readers may follow outdated steps.",
-          outcome: "ruled_out" as const,
-          why: "Docs match current code.",
-        })),
+      summaryFor: (unit) =>
+        unit.files[0] === "docs/a-small.md"
+          ? "Short intro paragraph updated."
+          : "Deployment guide documents the new staging environment and verification checks.",
     });
 
+    expect(run.plannedUnits.map((u) => u.files)).toEqual([["docs/a-small.md"], ["docs/b-guide.md"]]);
     expect(run.result.report.summary).toBe(
-      "Reviewed units u1. Deployment guide documents the new staging environment and verification checks. Short intro paragraph updated.",
+      "Reviewed units u1, u2. Deployment guide documents the new staging environment and verification checks. Short intro paragraph updated.",
     );
   });
 
@@ -284,7 +265,6 @@ describe("Issue #573: deterministic multi-unit summary synthesis", () => {
       "d-queue.ts": "Queue consumer bounds retry backoff.",
     };
 
-    const results: string[] = [];
     for (let trial = 0; trial < 10; trial++) {
       const shuffle = makeSeededShuffle(1000 + trial * 37);
       const order = shuffle(["u1:all", "u2:all", "u3:all", "u4:all"]);
@@ -293,203 +273,95 @@ describe("Issue #573: deterministic multi-unit summary synthesis", () => {
         dir,
         change,
         delayMs: (unit, pass) => delayByKey.get(`${unit.id}:${pass}`) ?? 0,
-        analysisFor: (unit, pass) =>
-          unit.hunks.map((h) => ({
-            hunks: [h.id],
-            changed: pass === "all" || pass === "local" ? sentences[h.path]! : `Contracts pass note for ${h.path}.`,
-            could_break: "Could affect callers.",
-            outcome: "ruled_out" as const,
-            why: "Verified safe.",
-          })),
+        summaryFor: (unit) => sentences[unit.files[0]!]!,
       });
-      expect(run.plannedUnits.length).toBeGreaterThanOrEqual(3);
-      results.push(run.result.report.summary);
+      expect(run.plannedUnits.map((u) => u.files)).toEqual([["a-config.json"], ["b-auth.ts"], ["c-billing.ts"], ["d-queue.ts"]]);
+      expect(run.result.report.summary, order.join(", ")).toBe(
+        "Reviewed units u1, u2, u3, u4. Auth guard validates JWT audience claims. Billing ledger reconciles partial refunds. Queue consumer bounds retry backoff. It also changes 1 other file.",
+      );
     }
-
-    const first = results[0]!;
-    expect(first).toContain("Auth guard validates JWT audience claims.");
-    expect(first.indexOf("Auth guard")).toBeLessThan(first.indexOf("Billing ledger"));
-    expect(first.indexOf("Billing ledger")).toBeLessThan(first.indexOf("Queue consumer"));
-    expect(first).toContain("It also changes 1 other file.");
-    for (const s of results) expect(s).toBe(first);
   });
 
-  it("preserves today's exact summary string for a one-unit, two-pass (and one-pass) review with one analysis topic", async () => {
+  const finding = (unit: string, summary?: string, passRole = `finder:${unit}:all`, order = 0) => ({
+    run: { order },
+    passRole,
+    answer: { version: "find-3" as const, change_id: "abc", unit, examined: [], ...(summary === undefined ? {} : { summary }), candidates: [] },
+  });
+
+  it("preserves the exact summary string of a one-unit review, whose second pass speaks only when the first wrote nothing", async () => {
     const { dir, change } = await makeGitChange(
       { "src/app.ts": "export const x = 1;\n" },
       { "src/app.ts": "export const x = 2;\n" },
     );
 
-    const run = await runSummaryReview({
-      dir,
-      change,
-      analysisFor: (unit, pass) => [
-        {
-          hunks: unit.hunks.map((h) => h.id),
-          changed: pass === "all" || pass === "local" ? "The operation changed. Second sentence ignored." : "Contracts pass rewording must not replace pass 1.",
-          could_break: "Inputs can be unsafe.",
-          outcome: "ruled_out" as const,
-          why: "No defect here.",
-        },
-      ],
-    });
+    const run = await runSummaryReview({ dir, change, summaryFor: () => "The operation changed. Second sentence ignored." });
 
     expect(run.plannedUnits).toHaveLength(1);
     expect(run.result.report.summary).toBe("Reviewed units u1. The operation changed.");
 
-    // Direct one-pass check produces the same exact string.
-    const onePass = synthesizeSummary({
-      units: run.plannedUnits,
-      findings: [
-        {
-          run: { order: 0 },
-          passRole: "finder:u1:local",
-          answer: {
-            version: "find-2",
-            change_id: change.shortId,
-            unit: "u1",
-            examined: ["h1"],
-            analysis: [{ hunks: ["h1"], changed: "The operation changed.", could_break: "None.", outcome: "ruled_out", why: "Safe." }],
-            candidates: [],
-          },
-        },
-      ],
-      changedFiles: ["src/app.ts"],
-    });
-    expect(onePass).toBe("Reviewed units u1. The operation changed.");
+    // The second pass is listed first: its place in the list decides nothing.
+    const twoPasses = (first?: string) =>
+      synthesizeSummary({
+        units: run.plannedUnits,
+        changedFiles: ["src/app.ts"],
+        findings: [finding("u1", "The second pass rewords it.", "finder:u1:deep", 0), finding("u1", first, "finder:u1:all", 1)],
+      });
+    expect(twoPasses("The operation changed.")).toBe("Reviewed units u1. The operation changed.");
+    expect(twoPasses()).toBe("Reviewed units u1. The second pass rewords it.");
   });
 
-  it("does not count a binary file with no hunk as another changed file in a one-topic review", async () => {
+  it("does not count a binary file with no hunk as another changed file in a one-unit review", async () => {
     const { dir, change } = await makeGitChange(
       { "src/app.ts": "export const x = 1;\n", "assets/logo.bin": "\u0000\u0001base" },
       { "src/app.ts": "export const x = 2;\n", "assets/logo.bin": "\u0000\u0001head" },
     );
     expect(change.files.map((f) => f.path)).toContain("assets/logo.bin");
 
-    const run = await runSummaryReview({
-      dir,
-      change,
-      analysisFor: (unit) => [
-        { hunks: unit.hunks.map((h) => h.id), changed: "The operation changed.", could_break: "None.", outcome: "ruled_out" as const, why: "Safe." },
-      ],
-    });
+    const run = await runSummaryReview({ dir, change, summaryFor: () => "The operation changed." });
 
     expect(run.plannedUnits).toHaveLength(1);
     expect(run.result.report.summary).toBe("Reviewed units u1. The operation changed.");
   });
 
-  it("weights entries by their own hunks rather than unit total size, ranks digest/lockfile/config last, and caps near 280 chars", () => {
-    const units: ReviewUnit[] = [
-      {
-        id: "u1",
-        files: ["src/big-unit.ts", "src/tiny.ts"],
-        diffBytes: 10_000,
-        hunks: [
-          { id: "h1", path: "src/tiny.ts", start: 1, end: 2, deletion: false },
-          { id: "h2", path: "src/big-unit.ts", start: 1, end: 80, deletion: false },
-        ],
-      },
-      {
-        id: "u2",
-        files: ["src/medium.ts"],
-        diffBytes: 2_000,
-        hunks: [{ id: "h3", path: "src/medium.ts", start: 1, end: 30, deletion: false }],
-      },
-      {
-        id: "u3",
-        files: ["package-lock.json"],
-        diffBytes: 0,
-        hunks: [{ id: "h4", path: "package-lock.json", start: 1, end: 5000, deletion: false }],
-        digest: { id: "d1", kind: "json", text: "summary", processed: ["h4"], omitted: [] },
-      },
-      {
-        id: "u4",
-        files: ["src/extra.ts"],
-        diffBytes: 500,
-        hunks: [{ id: "h5", path: "src/extra.ts", start: 1, end: 10, deletion: false }],
-      },
-    ];
+  const unitOf = (id: string, path: string, lines: number, diffBytes: number): ReviewUnit => ({
+    id,
+    files: [path],
+    diffBytes,
+    hunks: [{ id: `h${id.slice(1)}`, path, start: 1, end: lines, deletion: false }],
+  });
 
+  it("weighs a unit by its changed lines rather than its bytes, ranks digest/lockfile/config last, and caps near 280 chars", () => {
     const summary = synthesizeSummary({
-      units,
-      changedFiles: ["src/tiny.ts", "src/big-unit.ts", "src/medium.ts", "package-lock.json", "src/extra.ts"],
+      units: [
+        unitOf("u1", "src/tiny.ts", 2, 20_000),
+        unitOf("u2", "src/medium.ts", 30, 2_000),
+        { ...unitOf("u3", "package-lock.json", 5000, 0), digest: { id: "d1", kind: "json", text: "summary", processed: ["h3"], omitted: [] } },
+        unitOf("u4", "src/big.ts", 80, 1_000),
+        unitOf("u5", "src/extra.ts", 10, 500),
+      ],
+      changedFiles: ["src/tiny.ts", "src/medium.ts", "package-lock.json", "src/big.ts", "src/extra.ts"],
       findings: [
-        {
-          run: { order: 0 },
-          passRole: "finder:u1:local",
-          answer: {
-            version: "find-2",
-            change_id: "abc",
-            unit: "u1",
-            examined: ["h1", "h2"],
-            analysis: [
-              { hunks: ["h1"], changed: "Tiny helper tweaks one import.", could_break: "None.", outcome: "ruled_out", why: "Safe." },
-              {
-                hunks: ["h2"],
-                changed:
-                  "Core parser rewrites token streaming to keep memory bounded across multi-megabyte diffs without loading entire files at once.",
-                could_break: "Offsets.",
-                outcome: "ruled_out",
-                why: "Safe.",
-              },
-            ],
-            candidates: [],
-          },
-        },
-        {
-          run: { order: 10 },
-          passRole: "finder:u2:local",
-          answer: {
-            version: "find-2",
-            change_id: "abc",
-            unit: "u2",
-            examined: ["h3"],
-            analysis: [
-              {
-                hunks: ["h3"],
-                changed:
-                  "Medium scheduler batches pending verification jobs and preserves deterministic candidate ordering across retries.",
-                could_break: "Ordering.",
-                outcome: "ruled_out",
-                why: "Safe.",
-              },
-            ],
-            candidates: [],
-          },
-        },
-        {
-          run: { order: 20 },
-          passRole: "finder:u3:local",
-          answer: {
-            version: "find-2",
-            change_id: "abc",
-            unit: "u3",
-            examined: ["d1"],
-            analysis: [{ hunks: ["d1"], changed: "Lockfile bumped 5000 lines.", could_break: "Deps.", outcome: "ruled_out", why: "Safe." }],
-            candidates: [],
-          },
-        },
-        {
-          run: { order: 30 },
-          passRole: "finder:u4:local",
-          answer: {
-            version: "find-2",
-            change_id: "abc",
-            unit: "u4",
-            examined: ["h5"],
-            analysis: [{ hunks: ["h5"], changed: "Extra utility formats durations.", could_break: "None.", outcome: "ruled_out", why: "Safe." }],
-            candidates: [],
-          },
-        },
+        finding("u1", "Tiny helper tweaks one import."),
+        finding("u2", "Medium scheduler batches pending verification jobs and preserves deterministic candidate ordering across retries."),
+        finding("u3", "Lockfile bumped 5000 lines."),
+        finding("u4", "Core parser rewrites token streaming to keep memory bounded across multi-megabyte diffs without loading entire files at once."),
+        finding("u5", "Extra utility formats durations."),
       ],
     });
 
-    // u1's h2 (80 lines) leads, u2's h3 (30 lines) second; adding u4's h5 (10 lines)
-    // exceeds the 280-char cap so it stops and summarizes the 3 remaining files.
+    // u4 (80 lines) leads, u2 (30 lines) second. Adding u5 (10 lines) exceeds
+    // the 280-char cap, so it stops and counts the 3 remaining files.
     expect(summary).toBe(
-      "Reviewed units u1, u2, u3, u4. Core parser rewrites token streaming to keep memory bounded across multi-megabyte diffs without loading entire files at once. Medium scheduler batches pending verification jobs and preserves deterministic candidate ordering across retries. It also changes 3 other files.",
+      "Reviewed units u1, u2, u3, u4, u5. Core parser rewrites token streaming to keep memory bounded across multi-megabyte diffs without loading entire files at once. Medium scheduler batches pending verification jobs and preserves deterministic candidate ordering across retries. It also changes 3 other files.",
     );
-    expect(summary).not.toContain("Lockfile bumped");
-    expect(summary).not.toContain("Tiny helper");
+  });
+
+  it("describes a file cut into two units once", () => {
+    const summary = synthesizeSummary({
+      units: [unitOf("u1", "src/big.ts", 80, 90_000), unitOf("u2", "src/big.ts", 40, 45_000), unitOf("u3", "src/small.ts", 5, 500)],
+      changedFiles: ["src/big.ts", "src/small.ts"],
+      findings: [finding("u1", "The parser reads in chunks."), finding("u2", "The parser's tail reads in chunks."), finding("u3", "The limit is a constant.")],
+    });
+    expect(summary).toBe("Reviewed units u1, u2, u3. The parser reads in chunks. The limit is a constant.");
   });
 });

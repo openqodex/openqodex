@@ -764,11 +764,10 @@ export type ReviewUnit = {
 // reports and readers still parse them.
 export type FindPass = "all" | "local" | "contracts" | "deep";
 
-// Compact Pass 1 summary handed to the optional Pass 2 ("deep") brief so it
-// avoids repeating candidates or ruled-out items from Pass 1.
+// The Pass 1 candidates handed to the optional Pass 2 ("deep") brief, so it
+// does not repeat them.
 export type FindPrior = {
   candidates: readonly { file_path: string; line_number: number; title: string; claim: string }[];
-  ruledOut: readonly { changed: string; why: string }[];
 };
 
 // One line of code a finder or the verifier cites as proof. `quote` is the
@@ -792,19 +791,16 @@ export type FindCandidate = {
   lens?: string | null;
 };
 
-// One change that alters behaviour, as a finder read it: the hunks that make
-// it, what it could break, and whether a candidate raises it or the code
-// rules it out (`why`, one sentence).
-export type FindAnalysis = { hunks: string[]; changed: string; could_break: string; outcome: "candidate" | "ruled_out"; why?: string | null };
-
-// A finder's answer: what it examined (every hunk id of its unit, once), its
-// reasoning per change that alters behaviour, and its candidates.
+// A finder's answer: what it examined (every hunk id of its unit, once), one
+// sentence on what its unit's change does (`summary`, for the report's), and
+// its candidates. It gives no account of the changes it found harmless: a
+// verifier judges every doubt, so a finder has nothing to rule out.
 export type FindAnswer = {
-  version: "find-2";
+  version: "find-3";
   change_id: string;
   unit: string;
   examined: string[];
-  analysis: FindAnalysis[];
+  summary?: string;
   candidates: FindCandidate[];
 };
 

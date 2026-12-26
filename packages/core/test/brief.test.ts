@@ -17,9 +17,8 @@
 //     observation, or fails to keep a contradiction as tier `finding`.
 //  6. Adding the declared-design rule weakens `intentRules` in `brief.ts`, so
 //     author PR or commit text stops saying "It never excuses a finding".
-//  7. A comment-only hunk sitting on or directly above a declaration is skipped
-//     as needing no analysis entry, or blank lines and formatting lose their
-//     exemption.
+//  7. A changed comment sitting on or directly above a declaration is skipped,
+//     so one the code makes false goes unnoticed.
 import { describe, expect, it } from "vitest";
 import { buildReviewerBrief, contextBlocks } from "../src/brief.js";
 import { buildFindBrief, buildVerifyBrief } from "../src/brief-staged.js";
@@ -105,11 +104,9 @@ describe("doc anchor, declared-design and comment-hunk brief rules", () => {
     expect(buildVerifyBrief(stagedArgs({ context: [intent] }), batch).text).toContain("It never excuses a finding");
   });
 
-  it("7. requires an analysis entry for a comment-only hunk on or directly above a declaration while exempting blank lines and formatting", () => {
-    for (const pass of ["local", "contracts"] as const) {
-      const find = buildFindBrief(stagedArgs(), unit, pass).text;
-      expect(find).toContain("A comment-only hunk on or directly above a declaration also needs an entry: check that the comment is still true.");
-      expect(find).toContain("Other comment-only hunks, blank lines, imports and formatting need no entry.");
+  it("7. asks every pass to check a changed comment on or directly above a declaration", () => {
+    for (const pass of ["all", "local", "contracts"] as const) {
+      expect(buildFindBrief(stagedArgs(), unit, pass).text).toContain("Check that a changed comment on or directly above a declaration is still true.");
     }
   });
 });

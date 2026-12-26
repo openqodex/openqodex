@@ -6,8 +6,8 @@
 //    complete instead of remaining unread and incomplete.
 // 3. A blank-only 2-line deletion left out of `examined` beside a real finding
 //    fails completion instead of completing with the finding and exempt note.
-// 4. A diligent finder that lists an exempt deletion in `examined` and
-//    `analysis[].hunks` is rejected by unit-membership validation.
+// 4. A diligent finder that lists an exempt deletion in `examined` is rejected
+//    by unit-membership validation.
 // 5. Removing an auth guard (`if (!user) return 401`) or a single comment line
 //    (`// ...` or `# ...`) or a deletion with missing diff rows is mistakenly
 //    exempted when omitted from `examined`.
@@ -112,21 +112,11 @@ async function runWithFakeModel(opts: RunHarnessOpts) {
         c.line_number = bugLine;
         c.evidence = [{ file_path: bugFile, line_number: bugLine, quote: bugQuote }];
         let answer: FindAnswer = {
-          version: "find-2",
+          version: "find-3",
           change_id: change.shortId,
           unit: unit.id,
           examined: ids,
-          analysis: ids.length
-            ? [
-                {
-                  hunks: ids,
-                  changed: "The operation changed.",
-                  could_break: "Inputs can be unsafe.",
-                  outcome: (meta.pass === "all" || meta.pass === "local") && hasBug ? "candidate" : "ruled_out",
-                  ...((meta.pass === "all" || meta.pass === "local") && hasBug ? {} : { why: "No defect here." }),
-                },
-              ]
-            : [],
+          summary: "The operation changed.",
           candidates: (meta.pass === "all" || meta.pass === "local") && hasBug ? [c] : [],
         };
         if (opts.customizeFind) answer = opts.customizeFind(answer, unit, meta.pass!);
@@ -365,7 +355,6 @@ describe("Issue #572 Layer 2: trivial deletion exemptions and guards", () => {
         return {
           ...answer,
           examined: requiredIds,
-          analysis: answer.analysis.map((a) => ({ ...a, hunks: requiredIds })),
         };
       },
     });
@@ -378,7 +367,7 @@ describe("Issue #572 Layer 2: trivial deletion exemptions and guards", () => {
     expect(run.result.report.notes?.some((n) => /Skipped 1 trivial deletion range/.test(n))).toBe(true);
   });
 
-  it("accepts a diligent finder that lists the exempt blank deletion in examined and analysis[].hunks with zero errors", async () => {
+  it("accepts a diligent finder that lists the exempt blank deletion in examined with zero errors", async () => {
     const { dir, change } = await makeGitChange(
       {
         "src/blank.ts": "alpha\n\n\nbeta\n",
@@ -397,19 +386,11 @@ describe("Issue #572 Layer 2: trivial deletion exemptions and guards", () => {
 
     const check = checkFindAnswer(
       {
-        version: "find-2",
+        version: "find-3",
         change_id: change.shortId,
         unit: unit.id,
         examined: unit.hunks.map((h) => h.id),
-        analysis: [
-          {
-            hunks: unit.hunks.map((h) => h.id),
-            changed: "Blank lines were removed and operation changed.",
-            could_break: "Unsafe operation can fail.",
-            outcome: "ruled_out",
-            why: "Checked both ranges.",
-          },
-        ],
+        summary: "Blank lines were removed and operation changed.",
         candidates: [],
       },
       unit,
@@ -446,7 +427,6 @@ describe("Issue #572 Layer 2: trivial deletion exemptions and guards", () => {
         return {
           ...answer,
           examined: withoutAuth,
-          analysis: answer.analysis.map((a) => ({ ...a, hunks: withoutAuth })),
         };
       },
     });
@@ -482,7 +462,6 @@ describe("Issue #572 Layer 2: trivial deletion exemptions and guards", () => {
         return {
           ...answer,
           examined: onlyBug,
-          analysis: answer.analysis.map((a) => ({ ...a, hunks: onlyBug })),
         };
       },
     });
@@ -514,7 +493,6 @@ describe("Issue #572 Layer 2: trivial deletion exemptions and guards", () => {
         return {
           ...answer,
           examined: onlyBug,
-          analysis: answer.analysis.map((a) => ({ ...a, hunks: onlyBug })),
         };
       },
     });

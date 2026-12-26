@@ -44,12 +44,12 @@ function answerForPrompt(prompt) {
   if (kind === "reconcile") return JSON.stringify({ version: "reconcile-1", change_id, merges: [] });
   const hunks = [...brief.matchAll(/^###\s+(h\d+)\s+(.+?)\s+(\d+)-(\d+)/gm)].map((m) => ({ id: m[1], file: m[2], start: Number(m[3]), end: Number(m[4]) }));
   if (kind === "find") {
-    const unit = /\b(u\d+)\b/.exec(first)?.[1] ?? /(?:unit|review unit)[`"\s:*]+(u\d+)/i.exec(brief)?.[1];
+    const unit = /^Unit: (u\d+)$/m.exec(brief)?.[1];
     if (!unit) throw new Error("find brief has no unit id");
-    const pass = /\b(all|local|contracts|deep)\b/.exec(first)?.[1] ?? /(?:pass)[`"\s:*]+(all|local|contracts|deep)/i.exec(brief)?.[1];
+    const pass = /^Pass: (all|local|contracts|deep)$/m.exec(brief)?.[1];
     if (!pass) throw new Error("find brief has no pass");
     if (process.env.OPENQODEX_STANDIN_FAIL_FINDER === `${unit}:${pass}`) throw new Error("selected finder fails in both sessions");
-    if (pass === "deep") return JSON.stringify({ version: "find-2", change_id, unit, examined: [], analysis: [], candidates: [] });
+    if (pass === "deep") return JSON.stringify({ version: "find-3", change_id, unit, examined: [], candidates: [] });
     const candidates = [];
     const seen = new Set();
     const list = existsSync(join(folder, "find-answers.json")) ? Object.values(JSON.parse(readFileSync(join(folder, "find-answers.json"), "utf8"))).flat() : frozen.findings;
@@ -67,8 +67,7 @@ function answerForPrompt(prompt) {
       candidates.push({ severity: f.severity, category: f.category, confidence: 0.8, file_path: f.file_path, line_number: anchor, line_end: Math.max(anchor, f.line_end ?? f.line_number), title: f.title, claim: f.problem, evidence: [{ file_path: f.file_path, line_number: f.line_number, quote }] });
     }
     const ids = hunks.map((h) => h.id);
-    const analysis = ids.length ? [{ hunks: ids, changed: "The planted operation changes here.", could_break: "Unsafe inputs can affect this operation.", ...(candidates.length ? { outcome: "candidate" } : { outcome: "ruled_out", why: "No planted defect sits in these lines." }) }] : [];
-    return JSON.stringify({ version: "find-2", change_id, unit, examined: ids, analysis, candidates });
+    return JSON.stringify({ version: "find-3", change_id, unit, examined: ids, summary: "The planted operation changes here.", candidates });
   }
   const candidates = new Map();
   for (const m of brief.matchAll(/^### ([ck]\d+) \((finder|scanner)\)\n([\s\S]*?)(?=^### |^## )/gm)) {

@@ -174,7 +174,7 @@ describe("Wave 3.2: home checkpoint storage", () => {
           unitId: "u1",
           passRole: "finder:u1:all",
           hunkIds: ["h1"],
-          answer: { version: "find-2" as const, change_id: "x", unit: "u1", examined: ["h1"], analysis: [], candidates: [] },
+          answer: { version: "find-3" as const, change_id: "x", unit: "u1", examined: ["h1"], candidates: [] },
           briefCarried: [],
           digestCarried: [],
           delivered: [],

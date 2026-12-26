@@ -87,7 +87,7 @@ function harness(first: (role: string) => Turn | "hold" | undefined, opts: { tra
   const releases: (() => void)[] = [];
   const good = (brief: Brief, role: string): Turn => {
     if (brief.unit) {
-      const answer: FindAnswer = { version: "find-2", change_id: f.change.id, unit: brief.unit.id, examined: brief.unit.hunks.map((h) => h.id), analysis: (brief.unit.hunks.length ? [{ hunks: brief.unit.hunks.map((h) => h.id), changed: "The operation changed.", could_break: "Inputs can be unsafe.", outcome: "ruled_out" as const, why: "No defect here." }] : []), candidates: brief.pass === "all" || brief.pass === "local" ? [candidate(brief.unit.files[0]!)] : [] };
+      const answer: FindAnswer = { version: "find-3", change_id: f.change.id, unit: brief.unit.id, examined: brief.unit.hunks.map((h) => h.id), summary: "The operation changed.", candidates: brief.pass === "all" || brief.pass === "local" ? [candidate(brief.unit.files[0]!)] : [] };
       return answerTurn(answer);
     }
     const answer: VerifyAnswer = { version: "verify-1", change_id: f.change.id, verdicts: brief.batch!.candidates.map((c) => verdict(c)) };
@@ -250,11 +250,11 @@ it("11. a finder dropped after a late breach adds no low-confidence entries (iss
           if (firstBrief === null) firstBrief = JSON.parse(text.split("\nPrevious answer:")[0]!) as Brief;
           if (!firstBrief.unit) return s.send(text);
           const answer: FindAnswer = {
-            version: "find-2",
+            version: "find-3",
             change_id: h.f.change.id,
             unit: firstBrief.unit.id,
             examined: firstBrief.unit.hunks.map((hd) => hd.id),
-            analysis: [{ hunks: firstBrief.unit.hunks.map((hd) => hd.id), changed: "The operation changed.", could_break: "Inputs can be unsafe.", outcome: "candidate", why: "Potential issue." }],
+            summary: "The operation changed.",
             candidates: [dropped],
           };
           return answerTurn(answer);

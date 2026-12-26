@@ -435,11 +435,11 @@ describe("retry once on silence stop in staged review (8)", () => {
             const brief = JSON.parse(text.split("\nPrevious answer:")[0]!) as Brief;
             if (brief.unit) {
               const answer: FindAnswer = {
-                version: "find-2",
+                version: "find-3",
                 change_id: f.change.id,
                 unit: brief.unit.id,
                 examined: brief.unit.hunks.map((h) => h.id),
-                analysis: [{ hunks: brief.unit.hunks.map((h) => h.id), changed: "The operation changed.", could_break: "Inputs can be unsafe.", outcome: "ruled_out", why: "No defect here." }],
+                summary: "The operation changed.",
                 candidates: brief.pass === "all" ? [candidate(brief.unit.files[0]!)] : [],
               };
               return okTurn(answer);

@@ -48,21 +48,11 @@ function makeSetup(answerer?: Answerer, files: string[] = ["a.txt"]) {
       };
       const answer: FindAnswer | VerifyAnswer = brief.unit
         ? {
-            version: "find-2",
+            version: "find-3",
             change_id: f.change.id,
             unit: brief.unit.id,
             examined: brief.unit.hunks.map((h) => h.id),
-            analysis: brief.unit.hunks.length
-              ? [
-                  {
-                    hunks: brief.unit.hunks.map((h) => h.id),
-                    changed: "The operation changed.",
-                    could_break: "Inputs can be unsafe.",
-                    outcome: "ruled_out" as const,
-                    why: "No defect here.",
-                  },
-                ]
-              : [],
+            summary: "The operation changed.",
             candidates: [candidate(brief.unit.files[0]!)],
           }
         : {
@@ -128,8 +118,8 @@ describe("Wave 3.1b: verifier hunk trimming and mandatory deleted-evidence sizin
     lines[299] = "const unrelatedFar = 300; // line 300";
     lines[449] = "const citedEvidence = 450; // line 450";
 
-    const f = makeSetup((answer, _req, brief) => {
-      if (answer.version === "find-2") {
+    const f = makeSetup((answer) => {
+      if (answer.version === "find-3") {
         answer.candidates = [
           {
             ...candidate("big.ts", "Unsafe call uses cited helper"),
@@ -138,14 +128,6 @@ describe("Wave 3.1b: verifier hunk trimming and mandatory deleted-evidence sizin
               { file_path: "big.ts", line_number: 10, quote: "const unsafeTarget = runUnsafe();" },
               { file_path: "big.ts", line_number: 450, quote: "const citedEvidence = 450;" },
             ],
-          },
-        ];
-        answer.analysis = [
-          {
-            hunks: brief.unit!.hunks.map((h) => h.id),
-            changed: "Updated target and helper.",
-            could_break: "Unsafe call can fail.",
-            outcome: "candidate",
           },
         ];
       }
@@ -209,8 +191,8 @@ describe("Wave 3.1b: verifier hunk trimming and mandatory deleted-evidence sizin
     const midLines = Array.from({ length: 28 }, (_, i) => `const keep_${i} = ${i};`);
     const addedLines = Array.from({ length: 420 }, (_, i) => `const added_handler_${i} = "${"a".repeat(190)}";`);
     const fileLines = ["const anchor = 1;", ...midLines, ...addedLines];
-    const f = makeSetup((answer, _req, brief) => {
-      if (answer.version === "find-2") {
+    const f = makeSetup((answer) => {
+      if (answer.version === "find-3") {
         answer.candidates = [
           {
             ...candidate("del.ts", "Guard removed"),
@@ -221,14 +203,6 @@ describe("Wave 3.1b: verifier hunk trimming and mandatory deleted-evidence sizin
             ...candidate("del.ts", "Added handler issue"),
             line_number: 30,
             evidence: [{ file_path: "del.ts", line_number: 30, quote: "added_handler_0" }],
-          },
-        ];
-        answer.analysis = [
-          {
-            hunks: brief.unit!.hunks.map((h) => h.id),
-            changed: "Removed guard block and added handler block.",
-            could_break: "Unchecked request.",
-            outcome: "candidate",
           },
         ];
       }
@@ -290,7 +264,7 @@ describe("Wave 3.2a: Issue #571 mid-review checkpoint and resume", () => {
 
     // Run 1: unit u1 succeeds, unit u2 fails (simulated timeout/error).
     const run1 = makeSetup((answer, _req, brief) => {
-      if (answer.version === "find-2" && brief.unit?.files.includes("b.txt")) {
+      if (answer.version === "find-3" && brief.unit?.files.includes("b.txt")) {
         throw new Error("simulated timeout on unit 2");
       }
       return answer;
@@ -412,11 +386,11 @@ describe("Wave 3.2a: Issue #571 mid-review checkpoint and resume", () => {
             passRole: "finder:u1:all",
             hunkIds: ["h1"],
             answer: {
-              version: "find-2",
+              version: "find-3",
               change_id: f.change.id,
               unit: "u1",
               examined: ["h1"],
-              analysis: [{ hunks: ["h1"], changed: "Changed.", could_break: "Breaks.", outcome: "candidate" }],
+              summary: "Changed.",
               candidates: [
                 {
                   ...candidate("a.txt", "Forged quote"),
@@ -452,11 +426,11 @@ describe("Wave 3.2a: Issue #571 mid-review checkpoint and resume", () => {
             passRole: "finder:u1:all",
             hunkIds: ["h999"],
             answer: {
-              version: "find-2",
+              version: "find-3",
               change_id: f2.change.id,
               unit: "u1",
               examined: ["h1"],
-              analysis: [{ hunks: ["h1"], changed: "Changed.", could_break: "Breaks.", outcome: "ruled_out", why: "Ok." }],
+              summary: "Changed.",
               candidates: [],
             },
             briefCarried: units[0]!.hunks,
@@ -556,11 +530,11 @@ describe("Wave 3.2a: Issue #571 mid-review checkpoint and resume", () => {
     f1.args.openSession = () => ({
       send: async () => ({
         finalText: JSON.stringify({
-          version: "find-2",
+          version: "find-3",
           change_id: f1.change.id,
           unit: "u1",
           examined: ["h1"],
-          analysis: [{ hunks: ["h1"], changed: "Changed.", could_break: "None.", outcome: "ruled_out", why: "Ok." }],
+          summary: "Changed.",
           candidates: [],
         }),
         calls: [],
@@ -622,7 +596,7 @@ describe("Wave 3.2a: Issue #571 mid-review checkpoint and resume", () => {
     ];
 
     const run1 = makeSetup((answer, _req, brief) => {
-      if (answer.version === "find-2" && brief.unit?.files.includes("b.txt")) {
+      if (answer.version === "find-3" && brief.unit?.files.includes("b.txt")) {
         throw new Error("simulated timeout on unit 2");
       }
       return answer;
@@ -694,7 +668,7 @@ describe("Wave 3.2a: Issue #571 mid-review checkpoint and resume", () => {
   it("redacts raw secrets from checkpoint data before calling checkpoint.save", async () => {
     const rawSecret = "sk-live-secret-token-987654321";
     const f = makeSetup((answer, _req, brief) => {
-      if (answer.version === "find-2" && brief.unit) {
+      if (answer.version === "find-3" && brief.unit) {
         return {
           ...answer,
           candidates: [

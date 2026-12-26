@@ -573,115 +573,52 @@ function hunkChangedLines(h: HunkRef): number {
   return Math.max(0, h.end - h.start + 1);
 }
 
-// Deterministic multi-unit summary synthesis (Issue #573): collects analysis
-// entries in planned unit, pass and entry order, deduplicates hunks across
-// passes, ranks code changes above prose/lockfile/config/digest entries by
-// changed-line weight of each entry's own hunks, and joins up to 3 top
-// sentences from different files near 280 characters.
+// Deterministic multi-unit summary synthesis (Issue #573): takes the first
+// sentence each unit's finder wrote on its change (the earliest pass that wrote
+// one), ranks code units above prose/lockfile/config/digest units by
+// changed-line weight, and joins up to 3 top sentences from different files
+// near 280 characters. A finder may write none: its files are then counted.
 export function synthesizeSummary(args: {
   units: readonly ReviewUnit[];
   findings: readonly { run: { order: number | RunOrder }; answer: FindAnswer; passRole: string }[];
   changedFiles: readonly string[];
 }): string {
   const { units, findings, changedFiles } = args;
-  const unitOrder = new Map(units.map((u, i) => [u.id, i]));
-  const unitById = new Map(units.map((u) => [u.id, u]));
   const passOrder = (role: string) => (role.endsWith(":all") ? 0 : role.endsWith(":local") ? 1 : role.endsWith(":contracts") ? 2 : 3);
-  const ordered = [...findings].sort(
-    (a, b) =>
-      (unitOrder.get(a.answer.unit) ?? Infinity) - (unitOrder.get(b.answer.unit) ?? Infinity) ||
-      passOrder(a.passRole) - passOrder(b.passRole) ||
-      compareRunOrder(a.run.order, b.run.order),
-  );
-  const completedUnits = [...new Set(ordered.map((f) => f.answer.unit))];
-  const prefix = `Reviewed ${completedUnits.length === 0 ? "no completed finder units" : `units ${completedUnits.join(", ")}`}.`;
-  if (ordered.length === 0) return prefix;
-
-  const hunkNum = (id: string): number => {
-    const m = /^h(\d+)$/.exec(id);
-    return m ? Number(m[1]) : Infinity;
-  };
-  type RankedEntry = {
-    sentence: string;
-    weight: number;
-    nonCode: boolean;
-    unitIdx: number;
-    lowestHunkNum: number;
-    lowestHunkId: string;
-    files: string[];
-  };
-  const seenHunks = new Set<string>();
-  const entries: RankedEntry[] = [];
-  for (const f of ordered) {
-    const unit = unitById.get(f.answer.unit);
-    const unitIdx = unitOrder.get(f.answer.unit) ?? Infinity;
-    const hunksById = new Map((unit?.hunks ?? []).map((h) => [h.id, h]));
-    for (const a of f.answer.analysis) {
-      const sentence = a.changed.trim().replace(/\s+/g, " ").split(/(?<=[.!?])\s+/)[0] ?? "";
-      if (!sentence) continue;
-      const uniqueIds = [...new Set(a.hunks)];
-      const unseenIds = uniqueIds.filter((id) => !seenHunks.has(`${f.answer.unit}\0${id}`));
-      if (unseenIds.length === 0) continue;
-      for (const id of unseenIds) seenHunks.add(`${f.answer.unit}\0${id}`);
-      const isDigest = Boolean(unit?.digest && unseenIds.includes(unit.digest.id));
-      const resolved: HunkRef[] = [];
-      if (isDigest && unit?.digest) {
-        const processed = new Set(unit.digest.processed);
-        const digestHunks = unit.hunks.filter((h) => processed.has(h.id));
-        resolved.push(...(digestHunks.length ? digestHunks : unit.hunks));
-      } else {
-        for (const id of unseenIds) {
-          const ref = hunksById.get(id);
-          if (ref) resolved.push(ref);
-        }
-      }
-      const weight = resolved.reduce((sum, h) => sum + hunkChangedLines(h), 0);
-      const nonCode = isDigest || (resolved.length > 0 && resolved.every((h) => isNonCodePath(h.path)));
-      const files = [...new Set(resolved.length > 0 ? resolved.map((h) => h.path) : (unit?.files ?? []))];
-      const sortedIds = [...unseenIds].sort((x, y) => hunkNum(x) - hunkNum(y) || x.localeCompare(y));
-      const lowestHunkId = sortedIds[0] ?? "";
-      entries.push({
-        sentence,
-        weight,
-        nonCode,
-        unitIdx,
-        lowestHunkNum: hunkNum(lowestHunkId),
-        lowestHunkId,
-        files,
-      });
-    }
+  const reviewed: string[] = [];
+  const entries: { sentence: string; weight: number; nonCode: boolean; files: string[] }[] = [];
+  for (const unit of units) {
+    const answers = findings
+      .filter((f) => f.answer.unit === unit.id)
+      .sort((a, b) => passOrder(a.passRole) - passOrder(b.passRole) || compareRunOrder(a.run.order, b.run.order));
+    if (answers.length === 0) continue;
+    reviewed.push(unit.id);
+    const sentence = answers.map((f) => (f.answer.summary ?? "").trim().replace(/\s+/g, " ").split(/(?<=[.!?])\s+/)[0]!).find(Boolean);
+    if (!sentence) continue;
+    const files = [...new Set(unit.hunks.map((h) => h.path))];
+    entries.push({ sentence, weight: unit.hunks.reduce((sum, h) => sum + hunkChangedLines(h), 0), nonCode: unit.digest !== undefined || files.every(isNonCodePath), files });
   }
-  if (entries.length === 0) return prefix;
-
-  entries.sort(
-    (a, b) =>
-      Number(a.nonCode) - Number(b.nonCode) ||
-      b.weight - a.weight ||
-      a.unitIdx - b.unitIdx ||
-      a.lowestHunkNum - b.lowestHunkNum ||
-      a.lowestHunkId.localeCompare(b.lowestHunkId),
-  );
+  // A tie keeps the units' order.
+  entries.sort((a, b) => Number(a.nonCode) - Number(b.nonCode) || b.weight - a.weight);
 
   const joinSentence = (base: string, addition: string) => `${/[.!?]$/.test(base) ? base : `${base}.`} ${addition}`;
-  const selected: RankedEntry[] = [];
+  let body = `Reviewed ${reviewed.length === 0 ? "no completed finder units" : `units ${reviewed.join(", ")}`}.`;
+  if (reviewed.length === 0) return body;
+  let selected = 0;
   const mentionedFiles = new Set<string>();
-  let body = prefix;
   for (const entry of entries) {
-    if (selected.length >= SUMMARY_MAX_ENTRIES) break;
-    if (selected.length > 0 && !entry.files.some((file) => !mentionedFiles.has(file))) continue;
+    if (selected >= SUMMARY_MAX_ENTRIES) break;
+    if (selected > 0 && entry.files.every((file) => mentionedFiles.has(file))) continue;
     const next = joinSentence(body, entry.sentence);
-    if (selected.length > 0 && next.length > SUMMARY_MAX_CHARS) break;
-    selected.push(entry);
+    if (selected > 0 && next.length > SUMMARY_MAX_CHARS) break;
+    selected++;
     body = next;
     for (const file of entry.files) mentionedFiles.add(file);
   }
-  const allFiles = new Set(changedFiles);
-  let otherFiles = 0;
-  for (const file of allFiles) if (!mentionedFiles.has(file)) otherFiles++;
-  if (otherFiles > 0) {
-    body = joinSentence(body, `It also changes ${otherFiles} other ${otherFiles === 1 ? "file" : "files"}.`);
-  }
-  return body;
+  const others = new Set(changedFiles.filter((file) => !mentionedFiles.has(file))).size;
+  if (others === 0) return body;
+  const files = others === 1 ? "file" : "files";
+  return joinSentence(body, selected > 0 ? `It also changes ${others} other ${files}.` : `It changes ${others} ${files}.`);
 }
 
 // Which changed files a staged review finished. A file is finished when
@@ -1305,6 +1242,8 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
       const expectedHunkIds = unit.digest ? [unit.digest.id] : unit.hunks.map((h) => h.id);
       const unitHasFragments = unit.hunks.some((h) => h.fragment !== undefined);
       try {
+        // An answer an older version saved has another shape. It fails the check
+        // below, so its unit is read again and saved in this version's shape.
         const savedCandidate = !unitHasFragments
           ? loadedCheckpoint?.finders?.find(
               (entry) =>
@@ -1431,7 +1370,7 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
           }
         }
         let acceptedRun: Run | null = null;
-        let fallback: { run: Run; answer: FindAnswer; unsupported: ReturnType<typeof checkFindAnswer>["unsupported"]; dropped: NonNullable<Run["dropped"]> } | null = null;
+        let fallback: { run: Run; answer: FindAnswer; unsupported: NonNullable<ReturnType<typeof checkFindAnswer>["unsupported"]>; dropped: NonNullable<Run["dropped"]> } | null = null;
         for (let attempt = 0; !resumedUnit && attempt < 2 && !stopped("find") && args.now() < findDeadline; attempt++) {
           let brief: ReturnType<StagedArgs["findBrief"]>;
           try {
@@ -1486,7 +1425,7 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
               const dropped = droppedOf(result.rejected, run.role);
               const mergedAnswer: FindAnswer = fallback === null ? cleaned : mergeFallbackAnswer(cleaned, fallback.answer);
               const mergedDropped: NonNullable<Run["dropped"]> = fallback === null ? dropped : mergeDroppedCandidates(dropped, fallback.dropped, cleaned.candidates);
-              if (result.unsupported.length === 0) {
+              if (result.unsupported === null) {
                 answer = mergedAnswer;
                 run.dropped = mergedDropped;
                 run.talk.errors = [];
@@ -1496,7 +1435,7 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
               }
               // Keep valid candidates across retries while letting the second session retry.
               fallback = { run, answer: mergedAnswer, unsupported: result.unsupported, dropped: mergedDropped };
-              last = result.unsupported.map((u) => u.error).join("; ");
+              last = result.unsupported.error;
               lastCause = "answer_rejected";
             }
           } catch (error) {
@@ -1560,7 +1499,7 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
           // and its unsupported hunks incomplete so nothing is silently passed.
           answer = fallback.answer;
           fallback.run.dropped = fallback.dropped;
-          const badIds = new Set(fallback.unsupported.flatMap((u) => u.hunks));
+          const badIds = new Set(fallback.unsupported.hunks);
           const badHunks = unit.hunks.filter((h) => unit.digest || badIds.has(h.id));
           const isBadHunk = (h: Hunk) =>
             badHunks.some((b) => b.path === h.path && b.start === h.start && b.end === h.end && JSON.stringify(b.deletion) === JSON.stringify(h.deletion));
@@ -1573,7 +1512,7 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
           findings.push({ run: fallback.run, answer, passRole });
           incompleteUnits.add(unit.id);
           causes.push({ cause: "answer_rejected", unit: unit.id });
-          missing.push(`unit ${unit.id} was not examined by ${pass}: ${fallback.unsupported.map((u) => u.error).join("; ")}`);
+          missing.push(`unit ${unit.id} was not examined by ${pass}: ${fallback.unsupported.error}`);
           for (const h of unit.hunks) {
             if (!h.exempt && (unit.digest || badIds.has(h.id))) {
               missing.push(`hunk ${h.id} of ${h.path}:${h.start}-${h.end} was not examined by the ${pass} pass`);
@@ -1613,9 +1552,6 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
               title: c.title,
               claim: c.claim,
             })),
-            ruledOut: answer.analysis
-              .filter((a) => a.outcome === "ruled_out" && Boolean(a.why?.trim()))
-              .map((a) => ({ changed: a.changed, why: a.why!.trim() })),
           };
           // Only reuse a saved Pass 2 answer when Pass 1 itself resumed from the
           // same checkpoint, so the Pass 2 "do not repeat" list matches Pass 1.
@@ -1771,7 +1707,7 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
                       deepRun.dropped = droppedOf(result.rejected, deepRun.role);
                       deepRun.talk.errors = [];
                       findings.push({ run: deepRun, answer: deepAnswer, passRole: deepRole });
-                      if (result.unsupported.length === 0) acceptedDeepRun = deepRun;
+                      if (result.unsupported === null) acceptedDeepRun = deepRun;
                     } else if (crossed === null) {
                       say(`Deep finder for unit ${unit.id} skipped: ${failed(deepRun.talk) ?? "no valid answer"}`);
                     }

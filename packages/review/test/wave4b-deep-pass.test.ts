@@ -67,23 +67,11 @@ function setup(opts: SetupOpts = {}) {
       if (parsed.unit) {
         const pass = parsed.pass ?? "all";
         const base: FindAnswer = {
-          version: "find-2",
+          version: "find-3",
           change_id: f.change.id,
           unit: parsed.unit.id,
           examined: pass === "deep" ? [] : parsed.unit.hunks.map((h) => h.id),
-          analysis:
-            pass === "deep"
-              ? []
-              : parsed.unit.hunks.length
-                ? [
-                    {
-                      hunks: parsed.unit.hunks.map((h) => h.id),
-                      changed: "The operation changed.",
-                      could_break: "Inputs can be unsafe.",
-                      outcome: "candidate",
-                    },
-                  ]
-                : [],
+          ...(pass === "deep" ? {} : { summary: "The operation changed." }),
           candidates: pass === "all" ? [candidate(parsed.unit.files[0]!)] : [],
         };
         const out = opts.onFind ? await opts.onFind(base, parsed.unit, pass, request, parsed.prior) : base;
@@ -272,7 +260,7 @@ describe("shouldRunDeepPass", () => {
 });
 
 describe("buildFindBrief and checkFindAnswer for deep pass", () => {
-  it("renders prior candidates and ruled_out entries redacted and capped, plus all 4 blind spots and existence check", () => {
+  it("renders prior candidates redacted and capped, plus all 4 blind spots and existence check", () => {
     const f = fixture(["app.ts"]);
     const secret = "sk-live-secret-token-abcdef123456";
     const unit: ReviewUnit = {
@@ -288,10 +276,6 @@ describe("buildFindBrief and checkFindAnswer for deep pass", () => {
         title: `Candidate ${i + 1}`,
         claim: i === 0 ? `Leaks ${secret} to logs.` : `Claim number ${i + 1}.`,
       })),
-      ruledOut: Array.from({ length: 25 }, (_, i) => ({
-        changed: i === 0 ? `Checks ${secret} header.` : `Change ${i + 1}.`,
-        why: `Safe for reason ${i + 1}.`,
-      })),
     };
     const { text } = buildFindBrief(
       { change: f.change, scan: f.scan, config: f.config, lenses: [], secrets: [secret] },
@@ -303,20 +287,17 @@ describe("buildFindBrief and checkFindAnswer for deep pass", () => {
     expect(text).toContain("## Already checked in Pass 1 (do not repeat)");
     expect(text).toContain("- app.ts:1 Candidate 1: Leaks [redacted] to logs.");
     expect(text).toContain("- and 5 more");
-    expect(text).toContain("Ruled out in Pass 1:");
-    expect(text).toContain("- Checks [redacted] header. -> Safe for reason 1.");
     expect(text).not.toContain(secret);
     expect(text).not.toContain("Candidate 31");
-    expect(text).not.toContain("Change 21.");
     expect(text).toContain("Blind spot 1");
     expect(text).toContain("Blind spot 2");
     expect(text).toContain("Blind spot 3");
     expect(text).toContain("Blind spot 4");
-    expect(text).toContain("`analysis: []`");
+    expect(text).toContain("Pass 1 already read every hunk of this unit.");
     expect(text).toContain("Before raising any candidate claiming an imported module, symbol or file does not exist");
   });
 
-  it("allows empty examined and analysis in deep pass while still enforcing evidence and candidate checks", () => {
+  it("allows an empty examined list in deep pass while still enforcing evidence and candidate checks", () => {
     const f = fixture(["app.ts"]);
     const unit: ReviewUnit = {
       id: "u1",
@@ -326,11 +307,10 @@ describe("buildFindBrief and checkFindAnswer for deep pass", () => {
     };
     const read = (path: string) => (path === "app.ts" ? "export const a = 1;\n" : null);
     const validDeep: FindAnswer = {
-      version: "find-2",
+      version: "find-3",
       change_id: f.change.id,
       unit: "u1",
       examined: [],
-      analysis: [],
       candidates: [
         {
           severity: "major",
@@ -370,29 +350,14 @@ describe("buildFindBrief and checkFindAnswer for deep pass", () => {
 });
 
 describe("Wave 4B selective deep pass in runStagedReview", () => {
-  it("passes Pass 1 candidates and ruled_out items to Pass 2, merges new findings, and folds duplicates cleanly", async () => {
+  it("passes Pass 1 candidates to Pass 2, merges new findings, and folds duplicates cleanly", async () => {
     const f = setup({
       files: ["app.ts"],
       realFindBrief: true,
-      onFind: (answer, unit, pass) => {
+      onFind: (answer, _unit, pass) => {
         if (pass === "all") {
           return {
             ...answer,
-            analysis: [
-              {
-                hunks: unit.hunks.map((h) => h.id),
-                changed: "Added request parser.",
-                could_break: "Bad input could crash.",
-                outcome: "candidate",
-              },
-              {
-                hunks: unit.hunks.map((h) => h.id),
-                changed: "Renamed helper.",
-                could_break: "Callers could miss rename.",
-                outcome: "ruled_out",
-                why: "All callers use the updated name.",
-              },
-            ],
             candidates: [candidate("app.ts", "Pass 1 bug")],
           };
         }
@@ -400,7 +365,6 @@ describe("Wave 4B selective deep pass in runStagedReview", () => {
         return {
           ...answer,
           examined: [],
-          analysis: [],
           candidates: [
             candidate("app.ts", "Pass 1 bug"),
             {
@@ -422,7 +386,6 @@ describe("Wave 4B selective deep pass in runStagedReview", () => {
     expect(deepBrief).toBeDefined();
     expect(deepBrief!.text).toContain("## Already checked in Pass 1 (do not repeat)");
     expect(deepBrief!.text).toContain("app.ts:1 Pass 1 bug");
-    expect(deepBrief!.text).toContain("Renamed helper. -> All callers use the updated name.");
 
     // Exact duplicate folded into k1 (with both passes in raised_by); genuinely new bug is k2!
     const k1 = r.verdicts.find((v) => v.id === "k1");
@@ -858,13 +821,11 @@ describe("optional-pass budget refusals and second-reviewer gate in reviewChange
           const isDeep = /^Pass: deep$/m.test(brief);
           const hunks = [...brief.matchAll(/^### (h\d+) /gm)].map((m) => m[1]!);
           return reply({
-            version: "find-2",
+            version: "find-3",
             change_id: changeId,
             unit,
             examined: isDeep ? [] : hunks,
-            analysis: isDeep
-              ? []
-              : [{ hunks, changed: "Updated constants.", could_break: "Constants hold wrong values.", outcome: "candidate" }],
+            ...(isDeep ? {} : { summary: "Updated constants." }),
             candidates: isDeep
               ? []
               : candidateLines.map((line) => ({

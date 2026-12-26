@@ -1152,16 +1152,14 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
     // what units allow. Sites rendered into the cross-file block are omitted
     // from the following neighbourhood block so snippets are never repeated.
     // A block that cannot be rendered is left out.
-    const withCrossFile = (render: (() => { text: string; shown?: ReadonlySet<string> }) | null, files: readonly string[], otherUnitFiles?: ReadonlySet<string>) => {
+    const withCrossFile = (render: () => { text: string; shown?: ReadonlySet<string> }, files: readonly string[], otherUnitFiles?: ReadonlySet<string>) => {
       let block = "";
       let shown: ReadonlySet<string> | undefined;
-      if (render) {
-        try {
-          const rendered = render();
-          block = rendered.text;
-          shown = rendered.shown;
-        } catch { /* The brief keeps the remaining blocks. */ }
-      }
+      try {
+        const rendered = render();
+        block = rendered.text;
+        shown = rendered.shown;
+      } catch { /* The brief keeps the remaining blocks. */ }
       let used = block ? Buffer.byteLength(block, "utf8") : 0;
       const flowCap = Math.min(FLOW_BLOCK_BYTES, NEIGHBOURHOOD_BLOCK_BYTES - used - (used > 0 ? 2 : 0));
       const flow = flowCap > 0 ? flowBlock(files, flowCap, otherUnitFiles) : "";
@@ -1444,16 +1442,13 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
         (unit: ReviewUnit, pass: import("@openqodex/core").FindPass, prior?: import("@openqodex/core").FindPrior) => {
           const others = otherFilesOf(unit);
           const unitLenses = lensesForUnit(unit.files);
-          const includeContracts = pass === "all" || pass === "contracts" || pass === "deep";
           return {
             ...buildFindBrief({
               ...briefArgs,
               impactBlock: impactBlockFor(unit.files),
               lenses: unitLenses,
-              neighbourhoodBlock: includeContracts
-                ? withCrossFile(() => contractsBlock(neighbourhood, unit.files), unit.files, others)
-                : withCrossFile(null, unit.files, others),
-              ...(includeContracts ? { surfaceBlock: surfaceBlock(unit.files) } : {}),
+              neighbourhoodBlock: withCrossFile(() => contractsBlock(neighbourhood, unit.files), unit.files, others),
+              surfaceBlock: surfaceBlock(unit.files),
             }, unit, pass, prior),
             lenses: unitLenses,
           };
