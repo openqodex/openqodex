@@ -285,6 +285,14 @@ describe("mergeSeats: the table of findings below the threshold", () => {
     ["43. A and B hide C, D drops C", [A([C]), B([C]), D([], drops)], 1, ["A, B > D"]],
     ["44. A hides X, B left its boundary and hides Y", [A([X]), B([Y], {}, "boundary")], 1, []],
     ["45. A alone hides X and lists a possible issue with its key", [A([X], { possible: [finding({ title: "Secret X", confidence: 0.6 })] }), seat(2, "B", null, "failed")], 1, []],
+    // By overlap alone, across the lists of the report.
+    ["47. A hides a broad finding over B's finding and B's possible issue, two defects", [A([lines(10, 20)]), B([], { findings: [lines(10, 12)], possible: [lines(18, 20)] })], 1, []],
+    ["48. A hides a broad finding over B's possible issue and D's observation, two defects", [A([lines(10, 20)]), B([], { possible: [lines(10, 12)] }), D([], { observations: [lines(18, 20)] })], 1, []],
+    ["49. A hides one defect that B lists as possible and D as an observation", [A([lines(11, 12)]), B([], { possible: [lines(10, 12)] }), D([], { observations: [lines(11, 14)] })], 0, []],
+    ["50. A hides a finding over a possible issue and an observation that B kept apart", [A([lines(11, 12)]), B([], { possible: [lines(10, 12)], observations: [lines(11, 14)] })], 1, []],
+    ["51. A hides B's observation, and B's finding overlaps it", [A([lines(10, 12)]), B([], { findings: [lines(12, 14)], observations: [lines(10, 12)] })], 0, []],
+    ["52. A hides a finding it kept apart from its own observation, which B lists as possible", [A([lines(11, 12)], { observations: [lines(12, 14)] }), B([], { possible: [lines(12, 13)] })], 1, []],
+    ["53. A hides a broad finding over its own finding and B's, two defects", [A([lines(10, 20)], { findings: [lines(10, 12)] }), B([], { findings: [lines(18, 20)] })], 1, []],
   ];
   it.each(rows)("%s", (_row, seats, count, disagreements) => {
     const m = merge(...seats);
@@ -296,6 +304,13 @@ describe("mergeSeats: the table of findings below the threshold", () => {
   it("a candidate raised below the threshold leaves the dropped list; one a seat could not check stays on it", () => {
     expect(merge(A([C]), B([], drops)).report.dropped).toEqual([]);
     expect(merge(A([unchecked]), B([], drops)).report.dropped.map((d) => d.dropped_by)).toEqual([["B"]]);
+  });
+
+  it("54. a hidden finding that is an observation the cap cuts counts as omitted, not as hidden too", () => {
+    const twelve = Array.from({ length: 12 }, (_, i) => finding({ title: `O${i}`, file_path: `src/o${i}.ts` }));
+    const m = merge(A([X]), B([], { observations: twelve }), D([], { observations: [X] }));
+    expect(m.report.observations!.map((o) => o.title)).not.toContain("Secret X");
+    expect([m.report.observations_omitted, m.report.below_threshold]).toEqual([1, 0]);
   });
 
   it("46. a finding every seat hides gives the report its number, never its text", () => {
