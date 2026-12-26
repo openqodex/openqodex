@@ -24,15 +24,23 @@
 // 10. An answer that breaks a rule is not put down to its candidate, so the
 //     wrong verifier is asked again.
 // 11. The input is changed: a verdict, a candidate, the config or the scan.
-// 12. A problem older than the change blocks, or stands among the findings or
-//     the possible issues, whatever the verifier's verdict, tier, confidence or
+// 12. A confirmed problem older than the change blocks, or stands among the
+//     findings or the possible issues, whatever its tier, confidence or
 //     severity. Or it takes a finding of the change away with it.
 // 13. An older problem is lost: a confirmed one is not listed, two that are one
 //     problem are counted twice, or its row and its place do not say why.
 // 14. A problem whose cause is open blocks, is called unsure, or is shown
 //     without the open question.
-// 15. A replay of the saved submission blocks on either of them, or a scanner's
-//     candidate among them is left without a disposition.
+// 15. A replay of the saved submission blocks on either of them, a note
+//     included, or a scanner's candidate among them is left without a
+//     disposition.
+// 16. The word that the old code had it hides a problem nobody settled: it is
+//     in no list. Or it stands for the reason a problem was disproved.
+// 17. A problem that never counted is put down to the severity threshold, though
+//     another one stands for it, and the report's count does not hold it.
+// 18. A possible or an older issue loses the lines of what was folded into it.
+//     Or a shown one gets the lines of a problem that has its own place.
+// 19. A problem of a disabled rule that nobody settled is traced all the same.
 import { describe, expect, it } from "vitest";
 import { makeLineSet } from "../../../tests/line-set.mjs";
 import { assembleStagedReport, type StagedAssemblyInput, type StagedCandidate } from "./assemble.js";
@@ -188,7 +196,7 @@ describe("the place of a candidate, one row per way to end", () => {
     { name: "an unsettled problem a finding already names is its duplicate", from: [k(1), k(2, unsettled(), { raised: { line_number: 10, title: "Problem 1" } })], shows: { findings: ["Problem 1 major"], verdict: "blocked", places: { k1: "finding confirmed", k2: "hidden duplicate k1" } } },
     { name: "an unsettled problem an unsettled one already names is its duplicate", from: [k(1, unsettled()), k(2, unsettled(), { raised: { line_number: 10, title: "Problem 1" } })], shows: { possible: ["Problem 1 major"], places: { k1: "possible unresolved", k2: "hidden duplicate k1" } } },
     { name: "an unsettled problem named by a problem that was folded away is the survivor's duplicate", from: [k(1), k(2, { duplicate_of: "k1" }), k(3, unsettled(), { raised: { line_number: 20, title: "Problem 2" } })], shows: { findings: ["Problem 1 major"], verdict: "blocked", places: { k1: "finding confirmed", k2: "hidden duplicate k1", k3: "hidden duplicate k1" } } },
-    { name: "an unsettled problem of a disabled rule is hidden", from: [k(1, unsettled(), lens)], over: noLens, shows: { places: { k1: "hidden rule_disabled" } } },
+    { name: "an unsettled problem of a disabled rule is hidden, however unsure its finder was", from: [k(1, unsettled(), lens), k(2, unsettled(), { raised: { lens: "shape", confidence: 0.5 } })], over: noLens, shows: { places: { k1: "hidden rule_disabled", k2: "hidden rule_disabled" } } },
 
     // Candidates that were disproved, or that no verdict counts for.
     { name: "a disproved problem is hidden", from: [k(1, { verdict: "refuted" })], shows: { places: { k1: "hidden refuted" } } },
@@ -208,8 +216,9 @@ describe("the place of a candidate, one row per way to end", () => {
     { name: "a scanner's older problem is listed apart and never blocks", from: [c(1, older({ severity: "critical" }))], shows: { older: ["Problem 1 critical"], places: { c1: "hidden already_there" } } },
     { name: "an older problem under the floor and the severity threshold is listed all the same", from: [k(1, older({ confidence: 0.4, severity: "nitpick" }))], shows: { older: ["Problem 1 nitpick"], places: { k1: "hidden already_there" } } },
     { name: "an older note is an older issue, not an observation", from: [k(1, older(note()))], shows: { older: ["Problem 1 major"], places: { k1: "hidden already_there" } } },
-    { name: "an older problem that was disproved is hidden, and not listed", from: [k(1, older({ verdict: "refuted" })), c(2, older({ verdict: "refuted" }))], shows: { places: { k1: "hidden already_there", c2: "hidden already_there" } } },
-    { name: "an older problem that was not settled is no possible issue", from: [k(1, older(unsettled()), { raised: { severity: "critical" } }), k(2, older(unsettled()), { raised: { confidence: 0.5 } })], shows: { places: { k1: "hidden already_there", k2: "hidden already_there" } } },
+    { name: "an older problem that was disproved is hidden for that, and not listed", from: [k(1, older({ verdict: "refuted" })), c(2, older({ verdict: "refuted" }))], shows: { places: { k1: "hidden refuted", c2: "hidden refuted" } } },
+    { name: "a problem nobody settled is not lost to the word that it is older", from: [k(1, older(unsettled()), { raised: { severity: "critical" } }), k(2, older(unsettled()), { raised: { confidence: 0.5 } })], shows: { possible: ["Problem 1 critical"], low: ["Problem 2 0.5 of 0.7, unresolved by the verifier"], places: { k1: "possible unresolved", k2: "low_confidence unresolved" } } },
+    { name: "a problem nobody settled that is called older is still hidden by its disabled rule", from: [k(1, older(unsettled()), lens)], over: noLens, shows: { places: { k1: "hidden rule_disabled" } } },
     { name: "an older problem of a disabled rule is hidden by the rule, and not listed", from: [k(1, older(), lens)], over: noLens, shows: { places: { k1: "hidden rule_disabled" } } },
     { name: "a word on the cause does not count when the verdict does not", from: [k(1, older(), { unverified: "boundary_breach" }), c(1, older(gaveUp), isolated)], shows: { low: ["Problem 1 0.8 of 0.7, not verified"], verdict: "blocked", places: { k1: "not_verified boundary_breach", c1: "not_verified answer_rejected" } } },
     { name: "two older ones that are one problem are listed once", from: [k(1, older()), k(2, older({ duplicate_of: "k1" }))], shows: { older: ["Problem 1 major"], places: { k1: "hidden already_there", k2: "hidden already_there k1" } } },
@@ -281,6 +290,10 @@ describe("the place of a candidate, one row per way to end", () => {
     { name: "a note under the floor that a shown note names is that note's duplicate at any severity", from: [k(1, note({ duplicate_of: "k2" })), k(2, note({ confidence: 0.6, severity: "nitpick" }))], shows: { observations: ["Problem 1 major"], places: { k1: "observation confirmed", k2: "hidden duplicate k1" } } },
     { name: "a finding only a note's severity lifted over the threshold is hidden, with the note and its duplicate", from: [k(1, { severity: "nitpick" }), k(2, like(1, note())), k(3, { confidence: 0.4, duplicate_of: "k1" })], shows: { below: 1, places: { k1: "hidden below_threshold", k2: "hidden duplicate k1", k3: "hidden duplicate k1" } } },
     { name: "a finding under the severity threshold is the duplicate of the note in its place", from: [k(1, { severity: "nitpick" }), k(2, like(1, note({ severity: "info" })))], shows: { observations: ["Problem 1 nitpick"], places: { k1: "hidden duplicate k2", k2: "observation confirmed" } } },
+    { name: "a possible issue under the severity threshold that a finding names is the finding's duplicate", from: [k(1, { duplicate_of: "k2" }), k(2, { confidence: 0.6, severity: "nitpick" })], shows: { findings: ["Problem 1 major"], verdict: "blocked", places: { k1: "finding confirmed", k2: "hidden duplicate k1" } } },
+    { name: "a possible issue under the severity threshold that another one names is that one's duplicate", from: [k(1, { confidence: 0.6, duplicate_of: "k2" }), k(2, { confidence: 0.6, severity: "nitpick" })], shows: { possible: ["Problem 1 major"], places: { k1: "possible below_floor", k2: "hidden duplicate k1" } } },
+    { name: "two possible issues in one place under the severity threshold have one trace", from: [k(1, { confidence: 0.6, severity: "nitpick" }), k(2, like(1, { confidence: 0.6, severity: "nitpick" }))], shows: { low: ["Problem 1 0.6 of 0.7"], places: { k1: "low_confidence below_floor", k2: "hidden duplicate k1" } } },
+    { name: "a finding under the severity threshold that a shown one names is hidden and counted all the same", from: [k(1, note({ duplicate_of: "k2" })), k(2, { severity: "nitpick" })], shows: { observations: ["Problem 1 major"], below: 1, places: { k1: "observation confirmed", k2: "hidden below_threshold" } } },
     { name: "a possible issue in the place of a finding under the severity threshold is hidden with it", from: [k(1, { severity: "nitpick" }), k(2, like(1, { severity: "nitpick", confidence: 0.6 }))], shows: { below: 1, places: { k1: "hidden below_threshold", k2: "hidden below_threshold" } } },
 
     // Look-alikes: one title, one file and one confidence on two lines.
@@ -341,6 +354,31 @@ describe("folding by id", () => {
     expect(r.report.findings[0]!.evidence).toEqual([{ file_path: "b.ts", line_number: 7 }]);
   });
 
+  // A verdict that rests on a line of b.ts, and the evidence that names it.
+  const rests = { relied_on: [{ file_path: "b.ts", line_number: 7 }] };
+  const raised = { evidence: [{ file_path: "b.ts", line_number: 7, quote: "code" }] };
+  const reconciled = { keep: "k1", reason: "One helper fixes both." };
+  it.each<{ name: string; list: "findings" | "possible" | "pre_existing"; from: StagedCandidate[]; notes: string[] }>([
+    { name: "a possible issue", list: "possible", from: [k(1, { confidence: 0.6 }), k(2, { confidence: 0.6, duplicate_of: "k1", ...rests }, { raised, reconciled })], notes: ["Also at line 20"] },
+    { name: "an older issue", list: "pre_existing", from: [k(1, older()), k(2, older({ duplicate_of: "k1", ...rests }), { raised, reconciled })], notes: ["Also at line 20"] },
+    { name: "a finding that names it", list: "findings", from: [k(1, { duplicate_of: "k2" }), k(2, { confidence: 0.6, ...rests }, { raised })], notes: [] },
+  ])("keeps the lines of a duplicate for $name", ({ list, from, notes }) => {
+    const { report } = assemble(from);
+    expect(report[list]).toEqual([expect.objectContaining({ title: "Problem 1", evidence: [{ file_path: "b.ts", line_number: 7 }], notes })]);
+  });
+
+  it("gives a shown one no line of a problem that is listed or hidden on its own", () => {
+    const traced = assemble([k(1, { confidence: 0.6 }), k(2, note({ confidence: 0.6, duplicate_of: "k1", ...rests }), { raised })]);
+    expect(placesOf(traced)).toEqual({ k1: "possible below_floor", k2: "low_confidence below_floor" });
+    const below = assemble([k(1, note()), k(2, { severity: "nitpick", duplicate_of: "k1", ...rests }, { raised })]);
+    expect(placesOf(below)).toEqual({ k1: "observation confirmed", k2: "hidden below_threshold" });
+    const disabled = assemble([k(1, { duplicate_of: "k2" }), k(2, rests, { raised: { ...raised, lens: "shape" } })], { config: { disabledRules: ["lens:sh*"] } });
+    expect(placesOf(disabled)).toEqual({ k1: "finding confirmed", k2: "hidden rule_disabled" });
+    for (const shown of [traced.report.possible, below.report.observations!, disabled.report.findings]) {
+      expect(shown.map((f) => [f.title, f.evidence])).toEqual([["Problem 1", undefined]]);
+    }
+  });
+
   it("names a merge of its own only where no earlier merge leads", () => {
     // k3 names k1, whose copy k2 is the one that is kept. k6 names k7, and the
     // merge of k7 into k8 brings both there.
@@ -372,7 +410,7 @@ describe("the severity a folded finding hands on", () => {
     { name: "a minor never lowers a major", from: [k(1), k(2, { severity: "minor", duplicate_of: "k1" })], findings: ["Problem 1 major"], verdict: "blocked" },
     { name: "a possible issue raises nothing", from: [k(1, { severity: "minor" }), k(2, { severity: "critical", confidence: 0.6, duplicate_of: "k1" })], findings: ["Problem 1 minor"], verdict: "passed" },
     { name: "a note raises nothing", from: [k(1, { severity: "minor" }), k(2, note({ severity: "critical", duplicate_of: "k1" }))], findings: ["Problem 1 minor"], verdict: "passed" },
-    { name: "an older problem and one of an open cause raise nothing and block nothing", from: [k(1, { severity: "minor" }), k(2, older({ severity: "critical", duplicate_of: "k1" })), k(3, open({ severity: "critical", duplicate_of: "k1" })), k(4, older()), k(5, open()), c(6, older()), c(7, open())], findings: ["Problem 1 minor"], verdict: "passed" },
+    { name: "an older problem and one of an open cause raise nothing and block nothing", from: [k(1, { severity: "minor" }), k(2, older({ severity: "critical", duplicate_of: "k1" })), k(3, open({ severity: "critical", duplicate_of: "k1" })), k(4, older()), k(5, open()), c(6, older()), c(7, open()), c(8, open(note())), c(9, older(note()))], findings: ["Problem 1 minor"], verdict: "passed" },
   ])("$name", ({ from, findings, verdict }) => {
     const { report } = assemble(from);
     expect({ findings: linesOf(report.findings), verdict: report.verdict }).toEqual({ findings, verdict });
@@ -388,13 +426,14 @@ describe("the severity a folded finding hands on", () => {
 
   it("saves a scanner's candidate this change did not cause as dropped, and a finder's not at all", () => {
     const { submission, report } = assemble([k(1, older()), k(2, open()), k(3, open(note())), c(4, older()), c(5, open()), c(6, open(note())), c(7, older({ verdict: "refuted" }))]);
-    expect(submission.findings.map((f) => f.candidate)).toEqual(["c6"]);
+    expect(submission.findings).toEqual([]);
     expect(submission.dropped).toEqual([
       { candidate: "c7", reason: "Reason 7.", file_path: "a.ts", line_number: 70 },
       { candidate: "c4", reason: "The problem was there before this change.", file_path: "a.ts", line_number: 40 },
       { candidate: "c5", reason: "It is not known whether this change caused the problem.", file_path: "a.ts", line_number: 50 },
+      { candidate: "c6", reason: "It is not known whether this change caused the problem.", file_path: "a.ts", line_number: 60 },
     ]);
-    // The report lists those two, so it does not call them dropped.
+    // The report lists those three, so it does not call them dropped.
     expect(report.dropped.map((d) => d.candidate.id)).toEqual(["c7"]);
   });
 });

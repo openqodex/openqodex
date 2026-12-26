@@ -2333,13 +2333,14 @@ function resultFindings(findings: Report["findings"], foundBy: string[][]): Resu
 // What the reviewer did with each scanner candidate, from an answer that
 // passed every check: raised (the finding's file and line) or dropped (the
 // reason and the line that shows why). A staged review's submission drops the
-// ones this change is not known to have caused: of those, a possible issue is
-// raised all the same, and the others are dropped for the reason given there.
+// ones this change is not known to have caused: of those, a possible issue or a
+// note the report shows is raised all the same, and the others are dropped for
+// the reason given there.
 function dispositionsOf(report: Report, submission: unknown, scan: ScanResult, config: Config, by: Disposition["by"] = "primary"): Disposition[] {
   const byId = new Map(scan.candidates.map((c) => [c.id, c]));
   const out = new Map<string, Disposition>();
   const { findings = [], dropped = [] } = submission as Partial<SubmissionV2>;
-  for (const f of [...findings, ...report.possible]) {
+  for (const f of [...findings, ...report.possible, ...(report.observations ?? [])]) {
     const c = f.candidate ? byId.get(f.candidate) : undefined;
     if (c && !out.has(c.id)) out.set(c.id, { candidate: c.id, token: c.token, file: c.filePath, line: c.lineStart, outcome: "raised", reason: null, cited: { file: f.file_path, line: f.line_number }, by });
   }

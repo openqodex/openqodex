@@ -51,27 +51,35 @@ const verifySchema = z.object({ version: z.literal("verify-1"), change_id: z.str
 const sameChange = (id: string, change: Change) => id === change.id || id === change.shortId;
 const shapeErrors = (error: z.ZodError) => error.issues.map((e) => `${e.path.join(".")}: ${e.message}`.replace(/\s*\n\s*/g, " "));
 
+// The lines this change took out of a file within two of an old line, each with
+// the number it had. Null when they are too long to check.
+function removedNear(path: string, line: number, change: Change): { line: number; text: string }[] | null {
+  const now = diffEntry(change, path)?.path ?? change.files.find((f) => f.oldPath === path)?.path;
+  let oldLine = 0;
+  const removed: { line: number; text: string }[] = [];
+  let skipped = false;
+  for (const hunk of now ? diffHunks(change, now, { start: Math.max(1, line - 2), end: line + 2, side: "old" }, 512 * 1024, { onLimit: () => { skipped = true; } }) : []) for (const row of hunk.split("\n")) {
+    const header = /^@@ -(\d+)(?:,\d+)? \+\d+(?:,\d+)? @@/.exec(row);
+    if (header) { oldLine = Number(header[1]); continue; }
+    if (oldLine === 0) continue;
+    if (row.startsWith("-")) {
+      if (Math.abs(oldLine - line) <= 2) removed.push({ line: oldLine, text: row.slice(1) });
+      oldLine++;
+    } else if (row.startsWith(" ")) oldLine++;
+    else if (!row.startsWith("+") && !row.startsWith("\\")) oldLine = 0;
+  }
+  return skipped ? null : removed;
+}
+const holdsQuote = (rows: readonly { text: string }[], quote: string): boolean => normal(rows.map((row) => row.text).join(" ")).includes(quote);
+
 export function checkEvidence(c: EvidenceCitation, snapshotText: SnapshotText, change: Change): string | null {
   const at = `${c.file_path}:${c.line_number}${c.removed ? " (removed)" : ""}`.replace(/[\r\n]/g, " ");
   const quote = normal(c.quote);
   if (quote === "") return `evidence ${at}: the quote is empty`;
   if (c.removed) {
-    const path = diffEntry(change, c.file_path)?.path ?? change.files.find((f) => f.oldPath === c.file_path)?.path;
-    let oldLine = 0;
-    const removed: string[] = [];
-    let skipped = false;
-    for (const hunk of path ? diffHunks(change, path, { start: Math.max(1, c.line_number - 2), end: c.line_number + 2, side: "old" }, 512 * 1024, { onLimit: () => { skipped = true; } }) : []) for (const row of hunk.split("\n")) {
-      const header = /^@@ -(\d+)(?:,\d+)? \+\d+(?:,\d+)? @@/.exec(row);
-      if (header) { oldLine = Number(header[1]); continue; }
-      if (oldLine === 0) continue;
-      if (row.startsWith("-")) {
-        if (Math.abs(oldLine - c.line_number) <= 2) removed.push(row.slice(1));
-        oldLine++;
-      } else if (row.startsWith(" ")) oldLine++;
-      else if (!row.startsWith("+") && !row.startsWith("\\")) oldLine = 0;
-    }
-    if (skipped) return `evidence ${at}: the removed lines cannot be checked within the 512 KB byte budget; cite evidence from another line`;
-    return normal(removed.join(" ")).includes(quote) ? null : `evidence ${at}: the quote is not in the removed lines of this file's diff`;
+    const removed = removedNear(c.file_path, c.line_number, change);
+    if (removed === null) return `evidence ${at}: the removed lines cannot be checked within the 512 KB byte budget; cite evidence from another line`;
+    return holdsQuote(removed, quote) ? null : `evidence ${at}: the quote is not in the removed lines of this file's diff`;
   }
   const from = Math.max(1, c.line_number - 2);
   const to = c.line_number + 2;
@@ -869,8 +877,16 @@ function isOldVersionOf({ file, start, end }: CodePlace, e: NonNullable<VerifyVe
   const cite = { file_path: withoutDot(e.file_path), line_number: e.line_number, quote: e.quote };
   if (checkEvidence({ ...cite, removed: true }, snapshotText, change) !== null) return false;
   const names = [file, change.files.find((f) => f.path === file)?.oldPath];
-  // A quote may be two lines off its number.
-  if (names.includes(cite.file_path) && diffIndex(change, file)?.replacements.some((r) => r.start <= end && start <= r.end && cite.line_number >= r.oldStart - 2 && cite.line_number <= r.oldEnd + 2)) return true;
+  if (names.includes(cite.file_path)) {
+    // A quote may be two lines off its number, and another edit may be as near.
+    // So its words say which removed line it is, a whole line before a part of
+    // one, and that line has to be of an edit at the place.
+    const quote = normal(e.quote);
+    const near = removedNear(cite.file_path, cite.line_number, change) ?? [];
+    const whole = near.filter((row) => normal(row.text) === quote);
+    const edits = diffIndex(change, file)?.replacements.filter((r) => r.start <= end && start <= r.end) ?? [];
+    if (holdsQuote((whole.length > 0 ? whole : near).filter((row) => edits.some((r) => r.oldStart <= row.line && row.line <= r.oldEnd)), quote)) return true;
+  }
   // A line that any file can have, as `return null;`, does not show a move. No
   // finding spans more than 200 lines.
   return isSubstantiveQuote(e.quote) && quoteLines(snapshotText, file, start, Math.min(end, start + 199)).rows.some((row) => row !== null && normal(row) === normal(e.quote));
@@ -910,9 +926,10 @@ function symbolOf(c: FindCandidate, impact: ImpactSummary): ImpactSymbol | undef
   return around.sort((a, b) => a.endLine - a.startLine - (b.endLine - b.startLine))[0] ?? known.find((s) => s.snapshot === "base" && words.has(s.name));
 }
 
-// The calls to a function that the verdict names no line of: neither the call
-// nor another line of the caller. Only a call the graph bound counts, never a
-// place that mentions the name, and a test's call only when the code is a test.
+// The calls to a function that the verdict does not account for, each by itself:
+// it names neither the call nor a line of the caller that makes no such call, as
+// a guard before it. Only a call the graph bound counts, never a place that
+// mentions the name, and a test's call only when the code is a test.
 function callsNotNamed(v: VerifyVerdict, symbol: ImpactSymbol, impact: ImpactSummary): string[] {
   const inSymbol = (n: { file_path: string; line_number: number }) =>
     withoutDot(n.file_path) === symbol.file && symbol.startLine <= n.line_number && n.line_number <= symbol.endLine;
@@ -923,20 +940,20 @@ function callsNotNamed(v: VerifyVerdict, symbol: ImpactSymbol, impact: ImpactSum
   ];
   const callers = new Map(impact.symbols.map((s) => [s.id, s]));
   const calls = impact.callers.flatMap(({ seed, edges: [edge, further] }) => (seed === symbol.id && !further && edge.kind === "calls" ? [edge] : []));
+  // Of any caller: a call in a function inside another lies in both.
+  const isCall = (n: (typeof named)[number]) => calls.some(({ sites }) => sites.some((site) => site.file === withoutDot(n.file_path) && site.line === n.line_number));
   return [...new Set(calls.flatMap(({ from, sites }) => {
     const caller = callers.get(from);
-    const covers = (n: (typeof named)[number]) =>
-      sites.some(
-        (site) =>
-          site.file === withoutDot(n.file_path) &&
-          (site.line === n.line_number ||
-            (caller !== undefined &&
-              caller.kind !== "file" &&
-              !inSymbol(n) &&
-              caller.startLine <= n.line_number &&
-              caller.endLine >= n.line_number)),
-      );
-    return named.some(covers) ? [] : sites.filter((site) => !isTestFile(site.file) || isTestFile(symbol.file)).map((site) => `${site.file}:${site.line}`);
+    const covers = (site: (typeof sites)[number], n: (typeof named)[number]) =>
+      site.file === withoutDot(n.file_path) &&
+      (site.line === n.line_number ||
+        (caller !== undefined &&
+          caller.kind !== "file" &&
+          !inSymbol(n) &&
+          !isCall(n) &&
+          caller.startLine <= n.line_number &&
+          caller.endLine >= n.line_number));
+    return sites.filter((site) => !named.some((n) => covers(site, n)) && (!isTestFile(site.file) || isTestFile(symbol.file))).map((site) => `${site.file}:${site.line}`);
   }))];
 }
 
@@ -1016,6 +1033,9 @@ export function checkVerifyAnswer(value: unknown, batch: VerifyBatch, change: Ch
     if (c?.kind === "scanner" && v.verdict === "refuted") {
       errors.push(...proseErrors(`${at}.reason`, v.reason, null));
       notes.push(...lengthNotes(`${at}.reason`, v.reason, 2));
+      // A finder's becomes an open question below. This one cannot, so it goes
+      // back instead of being dropped.
+      if (v.only_implementation && !hasCheckedRepoInstructionsCitation(v, instructionContext)) errors.push(`${at}.only_implementation: the one implementation or caller you opened does not refute a scanner candidate. Confirm it if the defect holds, or check the other implementations and callers and leave \`only_implementation\` out`);
     }
     if (v.line_end !== undefined && v.line_end < v.line_number) errors.push(`${at}.line_end: it is before line_number`);
     if (v.duplicate_of) {
@@ -1055,14 +1075,19 @@ export function checkVerifyAnswer(value: unknown, batch: VerifyBatch, change: Ch
         v.cause_evidence = undefined;
       }
     } else if (quoteError !== null) v.cause_evidence = undefined;
-    // A refutation of a finder's candidate stands on a rule the owners wrote, on
-    // the old version of its code, or on a checked line of the snapshot that
-    // leaves no question open. Any other becomes unresolved instead of silently
-    // deleting the candidate.
-    if (c?.kind === "finder" && v.verdict === "refuted" && !isDeclaredDesign && !v.duplicate_of && v.cause !== "already_there" && !hasCheckedRepoInstructionsCitation(v, instructionContext)) {
+    // A refutation of a finder's candidate stands on a rule the owners wrote, or
+    // on a checked line of the snapshot that leaves no question open. That the
+    // old code had the defect too disproves nothing. Any other refutation becomes
+    // unresolved instead of silently deleting the candidate.
+    if (c?.kind === "finder" && v.verdict === "refuted" && !isDeclaredDesign && !v.duplicate_of && !hasCheckedRepoInstructionsCitation(v, instructionContext)) {
       const open = openRefutation(v, c.candidate, impact);
       if (open !== null) v.reason = `${open}: ${v.reason}`;
       if (open !== null || !hasCheckedRefutationCitation(v, c, snapshotText, change, instructionContext)) v.verdict = "unresolved";
+    }
+    // Only a real defect can be an older one, and nobody has settled this one.
+    if (v.verdict === "unresolved" && v.cause === "already_there") {
+      v.cause = undefined;
+      v.cause_evidence = undefined;
     }
     if (v.verdict === "confirmed") {
       for (const field of ["title", "problem", "consequence", "fix"] as const) {
