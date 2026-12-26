@@ -722,8 +722,10 @@ export function requiredCandidates(scan: ScanResult, config: Config): Candidate[
 
 // `required`: the candidates that need a disposition (requiredCandidates);
 // `disposed`: how many of them have exactly one. `notes`: the length notes
-// (lengthNotes) of a rejected answer, never a reason to reject it.
-export type SubmissionCheck = { ok: true; report: Report; required: number; disposed: number } | { ok: false; errors: string[]; notes: string[]; required: number; disposed: number };
+// (lengthNotes) of a rejected answer, never a reason to reject it. `hidden`:
+// the findings `report.below_threshold` counts, for a merge with another
+// reviewer's report. Their text belongs in no report and no saved file.
+export type SubmissionCheck = { ok: true; report: Report; hidden: ReportFinding[]; required: number; disposed: number } | { ok: false; errors: string[]; notes: string[]; required: number; disposed: number };
 
 // Checks a version 2 submission with no model and returns every rejection at
 // once, numbered, so the reviewer can fix them all in one round; or the
@@ -893,6 +895,7 @@ export function checkSubmission(args: {
   const deduped = dedup(findings, same);
   const own = ownIds(scan);
   const kept = deduped.filter((f) => shown(f, config, own));
+  const hidden = deduped.filter((f) => !shown(f, config, own));
   // The exact key of a finding as submitted, as in finalizeReview.
   const parts = new Map<ReportFinding, ReportFinding[]>();
   const keptPossible = uncounted(dedup(uncounted(possible, findings, keptApart), same, parts), kept, same, parts).filter((f) => {
@@ -908,9 +911,8 @@ export function checkSubmission(args: {
   // below_threshold instead of surfacing as observations.
   const uncountedObs = uncounted(dedup(observations, same), [...deduped, ...keptPossible], same);
   const visibleObs: ReportFinding[] = [];
-  let hiddenObs = 0;
   for (const obs of uncountedObs) {
-    if (isScannerOrigin(obs) && !obs.rule && !shown(obs, config, own)) hiddenObs++;
+    if (isScannerOrigin(obs) && !obs.rule && !shown(obs, config, own)) hidden.push(obs);
     else visibleObs.push(obs);
   }
   const ranked = visibleObs
@@ -927,7 +929,7 @@ export function checkSubmission(args: {
     summary: sub.summary,
     findings: kept,
     possible: keptPossible,
-    below_threshold: deduped.length - kept.length + hiddenObs,
+    below_threshold: hidden.length,
     outside_change: outsideFromScan(scan, change),
     low_confidence: lowConfidence,
     not_reviewed: [],
@@ -947,7 +949,7 @@ export function checkSubmission(args: {
     const two = parts.get(f);
     if (two) possibleParts.set(out.possible[i]!, redactAll(two, clean));
   });
-  return { ok: true, report: out, required: live.length, disposed };
+  return { ok: true, report: out, hidden: redactAll(hidden, clean), required: live.length, disposed };
 }
 
 // What each scanner's findings are about, for a scan-only report.
@@ -981,7 +983,8 @@ export function outsideFromScan(scan: ScanResult, change: Change): ReportFinding
   }));
 }
 
-function candidateFinding(c: Candidate): ReportFinding {
+// A scanner's hit as a finding no reviewer raised.
+export function candidateFinding(c: Candidate): ReportFinding {
   return {
     origin: "scanner",
     severity: c.reviewSeverity,

@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
-import { FINDER_CONFIDENCE_FLOOR, GLOBAL_CONFIDENCE_FLOOR, hunkFragmentLabel, isScannerOrigin, matchesGlob, oldPathOf, redactByFingerprint, redactSecrets, VERIFY_BATCH_SIZE, verifyPartDistance, hunksBlock, checkSubmission, findingKey, modelCoverage, leftSnapshot, readCoverage, requiredCandidates, severityRank, stagedDiffCache } from "@openqodex/core";
+import { FINDER_CONFIDENCE_FLOOR, GLOBAL_CONFIDENCE_FLOOR, hunkFragmentLabel, isScannerOrigin, matchesGlob, oldPathOf, redactByFingerprint, redactSecrets, VERIFY_BATCH_SIZE, verifyPartDistance, hunksBlock, candidateFinding, checkSubmission, findingKey, modelCoverage, leftSnapshot, readCoverage, requiredCandidates, severityRank, stagedDiffCache } from "@openqodex/core";
 import type { Candidate, Change, Config, FindAnswer, FindCandidate, FindPass, FindPrior, FindingV2, Hunk, HunkRef, InstructionFile, Report, ReportFinding, ReviewerSessionRecord, ReviewerUsage, ReviewUnit, RunManifest, ScanResult, SelectedLens, SubmissionV2, TraceEntry, VerifyAnswer, VerifyBatch, VerifyCandidate, VerifyVerdict } from "@openqodex/core";
 import { MAX_CORRECTIONS, converse, deliverRanges, parseAnswer } from "./conversation.js";
 import { SILENCE_TIMED_OUT, TIMED_OUT } from "./agents/driver.js";
@@ -388,6 +388,9 @@ export type StagedArgs = {
 };
 export type StagedResult = {
   report: Report;
+  // What `report.below_threshold` counts, for a merge with another reviewer's
+  // report. One with origin "scanner" is a hit no verifier could check.
+  hidden: ReportFinding[];
   submission: SubmissionV2;
   sessions: StagedSessionRecord[];
   trace: TraceEntry[];
@@ -2177,6 +2180,7 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
     }
     if (!built.checked.ok) throw new Error(`staged assembly could not be checked: ${built.checked.errors.join("; ")}`);
     const report = built.checked.report;
+    let hidden = built.checked.hidden;
     const shownKeys = new Set(report.findings.map(findingKey));
     const keyOf = (item: typeof built.items[number]) => findingKey({ ...item.finding, line_end: item.finding.line_end ?? item.finding.line_number, candidate: item.finding.candidate ?? null });
     const lowConfidenceOf = (f: FindingV2) => {
@@ -2268,7 +2272,7 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
       const key = findingKey(f);
       if (duplicateKeys.has(key)) return [];
       const severity = raised.get(key) ?? countedSeverity.get(key);
-      if (severity && severityRank(severity) < severityRank(f.severity) && !listed(severity)) { report.below_threshold++; return []; }
+      if (severity && severityRank(severity) < severityRank(f.severity) && !listed(severity)) { hidden.push({ ...f, severity }); return []; }
       const entry = { ...f, ...(severity ? { severity } : {}) };
       if (observationKeys.has(key)) { if (!supersededKeys.has(key)) observations.push(entry); return []; }
       return [entry];
@@ -2281,7 +2285,8 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
       if (!observations.some((o) => findingKey(o) === key)) observations.push({ ...f });
     }
     observations.sort((a, b) => severityRank(b.severity) - severityRank(a.severity) || (b.confidence ?? 0) - (a.confidence ?? 0));
-    report.below_threshold = Math.max(0, report.below_threshold - observations.filter((o) => !shownKeys.has(findingKey(o))).length);
+    const observed = new Set(observations.map(findingKey));
+    hidden = hidden.filter((f) => !observed.has(findingKey(f)));
     report.observations = observations.slice(0, 12);
     report.observations_omitted = Math.max(0, observations.length - 12);
     // A shown member owns its whole duplicate chain, in either direction.
@@ -2409,13 +2414,14 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
       if (isolatedStuckScanners.has(c.id)) {
         if (!listed(c.reviewSeverity)) {
           hiddenIsolatedScanners.add(c.id);
-          report.below_threshold++;
+          hidden.push(candidateFinding(c));
           continue;
         }
         notes.push(`Unchecked scanner candidate ${c.id} (${c.filePath}:${c.lineStart}): the verifier exhausted its correction rounds.`);
       }
       report.not_reviewed.push(c);
     }
+    report.below_threshold = hidden.length;
     const unresolvedPossibleIds = new Set<string>();
     const allVerdictsById = new Map(verified.flatMap((o) => o.answer.verdicts.map((v) => [v.id, v] as const)));
     for (const c of allCandidates) {
@@ -2615,7 +2621,7 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
     for (const unit of units) if (unit.digest && digested.has(unit.id)) {
       (report.notes ??= []).push(`structural summary coverage (${unit.digest.kind}): ${unit.hunks.filter((h) => unit.digest!.processed.includes(h.id)).map((h) => `${h.path}:${h.start}-${h.end}`).join(", ")}`);
     }
-    return { report, submission, sessions, trace, usage: { calls, totals: usageTotals(calls) }, rounds, verdicts, missing: [...new Set(missing)], causes, required: requiredCandidates(scan, config).length, disposed: requiredCandidates(scan, config).filter((c) => !unverified.has(c.id)).length, isolatedUnchecked: isolatedStuckScanners.size, obligations: hunks, briefCarried: sent.flatMap((r) => r.briefCarried), digestCarried: sent.flatMap((r) => r.digestCarried), delivered: sent.flatMap((r) => r.talk.carried.slice(0, Math.max(0, (r.session.sentRounds ?? r.talk.rounds) - 1)).flat()),
+    return { report, hidden, submission, sessions, trace, usage: { calls, totals: usageTotals(calls) }, rounds, verdicts, missing: [...new Set(missing)], causes, required: requiredCandidates(scan, config).length, disposed: requiredCandidates(scan, config).filter((c) => !unverified.has(c.id)).length, isolatedUnchecked: isolatedStuckScanners.size, obligations: hunks, briefCarried: sent.flatMap((r) => r.briefCarried), digestCarried: sent.flatMap((r) => r.digestCarried), delivered: sent.flatMap((r) => r.talk.carried.slice(0, Math.max(0, (r.session.sentRounds ?? r.talk.rounds) - 1)).flat()),
       answered: findings.length > 0 || verified.length > 0,
       finishedUnits: [...finished],
       unverifiedFiles: [...new Set(allCandidates.filter((c) => unverified.has(c.id) && !isolatedStuckScanners.has(c.id)).flatMap((c) => [candidateFile(c), ...(c.kind === "finder" ? units.filter((u) => c.foundBy.some((role) => role.startsWith(`finder:${u.id}:`))).flatMap((u) => [...u.files, ...u.hunks.map((h) => h.path)]) : [])]))] };
