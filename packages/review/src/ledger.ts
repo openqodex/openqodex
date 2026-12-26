@@ -75,8 +75,8 @@ export function createRunLedger(args: { read: FragmentRead; secrets: string[]; f
       for (const v of answer.verdicts) {
         // The staged review writes the reconciler's merges into the verdicts.
         const own = v.duplicate_of && !reconcilerMerges.some((m) => m.drop === v.id && m.keep === v.duplicate_of) ? v.duplicate_of : null;
-        const verdict = { verdict: v.verdict, severity: v.severity, confidence: v.confidence, tier: v.tier, duplicate_of: own, reason: clean(v.reason) };
-        const fingerprint = JSON.stringify({ ...verdict, category: v.category, title: v.title, problem: v.problem, consequence: v.consequence, fix: v.fix, suggested_change: v.suggested_change, file_path: v.file_path, line_number: v.line_number, line_end: v.line_end, rule: v.rule, relied_on: v.relied_on });
+        const verdict = { verdict: v.verdict, severity: v.severity, confidence: v.confidence, tier: v.tier, duplicate_of: own, reason: clean(v.reason), ...(v.cause ? { cause: v.cause } : {}) };
+        const fingerprint = JSON.stringify({ ...verdict, category: v.category, title: v.title, problem: v.problem, consequence: v.consequence, fix: v.fix, suggested_change: v.suggested_change, file_path: v.file_path, line_number: v.line_number, line_end: v.line_end, rule: v.rule, relied_on: v.relied_on, cause_evidence: v.cause_evidence });
         if (said.get(v.id) === fingerprint) continue;
         said.set(v.id, fingerprint);
         entries.push({ at: "verdict", id: v.id, session, ...verdict });

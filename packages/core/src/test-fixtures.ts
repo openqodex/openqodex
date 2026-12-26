@@ -211,7 +211,12 @@ export function contradictions(said: { report: Report; verdicts: readonly Verdic
   const low = [...ending("finder", "low_confidence"), ...ending("scanner", "low_confidence"), ...ending("finder", "not_verified")];
   same("low_confidence", report.low_confidence.length, low.length + said.rejected);
   same("not_reviewed", report.not_reviewed.map((c) => c.id).sort(), ending("scanner", "not_verified"));
-  same("dropped", report.dropped.map((d) => d.candidate.id).sort(), ending("scanner", "hidden", "refuted"));
+  // Older than the change: a disproved one is dropped like any other, and of
+  // the confirmed ones each problem is listed once.
+  const older = (kind: VerdictRecord["kind"], verdict: VerdictRecord["verdict"]) => verdicts.filter((v) => v.kind === kind && v.verdict === verdict && placeOf.get(v.id)?.rule === "already_there" && !placeOf.get(v.id)?.folded_into).map((v) => v.id);
+  same("dropped", report.dropped.map((d) => d.candidate.id).sort(), [...ending("scanner", "hidden", "refuted"), ...older("scanner", "refuted")].sort());
+  same("pre_existing from scanners", (report.pre_existing ?? []).flatMap((f) => f.candidate ?? []).sort(), older("scanner", "confirmed").sort());
+  same("pre_existing from finders", (report.pre_existing ?? []).filter((f) => f.candidate === null).length, older("finder", "confirmed").length);
   same("observations left out", (report.observations_omitted ?? 0) > 0, [...ending("finder", "hidden", "observation_omitted"), ...ending("scanner", "hidden", "observation_omitted")].length > 0);
   for (const { id, folded_into: into } of placements) {
     if (!into) continue;

@@ -17,11 +17,22 @@
 //     round, or misses the correction an assembly session made.
 // 12. The receipt omits usage/duration for a completed review, or prints null
 //     or $NaN when tokens or cost are unknown.
+// 13. A default text output prints a note or an older issue in full, so what
+//     blocks is lost among what does not, or leaves one out without a count.
+// 14. A count line says "1 style notes", or stands there about nothing.
+// 15. A possible issue stands before a finding or after the notes, is folded
+//     away, or comes without the question that is still open about it.
+// 16. report.json or report.html loses part of a note or an older issue, or
+//     SARIF lists an older issue as a result of this change.
+// 17. A number names one item in report.html and another in the findings
+//     command, or an older issue has no number there.
+// 18. An older issue changes the verdict line, or a report without any says
+//     something about them.
 import { describe, expect, it } from "vitest";
 import { DISABLED_REASON } from "../config.js";
 import { finalizeReview, scanReport } from "../finalize.js";
 import { SECRET, finding, makeChange, makeConfig, makeManifest, makeScan, makeSubmission } from "../test-fixtures.js";
-import type { CompletionRecord, Config, ImpactSummary, ModelCompletionRecord, Report, ReviewerSessionRecord } from "../types.js";
+import type { CompletionRecord, Config, ImpactSummary, ModelCompletionRecord, Report, ReportFinding, ReviewerSessionRecord } from "../types.js";
 import { renderHtml, renderJson, renderMarkdown, renderSarif, renderTerminal } from "./index.js";
 import { renderFindingDetails, renderReceipt, renderReview } from "./review.js";
 
@@ -347,28 +358,101 @@ describe("verdict scanner coverage", () => {
   });
 });
 
-// Failure cases: formats omit possible items, reorder sections or reuse numbers.
-it("prints possible issues after observations in every format and numbers them in receipts and details", () => {
-  const report = review();
-  report.observations = [{ ...report.findings[0]!, title: "Observation item" }];
-  report.possible = [{ ...report.findings[0]!, title: "Possible item", confidence: 0.55 }];
-  for (const output of [renderTerminal(report, { color: false }), renderMarkdown(report), renderHtml({ report, display: null }), renderReview(report, { format: "terminal", color: false }), renderReview(report, { format: "markdown" })]) {
-    expect(output).toContain("Possible issues");
-    expect(output.indexOf("Observation item")).toBeLessThan(output.indexOf("Possible item"));
-  }
-  expect(JSON.parse(renderJson(report)).possible).toHaveLength(1);
-  const receipt = renderReceipt(report, { html: "report.html", md: "report.md" });
-  expect(receipt).toContain("Not counted, number 2: 1 observation.");
-  expect(receipt).toContain("Not counted, number 3: 1 possible issue.");
-  const details = renderFindingDetails(report, [3]);
-  expect(details).toContain("Possible issues (1), not counted");
-  expect(details).toContain("3. Critical security: Possible item");
-  const html = renderHtml({ report, display: null });
-  expect(html).toContain('id="f3"');
-  expect(html).toContain('id="possible"');
-  const notes = JSON.parse(renderSarif(report)).runs[0].results;
-  expect(notes.map((f: { level: string }) => f.level)).toEqual(["error", "note", "note"]);
-  expect(notes[2].properties["openqodex.tier"]).toBe("possible");
+describe("what a review prints besides its findings", () => {
+  const item = (title: string, over: Partial<ReportFinding> = {}): ReportFinding => ({ ...review().findings[0]!, title, problem: `${title} problem.`, fix: `${title} fix.`, notes: [], ...over });
+  const QUESTION = "verifier could not disprove or confirm: Does setup run first?";
+  const full = (over: Partial<Report> = {}): Report => ({
+    ...review(),
+    findings: [item("Real item")],
+    observations: [item("Style item")],
+    possible: [item("Open item", { notes: [QUESTION] })],
+    pre_existing: [item("Older item"), item("Oldest item")],
+    ...over,
+  });
+  // The outputs a developer reads by default: the receipt, the text and
+  // report.md of a completed review, and those of a report with no record.
+  const TEXTS: [string, (r: Report) => string][] = [
+    ["receipt", (r) => renderReceipt(r, { html: "report.html", md: "report.md" })],
+    ["terminal review", (r) => renderReview(r, { format: "terminal" })],
+    ["markdown review", (r) => renderReview(r, { format: "markdown" })],
+    ["terminal", (r) => renderTerminal(r, { color: false })],
+    ["markdown", renderMarkdown],
+  ];
+
+  it.each(TEXTS)("13, 15, 18. the %s shows findings, then possible issues with their question, then counts", (_name, render) => {
+    const out = render(full());
+    const order = ["Real item", "Open item", "Notes: 1 style note (details in report.json)", "Pre-existing: 2 older issues on touched lines (details in report.json)"].map((part) => out.indexOf(part));
+    expect(order[0]).toBeGreaterThan(-1);
+    expect(order).toEqual([...order].sort((a, b) => a - b));
+    expect(out).toContain("Does setup run first?");
+    for (const counted of ["Style item", "Older item", "Oldest item"]) expect(out).not.toContain(counted);
+    expect(out.split("\n")[0]).toBe(render(full({ observations: [], possible: [], pre_existing: [] })).split("\n")[0]);
+  });
+
+  it.each(TEXTS)("14. the %s counts one, several and none", (_name, render) => {
+    const lines = (notes: number, older: number) => {
+      const some = (n: number) => Array.from({ length: n }, (_, i) => item(`Item ${i + 1}`));
+      return render(full({ observations: some(notes), pre_existing: some(older) })).split("\n").filter((line) => /^(Notes|Pre-existing):/.test(line));
+    };
+    expect(lines(1, 1)).toEqual(["Notes: 1 style note (details in report.json)", "Pre-existing: 1 older issue on touched lines (details in report.json)"]);
+    expect(lines(3, 2)).toEqual(["Notes: 3 style notes (details in report.json)", "Pre-existing: 2 older issues on touched lines (details in report.json)"]);
+    expect(lines(0, 0)).toEqual([]);
+  });
+
+  // A possible issue no verifier asked about: the reviewer was under the floor.
+  const unsure = () => item("Unsure item", { severity: "minor", category: "bug", confidence: 0.55, notes: ["Fixed in 2.0."] });
+  it.each(TEXTS)("15. the %s says what is open about an issue the reviewer was not sure of", (_name, render) => {
+    const out = render(full({ possible: [unsure()] }));
+    expect(out).toContain("Is this a real problem? The reviewer was not sure");
+    expect(out).toContain("confidence 0.55");
+  });
+  it("15. the receipt gives each possible issue its number, place and question", () => {
+    const out = renderReceipt(full({ possible: [item("Open item", { notes: ["Fixed in 2.0.", QUESTION] }), unsure()] }), { html: "report.html", md: "report.md" });
+    expect(out).toContain([
+      "Not counted, numbers 3 to 4: 2 possible issues.",
+      " 3  critical security  Open item",
+      "                       app/search.py:14",
+      `                       Open question: ${QUESTION}`,
+      " 4  minor bug          Unsure item",
+      "                       app/search.py:14",
+      "                       Open question: Is this a real problem? The reviewer was not sure (confidence 0.55).",
+      "Notes: 1 style note (details in report.json)",
+    ].join("\n"));
+  });
+  it.each(TEXTS.filter(([name]) => name.startsWith("markdown")))("15. the %s does not fold a possible issue away", (_name, render) => {
+    const before = render(full()).split("Open item")[0]!;
+    expect(before.split("<details>")).toHaveLength(before.split("</details>").length);
+  });
+
+  it("16. report.json and report.html keep every note and older issue in full, and SARIF lists no older issue", () => {
+    const report = full();
+    expect(JSON.parse(renderJson(report))).toEqual(report);
+    const html = renderHtml({ report, display: null });
+    for (const title of ["Style item", "Open item", "Older item", "Oldest item"]) for (const kept of [title, `${title} problem.`, `${title} fix.`]) expect(html).toContain(kept);
+    const results = JSON.parse(renderSarif(report)).runs[0].results as { level: string; message: { text: string }; properties: Record<string, unknown> }[];
+    expect(results.map((r) => [r.message.text.split(":")[0], r.level, r.properties["openqodex.tier"]])).toEqual([["Real item", "error", undefined], ["Style item", "note", "observation"], ["Open item", "note", "possible"]]);
+  });
+
+  it("17. a number names the same item in report.html and in the findings command", () => {
+    const report = full();
+    const html = renderHtml({ report, display: null });
+    for (const [i, title] of ["Real item", "Style item", "Open item", "Older item", "Oldest item"].entries()) {
+      const card = html.split(`id="f${i + 1}"`)[1]!.split("</details>")[0]!;
+      expect(card).toContain(title);
+      expect(renderFindingDetails(report, [i + 1])).toContain(`${i + 1}. Critical security: ${title}\n`);
+    }
+    expect(renderFindingDetails(report, [3])).toContain("Possible issues (1), not counted");
+    expect(renderFindingDetails(report, [4, 5]).split("Pre-existing issues (2), not counted")).toHaveLength(2);
+    expect(html).toContain('id="possible"');
+    expect(html).toContain('id="pre-existing"');
+  });
+
+  it.each<[string, (r: Report) => string]>([...TEXTS, ["sarif", renderSarif], ["html", (r) => renderHtml({ report: r, display: null })]])("18. the %s of a report without older issues says nothing about them", (_name, render) => {
+    const { pre_existing: _older, ...before } = full();
+    const out = render(before);
+    expect(out).toBe(render({ ...before, pre_existing: [] }));
+    expect(out).not.toMatch(/pre-existing|older issue/i);
+  });
 });
 it("renders reports without possible exactly as reports with an empty list", () => {
   const report = review();

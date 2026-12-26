@@ -24,9 +24,31 @@ export function orderPossible(report: Report): ReportFinding[] {
   return orderFindings(report.possible ?? []);
 }
 
+export function orderPreExisting(report: Report): ReportFinding[] {
+  return orderFindings(report.pre_existing ?? []);
+}
+
+// What is still open about a possible issue: the verifier's own words, which a
+// staged review keeps as a note, or that the reviewer was under the floor.
+export function openQuestion(f: ReportFinding): string {
+  return f.notes.find((note) => note.startsWith("verifier could not")) ?? `Is this a real problem? The reviewer was not sure (confidence ${f.confidence}).`;
+}
+
 export function observationsOmittedLine(report: Report): string | null {
   const omitted = report.observations_omitted ?? 0;
   return omitted > 0 ? `${plural(omitted, "more observation was", "more observations were")} left out.` : null;
+}
+
+// What a text output says of the items it only counts: one line for the notes
+// and one for the older issues, and none about nothing.
+export function countLines(report: Report): string[] {
+  const notes = report.observations?.length ?? 0;
+  const older = report.pre_existing?.length ?? 0;
+  const said = [notes > 0 ? `${plural(notes, "style note", "style notes")} (details in report.json)` : null, observationsOmittedLine(report)].filter((part) => part !== null);
+  return [
+    ...(said.length > 0 ? [`Notes: ${said.join(". ")}`] : []),
+    ...(older > 0 ? [`Pre-existing: ${plural(older, "older issue", "older issues")} on touched lines (details in report.json)`] : []),
+  ];
 }
 
 // What report.json `review_mode` says, after "Review mode: ", or null for a

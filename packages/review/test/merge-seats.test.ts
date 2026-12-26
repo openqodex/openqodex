@@ -21,6 +21,8 @@
 //     are two defects.
 // 13. A note every seat carries (a part of the change, a coverage line) is
 //     listed once per seat.
+// 14. An older issue a seat found is lost, listed twice or counted, or stands
+//     beside the finding another seat made of the same defect.
 import { DEFAULT_CONFIG } from "@openqodex/core";
 import type { Candidate, Report, ReportFinding, Severity } from "@openqodex/core";
 import { describe, expect, it } from "vitest";
@@ -238,6 +240,35 @@ describe("mergeSeats: the combination table", () => {
     const a = seat(1, "A", { findings: [finding({ title: "F", line_number: 10, line_end: 20 }), finding({ title: "X", file_path: "src/x.ts" })], dropped: [{ candidate: candidate("C2"), reason: "r" }] });
     const b = seat(2, "B", { findings: [finding({ title: "G", line_number: 15, line_end: 25, severity: "major" }), finding({ candidate: "C2", file_path: "src/c.ts" })] });
     expect(mergeSeats([b, a], { config, base: report() })).toEqual(mergeSeats([a, b], { config, base: report() }));
+  });
+});
+
+describe("mergeSeats: the issues that are older than the change", () => {
+  const old = (over: Partial<ReportFinding> = {}) => finding({ severity: "critical", title: "Old gap", line_number: 40, line_end: 40, ...over });
+
+  it("14. lists one two seats found once, with both names, the most severe first, and never counts it", () => {
+    const m = merge(seat(1, "A", { pre_existing: [old()] }), seat(2, "B", { pre_existing: [old({ severity: "minor", title: "Small gap", file_path: "src/b.ts" }), old()] }));
+    expect(m.report.pre_existing!.map((f) => [f.title, f.found_by])).toEqual([["Old gap", ["A", "B"]], ["Small gap", ["B"]]]);
+    expect([m.report.verdict, m.report.findings, m.report.possible]).toEqual(["passed", [], []]);
+  });
+
+  it("14. keeps the finding of the seat that says this change caused it, and no second entry", () => {
+    const m = merge(seat(1, "A", { pre_existing: [old()] }), seat(2, "B", { findings: [old()] }));
+    expect(m.report.findings.map((f) => f.title)).toEqual(["Old gap"]);
+    expect(m.report.verdict).toBe("blocked");
+    expect(m.report).not.toHaveProperty("pre_existing");
+  });
+
+  it("14. says who called a scanner candidate older when the other seat dropped it", () => {
+    const c = candidate("C1");
+    const m = merge(seat(1, "A", { pre_existing: [old({ candidate: "C1" })] }), seat(2, "B", { dropped: [{ candidate: c, reason: "not reachable" }] }));
+    expect(m.report.dropped).toEqual([]);
+    expect(m.report.disagreements).toEqual([{ candidate: "C1", token: "tok-C1", raisedBy: "A", droppedBy: "B", reason: "not reachable" }]);
+  });
+
+  it("14. takes none from the lead's report when no seat that joined has one", () => {
+    const m = mergeSeats([seat(1, "A", { pre_existing: [old()] }, "boundary"), seat(2, "B", {})], { config, base: report({ pre_existing: [old()] }) });
+    expect(m.report).not.toHaveProperty("pre_existing");
   });
 });
 

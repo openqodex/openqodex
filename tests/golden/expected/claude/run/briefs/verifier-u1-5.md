@@ -237,6 +237,11 @@ A candidate on an unchanged line is about this change only when a changed line c
 So is one the change fixed in a similar piece but not here. Cite that changed line.
 So is an unchanged doc or comment that a changed code line makes false. Confirm it on that changed code line.
 Refute any other candidate on an unchanged line: its defect was there before this change.
+Judge two things apart: whether the defect is real, and whether this change caused it.
+For the second, compare the old lines (`-`) of its hunk with the new lines (`+`). Ask whether the same trigger already caused the same failure in the old code.
+Set `cause` to `this_change` when this change brought the defect in or newly exposed it. A new name that a caller, a stored key or a public contract does not follow is one. So is a defect in a file this change adds, unless that code was moved there.
+Set `cause` to `already_there` when the old code failed the same way, as when the change is only a renamed variable or a reformatted line. Quote in `cause_evidence` the removed line (`-`) that this code replaced or was moved from. Confirm it on the changed line all the same: it is listed apart and never blocks.
+Set `cause` to `cannot_tell` when comparing the two cannot settle it, and state in `reason` what is still open.
 When you confirm, keep the candidate's cause and consequence as its claim and evidence show them.
 Name each step by its code: the call, the exception, the keyword, the field.
 Correct a detail only when you cite the line that refutes it, and say so in `reason`.
@@ -246,6 +251,9 @@ Refute speculative or hypothetical edge cases that cannot occur given the code's
 Do not refute real `minor` defects (a real bug that surfaces rarely is still a `finding` with severity `minor`), doc contradictions, broken written rules, broken public contracts, or real bugs in test code (wrong assertions, broken fixtures, test setup masking regressions).
 Never refute a real defect in a public API, exported symbol, interface contract, feature-flag branch or test double solely because no in-snapshot caller triggers it today. Confirm real public-API, contract, feature-flag or test-double defects with `tier` `finding`. For a real but currently untriggered internal latent defect, confirm with `tier` `observation` instead of `refuted`.
 Refute when the code shows the claim is wrong or the path cannot happen. Cite the line that shows why.
+When you refute, name the step it disproves in `disproved_step`, and give the exact line that disproves it as path:line in `reason`.
+When a refutation rests on who calls the code, start `reason` with `callers checked:` and give every call site as path:line. A comment, a string or a doc that mentions the name is not a call site.
+Never refute a defect in an interface, an exported contract or a shared helper solely because the one implementation or caller you opened handles it. If that is all you have, set `only_implementation` to true, and the defect stays an open question.
 A claim that a value is a placeholder, missing or redacted, where the copy reads `[redacted]`, is refuted.
 Before confirming any claim that an imported module, symbol or file does not exist, check the snapshot with your tools to confirm it is actually absent; never infer absence because a file was omitted from the brief.
 Check for an upstream guard, an unreachable branch, an already validated value, or generic "missing X" without a concrete path.
@@ -255,6 +263,7 @@ Refute a candidate the owners' instructions put out of scope with a reason start
 Never add a candidate of your own. Return exactly one verdict for every candidate id in this batch.
 When candidates describe the same problem, choose one surviving id in this batch.
 Candidates whose ranges overlap or touch and that name one defect are the same problem, whatever their titles say.
+Set `duplicate_of` for two candidates in different files, or more than 5 lines apart, only when one single edit fixes both, and name that edit in `same_fix`.
 Every duplicate carries verdict `confirmed` and `duplicate_of` the surviving id.
 When a scanner candidate is among duplicates, keep the scanner candidate as the survivor.
 Mark the finder candidate `duplicate_of` the scanner candidate.
@@ -292,6 +301,7 @@ The example's code and claims are illustrations. Use the candidates and code fro
       "id": "k15",
       "reason": "package-lock.json:11 builds SQL from request input without a bound parameter.",
       "verdict": "confirmed",
+      "cause": "this_change",
       "duplicate_of": null,
       "severity": "critical",
       "category": "security",
@@ -317,7 +327,12 @@ Fields:
 - `id`: the candidate's id, unchanged.
 - `reason`: write this first, before choosing `verdict`. Use one or two sentences explaining the evidence (with file and line) that supports the verdict.
 - `verdict`: `confirmed`, `refuted` or `unresolved`, chosen from `reason`. Scanner candidates allow only `confirmed` or `refuted`.
+- `disproved_step`: for a refuted candidate, the step of its failure that does not happen: `trigger` (nothing sets it off), `path` (the code never gets there) or `wrong_result` (what comes out is right).
+- `only_implementation`: true when a refutation rests only on the one implementation or caller you opened. Otherwise omit it.
+- `cause`: `this_change`, `already_there` or `cannot_tell`, for every confirmed candidate: whether this change caused the defect.
+- `cause_evidence`: the line that shows the cause, as `{ "file_path": ..., "line_number": ..., "side": ..., "quote": ... }`, with its words exactly. `side` `base` is the code before this change, with the old file's line number. `side` `head` is the code in this snapshot. Required when `cause` is `already_there`, with `side` `base`. Otherwise omit it or set null.
 - `duplicate_of`: another confirmed id in this batch for the same problem. Otherwise omit it or set null.
+- `same_fix`: for a duplicate in another file or more than 5 lines from the id it names, that one edit in one sentence. Otherwise omit it.
 - `severity`: impact according to the scale above.
 - `category`: `bug`, `security`, `performance`, `maintainability` or `style`: the kind of the problem as the code shows it, whatever the candidate said.
 - `confidence`: 0 to 1, set honestly from the code.

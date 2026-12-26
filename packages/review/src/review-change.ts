@@ -1541,7 +1541,7 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
             }
           : undefined;
         const stagedRun = await runStagedReview({
-          snapshotDir: prep.snapshot.tree, change, citationChange: full, scan, config, manifest: stagedManifest, secrets: p.secrets, deadline, now: deps.now, traced, model: model !== null, timedOut: inputs.timedOut, findTimedOut: inputs.findTimedOut, confidenceFloor: inputs.confidenceFloor, instructions: instructions.text, instructionFiles: instructions.files, ...(inputs.sessionConcurrency !== undefined ? { sessionConcurrency: inputs.sessionConcurrency } : {}), ...(acquireSeatSlot ? { acquireSession: acquireSeatSlot } : {}), ...(stagedCheckpoint ? { checkpoint: stagedCheckpoint } : {}), say, stopped: () => stopped || unserved !== null || unchecked !== null,
+          snapshotDir: prep.snapshot.tree, change, citationChange: full, scan, config, manifest: stagedManifest, secrets: p.secrets, deadline, now: deps.now, traced, model: model !== null, timedOut: inputs.timedOut, findTimedOut: inputs.findTimedOut, confidenceFloor: inputs.confidenceFloor, instructions: instructions.text, instructionFiles: instructions.files, impact, ...(inputs.sessionConcurrency !== undefined ? { sessionConcurrency: inputs.sessionConcurrency } : {}), ...(acquireSeatSlot ? { acquireSession: acquireSeatSlot } : {}), ...(stagedCheckpoint ? { checkpoint: stagedCheckpoint } : {}), say, stopped: () => stopped || unserved !== null || unchecked !== null,
           inventory, units, findBrief,
           onUnits: (units) => ctx.emit({ type: "staged-units", units }),
           // The verifier also gets the code around every changed file its
@@ -2341,18 +2341,22 @@ function resultFindings(findings: Report["findings"], foundBy: string[][]): Resu
 
 // What the reviewer did with each scanner candidate, from an answer that
 // passed every check: raised (the finding's file and line) or dropped (the
-// reason and the line that shows why).
-function dispositionsOf(report: Report, submission: unknown, scan: ScanResult, by: Disposition["by"] = "primary"): Disposition[] {
+// reason and the line that shows why). A staged review's submission drops the
+// ones this change is not known to have caused: of those, a possible issue is
+// raised all the same, and the others are dropped for the reason given there.
+function dispositionsOf(report: Report, submission: unknown, scan: ScanResult, config: Config, by: Disposition["by"] = "primary"): Disposition[] {
   const byId = new Map(scan.candidates.map((c) => [c.id, c]));
-  const out: Disposition[] = [];
-  for (const f of (submission as SubmissionV2).findings ?? []) {
+  const out = new Map<string, Disposition>();
+  const { findings = [], dropped = [] } = submission as Partial<SubmissionV2>;
+  for (const f of [...findings, ...report.possible]) {
     const c = f.candidate ? byId.get(f.candidate) : undefined;
-    if (c) out.push({ candidate: c.id, token: c.token, file: c.filePath, line: c.lineStart, outcome: "raised", reason: null, cited: { file: f.file_path, line: f.line_number }, by });
+    if (c && !out.has(c.id)) out.set(c.id, { candidate: c.id, token: c.token, file: c.filePath, line: c.lineStart, outcome: "raised", reason: null, cited: { file: f.file_path, line: f.line_number }, by });
   }
-  for (const d of report.dropped) {
-    out.push({ candidate: d.candidate.id, token: d.candidate.token, file: d.candidate.filePath, line: d.candidate.lineStart, outcome: "dropped", reason: d.reason, cited: d.cited ? { file: d.cited.file_path, line: d.cited.line_number } : null, by });
+  const others = requiredCandidates(scan, config).flatMap((c) => dropped.filter((d) => d.candidate === c.id).map((cited) => ({ candidate: c, reason: cited.reason, cited })));
+  for (const { candidate: c, reason, cited } of [...report.dropped, ...others]) {
+    if (!out.has(c.id)) out.set(c.id, { candidate: c.id, token: c.token, file: c.filePath, line: c.lineStart, outcome: "dropped", reason, cited: cited ? { file: cited.file_path, line: cited.line_number } : null, by });
   }
-  return out;
+  return [...out.values()];
 }
 
 // Reviews the change from `input.mergeBaseSha` to `input.headSha` in the
@@ -2589,7 +2593,7 @@ export function closeModelReview(r: Extract<ReviewCoreResult, { ended: "model-re
   // Only an answer that passed every check has dispositions; the empty
   // report of one that did not has no summary.
   const answered = r.report.summary !== null;
-  const dispositions = answered ? dispositionsOf(r.report, r.submission, r.scan) : [];
+  const dispositions = answered ? dispositionsOf(r.report, r.submission, r.scan, opts.config) : [];
   const second = r.second ?? null;
   let completion = modelRecord(r.evidence, { second: second?.evidence ?? null, secrets: r.secrets, change: r.change, ...(r.keyed ? { keyed: { where: r.keyed, ...(r.passed ? { passed: r.passed } : {}) } } : {}) });
   let checked = r.report;
@@ -2602,12 +2606,14 @@ export function closeModelReview(r: Extract<ReviewCoreResult, { ended: "model-re
     // it answered changes the primary's findings, dispositions or verdict.
     const joined = second.report !== null && completion.second?.status === "complete" ? second.report : null;
     if (joined) {
-      const theirs = dispositionsOf(joined, second.submission, r.scan, "second");
+      const theirs = dispositionsOf(joined, second.submission, r.scan, opts.config, "second");
       const merged = mergeFindings({ name: opts.name, findings: r.report.findings }, { name: second.name, findings: joined.findings });
       // A candidate the second reviewer raised or dropped is no longer
       // unchecked, even when the primary never answered.
       const disposed = new Set(theirs.map((d) => d.candidate));
-      checked = { ...r.report, findings: merged.findings, possible: possibleAfterSecond(r.report.possible, merged), not_reviewed: r.report.not_reviewed.filter((c) => !disposed.has(c.id)), ...(answered ? { verdict: verdictFor(opts.config.blockOnSeverity, merged.findings.map((f) => f.severity)) } : {}) };
+      const { pre_existing = [], ...primary } = r.report;
+      const older = possibleAfterSecond(pre_existing, merged);
+      checked = { ...primary, findings: merged.findings, possible: possibleAfterSecond(primary.possible, merged), ...(older.length > 0 ? { pre_existing: older } : {}), not_reviewed: r.report.not_reviewed.filter((c) => !disposed.has(c.id)), ...(answered ? { verdict: verdictFor(opts.config.blockOnSeverity, merged.findings.map((f) => f.severity)) } : {}) };
       foundBy = merged.foundBy;
       if (answered) disagreements = disagreementsOf({ name: opts.name, dispositions }, { name: second.name, dispositions: theirs });
       dispositions.push(...theirs);

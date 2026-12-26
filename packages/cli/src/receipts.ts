@@ -219,7 +219,8 @@ export function readVerifiedLastReport(home: string, repoRoot: string): { last: 
       report.change_id !== last.change_id ||
       !Array.isArray(report.findings) ||
       (report.observations !== undefined && !Array.isArray(report.observations)) ||
-      (report.possible !== undefined && !Array.isArray(report.possible))
+      (report.possible !== undefined && !Array.isArray(report.possible)) ||
+      (report.pre_existing !== undefined && !Array.isArray(report.pre_existing))
     ) {
       return null;
     }

@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import { GLOBAL_CONFIDENCE_FLOOR, assembleStagedReport, hunkFragmentLabel, oldPathOf, redactSecrets, VERIFY_BATCH_SIZE, verifyPartDistance, hunksBlock, modelCoverage, leftSnapshot, readCoverage, requiredCandidates, severityRank, stagedDiffCache } from "@openqodex/core";
-import type { Candidate, Change, Config, FindAnswer, FindCandidate, FindPass, FindPrior, Hunk, HunkRef, InstructionFile, LedgerRecord, Report, ReviewerSessionRecord, ReviewerUsage, ReviewUnit, RunManifest, ScanResult, SelectedLens, SubmissionV2, TraceEntry, VerdictRecord, VerifyAnswer, VerifyBatch, VerifyCandidate, VerifyVerdict } from "@openqodex/core";
+import type { Candidate, Change, Config, FindAnswer, FindCandidate, FindPass, FindPrior, Hunk, HunkRef, ImpactSummary, InstructionFile, LedgerRecord, Report, ReviewerSessionRecord, ReviewerUsage, ReviewUnit, RunManifest, ScanResult, SelectedLens, SubmissionV2, TraceEntry, VerdictRecord, VerifyAnswer, VerifyBatch, VerifyCandidate, VerifyVerdict } from "@openqodex/core";
 import { MAX_CORRECTIONS, converse, deliverRanges, parseAnswer } from "./conversation.js";
 import { SILENCE_TIMED_OUT, TIMED_OUT } from "./agents/driver.js";
 import type { Turn } from "./agents/driver.js";
@@ -214,6 +214,10 @@ export function validateReconcileMerges(
   return flattened;
 }
 
+// Whether the reconciler compares a verdict with those of other batches. One
+// that is older than the change is only counted, so nothing is merged with it.
+const isReconciled = (v: VerifyVerdict): boolean => v.verdict === "confirmed" && !v.duplicate_of && v.cause !== "already_there";
+
 export function applyReconcileMerges(
   batches: readonly { answer: VerifyAnswer; batch: VerifyBatch; roleBase?: string }[],
   merges: readonly ReconcileMerge[],
@@ -231,7 +235,7 @@ export function applyReconcileMerges(
       const c = owner.batch.candidates.find((cand) => cand.id === v.id);
       if (!c) continue;
       verdictById.set(v.id, { verdict: v, candidate: c });
-      if (v.verdict === "confirmed" && !v.duplicate_of) {
+      if (isReconciled(v)) {
         currentItems.push({
           id: v.id,
           kind: c.kind,
@@ -377,6 +381,9 @@ export type StagedArgs = {
   instructions?: string;
   // The instruction files the briefs quoted: a finding's rule must quote one.
   instructionFiles?: readonly InstructionFile[];
+  // The code graph's view of the change. A refutation that rests on callers is
+  // checked against the callers it knows.
+  impact?: ImpactSummary;
   say: (line: string) => void;
   onRound?: (round: CorrectionRound) => void;
   onStarted?: (role: ReviewerRole, pid: number | null) => void;
@@ -1121,7 +1128,7 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
       const allowLengthCorrection = opts.allowLengthCorrection !== false;
       return (value) => {
         callCount++;
-        const result = checkVerifyAnswer(value, batch, citationChange, read, lineCount, scan, { instructions: args.instructions, instructionFiles: args.instructionFiles });
+        const result = checkVerifyAnswer(value, batch, citationChange, read, lineCount, scan, { instructions: args.instructions, instructionFiles: args.instructionFiles }, args.impact);
         accept(result.answer);
         if (
           allowLengthCorrection &&
@@ -1156,6 +1163,8 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
         v.verdict = "unresolved";
         v.reason = reason;
         v.duplicate_of = null;
+        v.cause = undefined;
+        v.cause_evidence = undefined;
         const cand = batch.candidates.find((c) => c.id === id)!;
         if (cand.kind === "scanner") stuckScanners.push(cand);
       }
@@ -1813,7 +1822,7 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
         const checked = checkVerifyAnswer(savedBatch.answer, batch, citationChange, read, lineCount, scan, {
           instructions: args.instructions,
           instructionFiles: args.instructionFiles,
-        });
+        }, args.impact);
         if (checked.errors.length === 0) {
           const talk: Conversation = {
             rounds: 0,
@@ -1990,7 +1999,7 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
       for (const v of owner.answer.verdicts) {
         const c = owner.batch.candidates.find((cand) => cand.id === v.id);
         if (!c || unverified.has(c.id)) continue;
-        if (v.verdict !== "confirmed" || v.duplicate_of) continue;
+        if (!isReconciled(v)) continue;
         reconcileItems.push({
           id: c.id,
           kind: c.kind,

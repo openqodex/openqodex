@@ -1326,7 +1326,7 @@ it.each([false, true])("a shown possible item leaves a same-looking hidden item'
         v.line_number = c.kind === "finder" ? c.candidate.line_number : 1;
         if (v.line_number < 9) v.confidence = 0.6;
         if (v.line_number === 5) v.severity = "nitpick";
-        if (v.line_number === 1 && folded) v.duplicate_of = counted.id;
+        if (v.line_number === 1 && folded) Object.assign(v, { duplicate_of: counted.id, same_fix: "Check the input once before line 1." });
       }
     }
     return answer;
@@ -2518,7 +2518,7 @@ describe("same-key deduplication in verdicts.json (issue 529)", () => {
         const third = byTitle.get("Linked duplicate");
         if (first) { first.line_number = 1; first.severity = "minor"; }
         if (second) { second.line_number = 1; second.severity = "major"; }
-        if (third) { third.line_number = 12; third.severity = "minor"; third.duplicate_of = "k1"; }
+        if (third) Object.assign(third, { line_number: 12, severity: "minor", duplicate_of: "k1", same_fix: "Check the input once before line 1." });
       }
       return answer;
     }, ["a.txt"]);

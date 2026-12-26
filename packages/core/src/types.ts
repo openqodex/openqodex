@@ -841,6 +841,20 @@ export type VerifyVerdict = {
   // For a confirmed finder candidate: the lines its evidence cites in other
   // files that the verdict rests on. Only these stay on the finding.
   relied_on?: { file_path: string; line_number: number }[] | null;
+  // Whether this change caused the defect: it brought it in or exposed it, the
+  // old code had it already, or comparing the two cannot settle it. Left out,
+  // it reads as `this_change`.
+  cause?: "this_change" | "already_there" | "cannot_tell";
+  // The line that shows the cause: "base" is the old code, at its old number.
+  cause_evidence?: { file_path: string; line_number: number; side: "base" | "head"; quote: string };
+  // For a refuted candidate: the step of its failure that does not happen.
+  disproved_step?: "trigger" | "path" | "wrong_result";
+  // Set on a refutation that rests on the one implementation or caller the
+  // verifier opened, which says nothing about the others.
+  only_implementation?: boolean;
+  // For a duplicate in another file or far from the candidate it names: the
+  // one edit that repairs both.
+  same_fix?: string;
 };
 
 export type VerifyAnswer = { version: "verify-1"; change_id: string; verdicts: VerifyVerdict[] };
@@ -1085,8 +1099,10 @@ export type Report = {
   // Findings on lines the developer changed. Only these and `not_reviewed`
   // count toward the verdict.
   findings: ReportFinding[];
-  // Confirmed issues below the effective floor, at confidence 0.5 or higher.
-  // Shown separately and never counted toward the verdict.
+  // Issues with a question open, shown separately and never counted toward the
+  // verdict: confirmed ones below the effective floor, at confidence 0.5 or
+  // higher. A staged review adds the ones its verifier could not settle, and
+  // those it could not tell the cause of.
   possible: ReportFinding[];
   // How many findings on changed lines were left out of `findings` because
   // they sit below review.severity_threshold (and below block_on_severity).
@@ -1142,6 +1158,10 @@ export type Report = {
   // `observations_omitted`: how many were cut by the cap of 12.
   observations?: ReportFinding[];
   observations_omitted?: number;
+  // A staged review only, and absent when there are none: confirmed problems
+  // on lines this change touches that the old code already had. Never counted
+  // toward the verdict.
+  pre_existing?: ReportFinding[];
   // How long each phase of the run took. Absent in a review from the
   // two-step protocol and in a report written before the field existed.
   timings?: RunTimings;

@@ -1,6 +1,7 @@
 // The standard report and receipt of a review run by `review` itself:
 // - renderReceipt: concise four-block terminal output (verdict, deciding
-//   findings with remaining counts, what was reviewed and usage, next paths).
+//   findings with possible issues and remaining counts, what was reviewed and
+//   usage, next paths).
 // - renderReview: report.md (and full terminal text) with the same finding
 //   order and numbering, compact tables for folded items and outside results,
 //   and clean tool-written headings.
@@ -15,6 +16,7 @@ import type { ReviewerSpec } from "../reviewers.js";
 import {
   candidateLocation,
   correctionRounds,
+  countLines,
   coverageLine,
   disagreementLine,
   disagreementsOf,
@@ -30,11 +32,12 @@ import {
   location,
   lowConfidenceReason,
   notOpenedLabel,
-  observationsOmittedLine,
   openFindings,
+  openQuestion,
   orderFindings,
   orderObservations,
   orderPossible,
+  orderPreExisting,
   outsideGroups,
   reviewModeText,
   ruleLabel,
@@ -275,9 +278,10 @@ function colorSeverity(c: ReturnType<typeof pc.createColors>, sev: Severity, tex
 // 1. Verdict and change (plus seats / keyed lines when present, and incomplete
 //    coverage + next command when the review did not finish).
 // 2. Deciding findings (three lines each: title, location, why it matters) by
-//    the openFindings rule (no cap), followed by one-line counts for remaining
-//    findings, observations, possible issues, outside results, and unchecked
-//    scanner candidates.
+//    the openFindings rule (no cap) and a one-line count of the remaining
+//    findings; then the possible issues (three lines each: title, location,
+//    open question; no cap); then one-line counts for style notes, older
+//    issues, outside results, and unchecked scanner candidates.
 // 3. Reviewed line and Usage line (plus refused requests and convention notes).
 // 4. Report paths, findings command when a complete review has findings (or
 //    re-run hint when blocked solely by unchecked candidates), and the hosted
@@ -387,6 +391,22 @@ export function renderReceipt(report: Report, opts: { html: string; md: string; 
   // Block 2: findings, folded groups, unchecked candidates.
   const blockFindings: string[] = [];
   const by = (f: ReportFinding) => (report.seats && f.found_by?.length ? ` [${f.found_by.join(", ")}]` : "");
+  // Each item's number, severity, category and title, then under the title its
+  // place and what `under` says of it. `last` sets the width of the numbers.
+  const rows = (items: { f: ReportFinding; n: number }[], last: number, under: (f: ReportFinding) => string): string[] => {
+    const numWidth = Math.max(2, String(last).length);
+    const tagWidth = Math.max(...items.map(({ f }) => `${f.severity} ${f.category}`.length));
+    const indent = " ".repeat(numWidth + 2 + tagWidth + 2);
+    return items.flatMap(({ f, n }) => {
+      const tag = colorSeverity(c, f.severity, `${f.severity} ${f.category}`.padEnd(tagWidth, " "));
+      const text = under(f);
+      return [
+        `${String(n).padStart(numWidth, " ")}  ${tag}  ${display(f.title)}${display(by(f))}`,
+        `${indent}${c.dim(display(location(f)))}`,
+        ...(text.trim() !== "" ? [`${indent}${display(text)}`] : []),
+      ];
+    });
+  };
   if (ordered.length > 0) {
     if (!complete) {
       blockFindings.push(`Findings so far: ${ordered.length}. More can be missing.`);
@@ -397,19 +417,8 @@ export function renderReceipt(report: Report, opts: { html: string; md: string; 
     }
 
     if (open.length > 0) {
-      const numWidth = Math.max(2, String(open.length).length);
-      const tagWidth = Math.max(...open.map((f) => `${f.severity} ${f.category}`.length));
-      const indent = " ".repeat(numWidth + 2 + tagWidth + 2);
-      open.forEach((f, i) => {
-        const nStr = String(i + 1).padStart(numWidth, " ");
-        const rawTag = `${f.severity} ${f.category}`;
-        const padTag = rawTag.padEnd(tagWidth, " ");
-        const coloredTag = colorSeverity(c, f.severity, padTag);
-        blockFindings.push(`${nStr}  ${coloredTag}  ${display(f.title)}${display(by(f))}`);
-        blockFindings.push(`${indent}${c.dim(display(location(f)))}`);
-        const why = f.consequence && f.consequence.trim() !== "" ? f.consequence : firstLine(f.problem ?? f.description);
-        if (why.trim() !== "") blockFindings.push(`${indent}${display(why)}`);
-      });
+      const why = (f: ReportFinding) => (f.consequence && f.consequence.trim() !== "" ? f.consequence : firstLine(f.problem ?? f.description));
+      blockFindings.push(...rows(open.map((f, i) => ({ f, n: i + 1 })), open.length, why));
     }
 
     if (rest.length > 0) {
@@ -421,38 +430,18 @@ export function renderReceipt(report: Report, opts: { html: string; md: string; 
       const restImportant = rest
         .map((f, idx) => ({ f, n: firstRest + idx }))
         .filter(({ f }) => f.severity === "critical" || f.severity === "major");
-      if (restImportant.length > 0) {
-        const numWidth = Math.max(2, String(ordered.length).length);
-        const tagWidth = Math.max(...restImportant.map(({ f }) => `${f.severity} ${f.category}`.length));
-        const indent = " ".repeat(numWidth + 2 + tagWidth + 2);
-        for (const { f, n } of restImportant) {
-          const nStr = String(n).padStart(numWidth, " ");
-          const rawTag = `${f.severity} ${f.category}`;
-          const padTag = rawTag.padEnd(tagWidth, " ");
-          const coloredTag = colorSeverity(c, f.severity, padTag);
-          blockFindings.push(`${nStr}  ${coloredTag}  ${display(f.title)}${display(by(f))}`);
-          blockFindings.push(`${indent}${c.dim(display(location(f)))}`);
-        }
-      }
+      if (restImportant.length > 0) blockFindings.push(...rows(restImportant, ordered.length, () => ""));
     }
-  }
-
-  const observations = orderObservations(report);
-  const omitted = observationsOmittedLine(report);
-  if (observations.length > 0) {
-    const start = ordered.length + 1;
-    const end = ordered.length + observations.length;
-    blockFindings.push(`Not counted, ${numberRangeText(start, end)}: ${plural(observations.length, "observation", "observations")}.${omitted ? ` ${omitted}` : ""}`);
-  } else if (omitted) {
-    blockFindings.push(`Not counted: ${omitted}`);
   }
 
   const possible = orderPossible(report);
   if (possible.length > 0) {
-    const start = ordered.length + observations.length + 1;
+    const start = ordered.length + (report.observations?.length ?? 0) + 1;
     const end = start + possible.length - 1;
     blockFindings.push(`Not counted, ${numberRangeText(start, end)}: ${plural(possible.length, "possible issue", "possible issues")}.`);
+    blockFindings.push(...rows(possible.map((f, i) => ({ f, n: start + i })), end, (f) => `Open question: ${openQuestion(f)}`));
   }
+  blockFindings.push(...countLines(report));
 
   const outsideChange = report.outside_change ?? [];
   if (outsideChange.length > 0) {
@@ -528,34 +517,36 @@ export function renderReceipt(report: Report, opts: { html: string; md: string; 
 // the fix, any suggested change and the source. `numbers` are the receipt's
 // and must exist; they are printed in the order given.
 export function renderFindingDetails(report: Report, numbers: number[]): string {
-  const ordered = [...orderFindings(report.findings), ...orderObservations(report), ...orderPossible(report)];
+  const possible = orderPossible(report);
+  const older = orderPreExisting(report);
+  // Every group in number order, under the heading its first item prints.
+  const groups: [heading: string, items: ReportFinding[]][] = [
+    ["", orderFindings(report.findings)],
+    ["Observations (do not count toward the verdict):", orderObservations(report)],
+    [`Possible issues (${possible.length}), not counted`, possible],
+    [`Pre-existing issues (${older.length}), not counted`, older],
+  ];
+  const ordered = groups.flatMap(([heading, items]) => items.map((f) => ({ f, heading, question: items === possible ? openQuestion(f) : null })));
   const out: string[] = [];
-  let observations = false;
-  let possible = false;
+  const printed = new Set([""]);
   for (const n of numbers) {
-    const f = ordered[n - 1];
-    if (f === undefined) continue;
-    const possibleItem = n > report.findings.length + (report.observations?.length ?? 0);
-    const observation = n > report.findings.length && !possibleItem;
-    if (possibleItem && !possible) {
-      out.push(`Possible issues (${report.possible?.length ?? 0}), not counted`);
-      possible = true;
-    }
-    if (observation && !observations) {
-      out.push("Observations (do not count toward the verdict):");
-      observations = true;
-    }
+    const item = ordered[n - 1];
+    if (item === undefined) continue;
+    const { f, heading, question } = item;
+    if (!printed.has(heading)) out.push(heading);
+    printed.add(heading);
     out.push(display(findingLabel(f, n)));
     const fields: [string, string][] =
-      f.problem !== undefined || observation || possibleItem
+      f.problem !== undefined || heading !== ""
         ? [
             ["Where", location(f)],
             ["Problem", f.problem ?? f.description],
+            ...(question !== null ? [["Open question", question] as [string, string]] : []),
             ...(f.consequence ? [["Why it matters", f.consequence] as [string, string]] : []),
             ...(f.fix ? [["Fix", f.fix] as [string, string]] : []),
             ["Source", f.source ?? "the reviewer"],
             ...(f.rule ? [["Rule", ruleLabel(f.rule)] as [string, string]] : []),
-            ...f.notes.map((text): [string, string] => ["Note", text]),
+            ...f.notes.filter((text) => text !== question).map((text): [string, string] => ["Note", text]),
             ...(f.found_by ? [["Found by", f.found_by.join(", ")] as [string, string]] : []),
             ...(f.evidence?.length ? [["Evidence in other files", f.evidence.map((e) => `${e.file_path}:${e.line_number}`).join(", ")] as [string, string]] : []),
           ]
@@ -595,18 +586,19 @@ function mdTableCode(text: string): string {
   return mdCode(display(text).replace(/\|/g, "\\|"));
 }
 
-function mdFindingBlock(f: ReportFinding, n: number): string[] {
+function mdFindingBlock(f: ReportFinding, n: number, question: string | null = null): string[] {
   const out: string[] = [
     `### ${n}. ${f.severity[0]?.toUpperCase()}${f.severity.slice(1)} ${f.category}: ${markdownText(f.title)}`,
     "",
     `- **Where:** ${mdCode(location(f))}`,
     `- **Problem:** ${markdownText(f.problem ?? f.description)}`,
   ];
+  if (question !== null) out.push(`- **Open question:** ${markdownText(question)}`);
   if (f.consequence && f.consequence.trim() !== "") out.push(`- **Why it matters:** ${markdownText(f.consequence)}`);
   if (f.fix && f.fix.trim() !== "") out.push(`- **Fix:** ${markdownText(f.fix)}`);
   if (f.source) out.push(`- **Source:** ${markdownText(f.source)}`);
   if (f.rule) out.push(`- **Rule:** ${markdownText(ruleLabel(f.rule))}`);
-  for (const note of f.notes ?? []) out.push(`- **Note:** ${markdownText(note)}`);
+  for (const note of f.notes ?? []) if (note !== question) out.push(`- **Note:** ${markdownText(note)}`);
   if (f.found_by?.length) out.push(`- **Found by:** ${markdownText(f.found_by.join(", "))}`);
   if (f.evidence?.length) out.push(`- **Evidence in other files:** ${f.evidence.map((e) => mdCode(`${e.file_path}:${e.line_number}`)).join(", ")}`);
   if (f.suggested_change !== null && f.suggested_change.trim() !== "") {
@@ -738,15 +730,18 @@ function renderMarkdownReview(report: Report, specs?: readonly ReviewerSpec[]): 
     }
   }
 
-  // Not counted section.
-  const observations = orderObservations(report);
-  const omitted = observationsOmittedLine(report);
   const possible = orderPossible(report);
+  if (possible.length > 0) {
+    const offset = ordered.length + (report.observations?.length ?? 0);
+    out.push(`## Possible issues (${possible.length})`, "", "Each of these has an open question. None of them changes the verdict or blocks a push.", "");
+    possible.forEach((f, i) => out.push(...mdFindingBlock(f, offset + i + 1, openQuestion(f))));
+  }
+
+  // Not counted section.
+  const counts = countLines(report);
   const disagreements = disagreementsOf(report);
   const hasNotCounted =
-    observations.length > 0 ||
-    omitted !== null ||
-    possible.length > 0 ||
+    counts.length > 0 ||
     lowConfidence.length > 0 ||
     outsideChange.length > 0 ||
     dropped.length > 0 ||
@@ -755,18 +750,7 @@ function renderMarkdownReview(report: Report, specs?: readonly ReviewerSpec[]): 
 
   if (hasNotCounted) {
     out.push("## Not counted", "", "Nothing in this section changes the verdict or blocks a push.", "");
-    if (observations.length > 0 || omitted !== null) {
-      out.push(`<details><summary>Observations (${observations.length})</summary>`, "");
-      observations.forEach((f, i) => out.push(...mdFindingBlock(f, ordered.length + i + 1)));
-      if (omitted) out.push(omitted, "");
-      out.push("</details>", "");
-    }
-    if (possible.length > 0) {
-      const offset = ordered.length + observations.length;
-      out.push(`<details><summary>Possible issues (${possible.length})</summary>`, "");
-      possible.forEach((f, i) => out.push(...mdFindingBlock(f, offset + i + 1)));
-      out.push("</details>", "");
-    }
+    for (const line of counts) out.push(line, "");
     if (lowConfidence.length > 0) {
       out.push(`<details><summary>Below the confidence floor (${lowConfidence.length})</summary>`, "");
       out.push("| File | Item | Confidence | Floor | Note |", "|---|---|---|---|---|");
@@ -887,15 +871,16 @@ function renderTerminalReview(report: Report, opts: { color?: boolean; specs?: r
     if (ordered.length === 0) out.push(report.not_reviewed.length > 0 ? "No confirmed findings on the changed lines." : "No findings on the changed lines.");
   }
 
-  const pushFinding = (f: ReportFinding, n: number) => {
+  const pushFinding = (f: ReportFinding, n: number, question: string | null = null) => {
     out.push(display(findingLabel(f, n)));
     out.push(`   ${c.dim("Where:")} ${display(location(f))}`);
     out.push(`   ${c.dim("Problem:")} ${display(f.problem ?? f.description)}`);
+    if (question !== null) out.push(`   ${c.dim("Open question:")} ${display(question)}`);
     if (f.consequence && f.consequence.trim() !== "") out.push(`   ${c.dim("Why it matters:")} ${display(f.consequence)}`);
     if (f.fix && f.fix.trim() !== "") out.push(`   ${c.dim("Fix:")} ${display(f.fix)}`);
     out.push(`   ${c.dim("Source:")} ${display(f.source ?? "the reviewer")}`);
     if (f.rule) out.push(`   ${c.dim("Rule:")} ${display(ruleLabel(f.rule))}`);
-    for (const note of f.notes ?? []) out.push(`   ${c.dim("Note:")} ${display(note)}`);
+    for (const note of f.notes ?? []) if (note !== question) out.push(`   ${c.dim("Note:")} ${display(note)}`);
     if (f.found_by?.length) out.push(`   ${c.dim("Found by:")} ${display(f.found_by.join(", "))}`);
     if (f.evidence?.length) out.push(`   ${c.dim("Evidence in other files:")} ${display(f.evidence.map((e) => `${e.file_path}:${e.line_number}`).join(", "))}`);
     if (f.suggested_change !== null && f.suggested_change.trim() !== "") {
@@ -906,19 +891,15 @@ function renderTerminalReview(report: Report, opts: { color?: boolean; specs?: r
 
   ordered.forEach((f, i) => pushFinding(f, i + 1));
 
-  const observations = orderObservations(report);
-  const omitted = observationsOmittedLine(report);
-  if (observations.length > 0 || omitted) {
-    out.push("", c.bold("Observations"), "These do not count toward the verdict.");
-    observations.forEach((f, i) => pushFinding(f, ordered.length + i + 1));
-    if (omitted) out.push(omitted);
-  }
-
   const possible = orderPossible(report);
   if (possible.length > 0) {
+    const offset = ordered.length + (report.observations?.length ?? 0);
     out.push("", c.bold(`Possible issues (${possible.length}), not counted`));
-    possible.forEach((f, i) => pushFinding(f, ordered.length + observations.length + i + 1));
+    possible.forEach((f, i) => pushFinding(f, offset + i + 1, openQuestion(f)));
   }
+
+  const counts = countLines(report);
+  if (counts.length > 0) out.push("", ...counts);
 
   if (report.outside_change.length > 0) {
     const groups = outsideGroups(report.outside_change);
@@ -986,26 +967,6 @@ function renderTerminalReview(report: Report, opts: { color?: boolean; specs?: r
   if (report.timings) out.push(c.dim(`Duration: ${formatDuration(report.timings.total_ms)}`));
   out.push(CLOSING);
   return `${out.join("\n").trim()}\n`;
-}
-
-const LEGACY_VISIBLE_OBSERVATIONS = 3;
-
-// The legacy markdown report uses an unnumbered table for findings.
-export function renderObservations(report: Report): string {
-  const ordered = orderObservations(report);
-  const omitted = observationsOmittedLine(report);
-  if (ordered.length === 0 && omitted === null) return "";
-  const out = ["## Observations", "", "The numbers continue the receipt's numbering.", "", "These do not count toward the verdict.", ""];
-  const shown = ordered.slice(0, LEGACY_VISIBLE_OBSERVATIONS);
-  const folded = ordered.slice(LEGACY_VISIBLE_OBSERVATIONS);
-  shown.forEach((f, i) => out.push(...mdFindingBlock(f, report.findings.length + i + 1)));
-  if (folded.length > 0) {
-    out.push(`<details><summary>${folded.length} more ${folded.length === 1 ? "observation" : "observations"}</summary>`, "");
-    folded.forEach((f, i) => out.push(...mdFindingBlock(f, report.findings.length + LEGACY_VISIBLE_OBSERVATIONS + i + 1)));
-    out.push("</details>", "");
-  }
-  if (omitted) out.push(omitted, "");
-  return `${out.filter((line, i) => line !== "" || out[i - 1] !== "").join("\n").trim()}\n`;
 }
 
 // `specs`: the reviewer table the labels come from; tests pass their own.

@@ -103,7 +103,8 @@ export function mergeFindings(primary: { name: string; findings: ReportFinding[]
 // finding that joined a primary finding takes no possible issue: the primary
 // review already ruled on those two, and a staged verifier may have kept
 // them apart. A possible issue finalize merged from two leaves only for a
-// second finding that overlaps both.
+// second finding that overlaps both. The issues the primary called older than
+// the change (`pre_existing`) leave by the same rule.
 export function possibleAfterSecond(possible: ReportFinding[], merged: { findings: ReportFinding[]; alone: ReportFinding[] }): ReportFinding[] {
   const keys = new Set(merged.findings.map(findingKey));
   return uncounted(possible, merged.alone, sameDefect, mergedParts).filter((f) => !keys.has(findingKey(f)));
@@ -273,15 +274,19 @@ export function mergeSeats(seats: readonly SeatReport[], opts: { config: Config;
   const possible = possibleAll.filter((p) => !amongFindings(p, possibleAll, findings));
   const observationsAll = named(lists((r) => r.observations));
   const allObservations = observationsAll.filter((o) => !amongFindings(o, observationsAll, findings));
-  allObservations.sort((a, b) => severityRank(b.severity) - severityRank(a.severity) || (b.confidence ?? 0) - (a.confidence ?? 0));
+  const bySeverity = (a: ReportFinding, b: ReportFinding): number => severityRank(b.severity) - severityRank(a.severity) || (b.confidence ?? 0) - (a.confidence ?? 0);
+  allObservations.sort(bySeverity);
   const anyObservations = joined.some((s) => s.report.observations !== undefined);
   const omitted = joined.reduce((n, s) => n + (s.report.observations_omitted ?? 0), 0) + Math.max(0, allObservations.length - OBSERVATION_CAP);
   const outside = named(lists((r) => r.outside_change));
+  // An older issue that another seat calls this change's is that finding.
+  const olderAll = named(lists((r) => r.pre_existing));
+  const older = olderAll.filter((o) => !amongFindings(o, olderAll, findings)).sort(bySeverity);
 
   // Each candidate, as each seat disposed of it.
   const raisedBy = new Map<string, string[]>();
   for (const s of joined) {
-    const cited = new Set([...s.report.findings, ...s.report.possible, ...(s.report.observations ?? []), ...s.report.outside_change].map((f) => f.candidate).filter((c): c is string => c !== null));
+    const cited = new Set([...s.report.findings, ...s.report.possible, ...(s.report.observations ?? []), ...(s.report.pre_existing ?? []), ...s.report.outside_change].map((f) => f.candidate).filter((c): c is string => c !== null));
     for (const c of cited) raisedBy.set(c, [...(raisedBy.get(c) ?? []), s.name]);
   }
   const dropped: Report["dropped"] = [];
@@ -319,7 +324,7 @@ export function mergeSeats(seats: readonly SeatReport[], opts: { config: Config;
   const notes = [...shared, ...joined.flatMap((s) => (s.report.notes ?? []).filter((n) => !everyone(n)).map((n) => `${s.name}: ${n}`))];
   const complete = ordered.some((s) => s.status === "complete") && !ordered.some((s) => s.status === "boundary");
   const verdict = complete ? verdictFor(opts.config.blockOnSeverity, [...findings.map((f) => f.severity), ...notReviewed.map((c) => c.reviewSeverity)]) : "incomplete";
-  const { notes: _baseNotes, observations: _o, observations_omitted: _oo, disagreements: _d, sent_to: _st, keyless: _kl, ...base } = opts.base;
+  const { notes: _baseNotes, observations: _o, observations_omitted: _oo, pre_existing: _pe, disagreements: _d, sent_to: _st, keyless: _kl, ...base } = opts.base;
   const report: Report = {
     ...base,
     verdict,
@@ -332,6 +337,7 @@ export function mergeSeats(seats: readonly SeatReport[], opts: { config: Config;
     dropped,
     disagreements,
     ...(anyObservations || allObservations.length > 0 ? { observations: allObservations.slice(0, OBSERVATION_CAP), observations_omitted: omitted } : {}),
+    ...(older.length > 0 ? { pre_existing: older } : {}),
     ...(notes.length > 0 ? { notes } : {}),
   };
   const tallies = ordered.map((s) => {

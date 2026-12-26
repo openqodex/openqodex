@@ -23,6 +23,13 @@
 //     steps never name them, or the steps name a graph that did not run.
 // 23. The verifier never sees the context items given with the review, so it
 //     judges a candidate without what the author says the change does.
+// 24. The verifier is not asked whether this change caused the defect, is not
+//     told to compare the old lines with the new ones, or may call a defect
+//     older without quoting the old line.
+// 25. It may refute because no caller does it without naming the call sites,
+//     or because the one implementation it opened handles it, or fold two far
+//     candidates without naming the edit that repairs both.
+// 26. The finder's brief changes along with the verifier's.
 // 21. The finder's answer example repeats one entry per hunk, so a large unit
 //     buries real bugs in notes, or the finder is not told how to group,
 //     raise or rule out a change, or to check the siblings of a fixed piece.
@@ -816,4 +823,47 @@ it("computes minimum distance across multiple evidence citations for fragment hu
   };
 
   expect(verifyPartDistance(fragmentHunk, [finderCandidate], fragChange)).toBe(0);
+});
+
+describe("what the verifier is asked about the cause and the proof", () => {
+  const text = buildVerifyBrief(args(), batch).text;
+  const work = text.slice(text.indexOf("## How to verify"), text.indexOf("## Answer"));
+  const field = (name: string) => text.slice(text.indexOf("\nFields:\n")).split("\n").find((line) => line.startsWith(`- \`${name}\`:`)) ?? "";
+
+  it("24. shows the old lines, and asks to compare them with the new ones", () => {
+    expect(text).toContain('-    cur.execute("SELECT * FROM items WHERE name = %s", (q,))');
+    expect(work).toContain("compare the old lines (`-`) of its hunk with the new lines (`+`)");
+    expect(work).toContain("Judge two things apart: whether the defect is real, and whether this change caused it.");
+    expect(answer(text).verdicts[0]).toMatchObject({ verdict: "confirmed", cause: "this_change" });
+  });
+
+  it("24. says what each cause means, and that an older one quotes the old line", () => {
+    for (const cause of ["`this_change`", "`already_there`", "`cannot_tell`"]) {
+      expect(work).toContain(cause);
+      expect(field("cause")).toContain(cause);
+    }
+    expect(work).toContain("a renamed variable or a reformatted line");
+    // Without this, "there is no old line to compare" reads as an open cause.
+    expect(work).toContain("So is a defect in a file this change adds, unless that code was moved there.");
+    expect(field("cause_evidence")).toMatch(/`side` `base`.*old file's line number/);
+    expect(field("cause_evidence")).toContain("Required when `cause` is `already_there`");
+  });
+
+  it("25. asks a refutation for the step it disproves and the line, and for every call site when it rests on callers", () => {
+    for (const step of ["`trigger`", "`path`", "`wrong_result`"]) expect(field("disproved_step")).toContain(step);
+    expect(work).toContain("name the step it disproves in `disproved_step`");
+    expect(work).toContain("start `reason` with `callers checked:` and give every call site as path:line");
+  });
+
+  it("25. leaves a contract open when one implementation handles it, and asks for the shared edit of a far duplicate", () => {
+    expect(work).toContain("Never refute a defect in an interface, an exported contract or a shared helper solely because the one implementation or caller you opened handles it.");
+    expect(field("only_implementation")).toContain("true");
+    expect(work).toContain("in different files, or more than 5 lines apart, only when one single edit fixes both");
+    expect(field("same_fix")).toContain("that one edit");
+  });
+
+  it("26. asks the finder for none of it", () => {
+    const finder = buildFindBrief(args(), unit, "all").text;
+    for (const word of ["already_there", "cannot_tell", "cause_evidence", "disproved_step", "only_implementation", "same_fix", "callers checked:"]) expect(finder).not.toContain(word);
+  });
 });
