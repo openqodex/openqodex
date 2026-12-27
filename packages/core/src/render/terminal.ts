@@ -6,9 +6,9 @@ import {
   countLines,
   coverageLine,
   display,
+  everyPlace,
   findingTitle,
   firstLine,
-  location,
   lowConfidenceReason,
   openQuestion,
   orderPossible,
@@ -20,7 +20,7 @@ import {
 // before the renderer adds its own colour codes.
 function findingLines(f: ReportFinding, c: ReturnType<typeof pc.createColors>, possible = false): string[] {
   const title = possible ? findingTitle(f) : f.title;
-  const lines = [`  ${c.bold(display(location(f)))}  ${display(title)}`];
+  const lines = [`  ${c.bold(display(everyPlace(f)))}  ${display(title)}`];
   const desc = display(firstLine(f.description));
   if (desc) lines.push(`    ${desc}`);
   if (possible) lines.push(`    Open question: ${display(openQuestion(f))}`);

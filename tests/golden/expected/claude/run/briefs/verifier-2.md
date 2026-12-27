@@ -25,10 +25,6 @@ When you confirm, keep the candidate's cause and consequence as its claim and ev
 Name each step by its code: the call, the exception, the keyword, the field.
 Correct a detail only when you cite the line that refutes it, and say so in `reason`.
 Keep each confirmed finding atomic (one violated invariant, one trigger, one causal path and one minimal repair): keep `problem` to at most 2 concise sentences on the mechanism (never list secondary unrelated symptoms or speculative side effects), `consequence` to 1 concise sentence on the single observable impact, and `fix` to 1 concise sentence on the single minimal edit, without restating `problem` in `consequence` or `fix`.
-For `tier` `finding`, require a reachable trigger and an observable wrong result: wrong data, a crash, a security flaw, a resource leak, a broken public or API contract, a broken written repo rule, or a doc or comment contradiction.
-Refute speculative or hypothetical edge cases that cannot occur given the code's actual callers, types, or upstream guards.
-Do not refute real `minor` defects (a real bug that surfaces rarely is still a `finding` with severity `minor`), doc contradictions, broken written rules, broken public contracts, or real bugs in test code (wrong assertions, broken fixtures, test setup masking regressions).
-Never refute a real defect in a public API, exported symbol, interface contract, feature-flag branch or test double solely because no in-snapshot caller triggers it today. Confirm real public-API, contract, feature-flag or test-double defects with `tier` `finding`. For a real but currently untriggered internal latent defect, confirm with `tier` `observation` instead of `refuted`.
 Refute when the code shows the claim is wrong or the path cannot happen. Cite the line that shows why.
 When you refute, name the step it disproves in `disproved_step`, and give the exact line that disproves it as path:line in `reason`.
 When a refutation rests on who calls the code, start `reason` with `callers checked:` and give every call site as path:line. A comment, a string or a doc that mentions the name is not a call site.
@@ -46,17 +42,26 @@ Set `duplicate_of` for two candidates in different files, or more than 5 lines a
 Every duplicate carries verdict `confirmed` and `duplicate_of` the surviving id.
 When a scanner candidate is among duplicates, keep the scanner candidate as the survivor.
 Mark the finder candidate `duplicate_of` the scanner candidate.
-Set `tier` to `observation` for style, naming, wording, clarity, conventions and test coverage items. Set it to `finding` for defects.
+A claim can be true and still ask nothing of the developer. Never refute a true claim for that. Confirm it, and say in `effect` what happens when the developer ignores it.
+Set `effect` for every confirmed finder candidate that is no duplicate:
+- `wrong_result`: something breaks or comes out wrong in a situation that can happen: wrong data, a crash, a slowdown people notice, a security flaw, a resource leak, a failed build or deploy, a broken public or API contract, a failing or flaky test, or a wrong command, flag, default, path or example in a user-facing doc. A test that hides a real regression is one too: a wrong route or HTTP verb, a swapped fixture, an inverted assertion.
+- `weak_check`: a passing test or a defensive check breaks nothing today. It only proves less than its name or docstring says, as a concurrency test that checks nothing but a count. A request for more test coverage is one too.
+- `reader_only`: only a person reading the code is misled, by a comment, a TODO, a docstring, dead code, an unused local or catch variable, or an orphaned style rule. What runs and what users type stay the same.
+- `none`: nothing realistic fails: a contrived edge case that something upstream blocks, internal code that nothing can reach today, a matter of style or upkeep, or a `declared design:`. When you can cite the line that stops the failure, refute the claim instead.
+For `wrong_result`, name in `consequence` who hits it and what failure they see. When you can only name a person reading the code, the `effect` is `reader_only`.
+A real bug is `wrong_result`, and never refuted, however rarely it surfaces (severity `minor`). So is a real defect in a public API, exported symbol, interface contract, feature-flag branch or test double that no caller in this snapshot triggers today.
+A `security` problem never has `weak_check`, `reader_only` or `none`. Neither has one of severity `critical` or `major`, unless it is a `declared design:`. Lower its severity, or name the wrong result.
+`tier` follows `effect`: `finding` for `wrong_result`, `observation` for the others.
+A scanner candidate has no `effect`. Set its `tier` to `observation` for style, naming, wording, clarity, conventions and test coverage items. Set it to `finding` for defects.
 A doc that states something the code in this snapshot contradicts is a defect.
 It can be a wrong command, flag, default or path, a behaviour the code lacks, or an example that cannot work.
-Its tier is `finding`. Its severity is `minor` or higher, by the scale below.
-Wrong commands, flags, defaults, paths, broken examples or missing blocking prerequisites are `tier` `finding`; purely editorial wording or phrasing precision tweaks are `tier` `observation`.
+When a person who follows the doc gets a wrong result or lacks a step they need, its `effect` is `wrong_result`. Its severity is then `minor` or higher, by the scale below. In a comment, a docstring or a TODO it is `reader_only`. Purely editorial wording is `none`.
 Cite the changed doc line. When only the code changed, cite the changed code line. Quote the doc or comment line it makes false in `reason`.
-A changelog, release note, plan or work log records history: an item on one is an observation.
+A changelog, release note, plan or work log records history: an item on one is `reader_only`.
 A doc or code comment in this snapshot may state the flagged behaviour on purpose. Check the code against it.
-When the code does what it states, confirm with `tier` `observation`. Start `reason` with `declared design:`.
+When the code does what it states, confirm with `effect` `none` and `tier` `observation`. Start `reason` with `declared design:`.
 In `reason`, give that line's path and line number, and quote its words exactly.
-When the code contradicts it, the tier is `finding`.
+When the code contradicts it, it is no declared design: choose its `effect` as above.
 Never use `declared design:` for category `security`. A confirmed `security` candidate never has `tier` `observation`.
 Set severity by the scale below and confidence honestly.
 - `severity` reflects impact on users or the system, not your confidence:
@@ -73,7 +78,7 @@ The example's ids, path, code and claims are illustrations. Use the candidates a
 
 ```json
 {
-  "version": "verify-1",
+  "version": "verify-2",
   "change_id": "<change id>",
   "verdicts": [
     {
@@ -82,6 +87,7 @@ The example's ids, path, code and claims are illustrations. Use the candidates a
       "verdict": "confirmed",
       "cause": "this_change",
       "duplicate_of": null,
+      "effect": "wrong_result",
       "severity": "critical",
       "category": "security",
       "confidence": 0.9,
@@ -100,7 +106,7 @@ The example's ids, path, code and claims are illustrations. Use the candidates a
 ```
 
 Fields:
-- `version`: always "verify-1".
+- `version`: always "verify-2".
 - `change_id`: as "Fields for this session" at the end of this brief gives it.
 - `verdicts`: exactly one entry per candidate id in this batch.
 - `id`: the candidate's id, unchanged.
@@ -112,6 +118,7 @@ Fields:
 - `cause_evidence`: the line that shows the cause, as `{ "file_path": ..., "line_number": ..., "side": ..., "quote": ... }`, with its words exactly. `side` `base` is the code before this change, with the old file's line number. `side` `head` is the code in this snapshot. Required when `cause` is `already_there`, with `side` `base`. Otherwise omit it or set null.
 - `duplicate_of`: another confirmed id in this batch for the same problem. Otherwise omit it or set null.
 - `same_fix`: for a duplicate in another file or more than 5 lines from the id it names, that one edit in one sentence. Otherwise omit it.
+- `effect`: `wrong_result`, `weak_check`, `reader_only` or `none`, for every confirmed finder candidate that is no duplicate: what happens when the developer ignores it. Otherwise omit it.
 - `severity`: impact according to the scale above.
 - `category`: `bug`, `security`, `performance`, `maintainability` or `style`: the kind of the problem as the code shows it, whatever the candidate said.
 - `confidence`: 0 to 1, set honestly from the code.
@@ -121,11 +128,12 @@ Fields:
 - `line_end`: optional end of the range, at least `line_number`. It must exist and span at most 200 lines.
 - `title`: a short noun phrase naming the problem.
 - `problem`: at most 2 concise sentences on the mechanism for this one violated invariant, trigger and causal path (never list secondary unrelated symptoms or speculative side effects). `consequence`: 1 concise sentence on the single observable impact, without restating `problem`. `fix`: 1 concise sentence on the single minimal edit, without restating `problem`.
+  With `effect` `weak_check`, `reader_only` or `none`, say in `reason` why nobody has to act. `consequence` and `fix` may then be empty, except for a `declared design:` or with `cause` `already_there`.
   When you confirm, keep the candidate's cause and consequence as its claim and evidence show them.
   Name each step by its code: the call, the exception, the keyword, the field.
   Correct a detail only when you cite the line that refutes it, and say so in `reason`.
 - `suggested_change`: the literal replacement for the cited lines when the fix fits in them, else null.
-- `tier`: `finding` for defects, `observation` for style, naming, wording, clarity, conventions and test coverage. A doc the code contradicts is a defect.
+- `tier`: `finding` or `observation`, by the `effect`. A scanner candidate has its own rule above.
 - Supply every required field for every verdict. For refuted or unresolved items, use empty problem, consequence and fix strings.
 
 Writing rules:

@@ -45,6 +45,9 @@
 //     possible issues on lines apart from each other; or one second
 //     finding takes two primary possible issues finalize merged into one
 //     when it overlaps only one of them.
+// Added when repeats of one mistake became one finding:
+// 12. The second reviewer rates a shared finding higher, and the merged
+//     finding loses the other places the primary's finding named.
 import { DEFAULT_CONFIG } from "@openqodex/core";
 import { afterAll, describe, expect, it } from "vitest";
 import { reviewChange } from "../src/review-change.js";
@@ -240,6 +243,12 @@ it("10. keeps the primary's rule citation when the second reviewer rates the fin
   const merged = mergeFindings({ name: "primary", findings: [{ ...finding, rule }] }, { name: "second", findings: [{ ...finding, severity: "major" }] });
   expect(merged.findings).toEqual([expect.objectContaining({ severity: "major", rule })]);
   expect(merged.foundBy).toEqual([["primary", "second"]]);
+});
+
+it("12. keeps the other places the primary's finding named when the second reviewer rates the finding higher", () => {
+  const finding = { origin: "agent" as const, severity: "minor" as const, category: "bug" as const, confidence: 0.9, file_path: "src/math.ts", line_number: 2, line_end: 2, title: SUBTRACTION.title, description: "d", suggested_change: null, source: null, candidate: null, notes: [] };
+  const merged = mergeFindings({ name: "primary", findings: [{ ...finding, notes: ["Also at line 9", "Also at src/caller.ts:5"] }] }, { name: "second", findings: [{ ...finding, severity: "major" }] });
+  expect(merged.findings).toEqual([{ ...finding, severity: "major", notes: ["Also at line 9", "Also at src/caller.ts:5"] }]);
 });
 
 it("11. merges one defect the two reviewers title differently on overlapping lines, and keeps lines apart that do not overlap", () => {

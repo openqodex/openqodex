@@ -30,7 +30,7 @@ export function candidate(file: string, title = "Unsafe operation"): FindCandida
 // Six defects on one file: a full verifier batch.
 export const sixOn = (file: string): FindCandidate[] => Array.from({ length: 6 }, (_, i) => ({ ...candidate(file, `Defect ${i + 1}`), claim: `Step ${i + 1} accepts unsafe input.` }));
 export function verdict(c: VerifyCandidate, outcome: VerifyVerdict["verdict"] = "confirmed"): VerifyVerdict {
-  return { id: c.id, verdict: outcome, reason: "The changed operation accepts unsafe input.", severity: "major", category: c.kind === "finder" ? c.candidate.category : "security", confidence: 0.9, file_path: c.kind === "finder" ? c.candidate.file_path : c.candidate.filePath, line_number: 1, title: c.kind === "finder" ? c.candidate.title : "Unsafe scanner operation", problem: "The changed operation accepts unsafe input.", consequence: "A caller can cause incorrect output.", fix: "Validate the input before using it.", tier: "finding" };
+  return { id: c.id, verdict: outcome, reason: "The changed operation accepts unsafe input.", severity: "major", category: c.kind === "finder" ? c.candidate.category : "security", confidence: 0.9, file_path: c.kind === "finder" ? c.candidate.file_path : c.candidate.filePath, line_number: 1, title: c.kind === "finder" ? c.candidate.title : "Unsafe scanner operation", problem: "The changed operation accepts unsafe input.", consequence: "A caller can cause incorrect output.", fix: "Validate the input before using it.", tier: "finding", ...(c.kind === "finder" ? { effect: "wrong_result" as const } : {}) };
 }
 // Where the report, verdicts.json and the ledger of a staged review disagree
 // about how a candidate ended. Empty when they tell one story.

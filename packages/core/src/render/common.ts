@@ -246,6 +246,22 @@ export function location(f: { file_path: string; line_number: number; line_end: 
   return f.line_end > f.line_number ? `${f.file_path}:${f.line_number}-${f.line_end}` : `${f.file_path}:${f.line_number}`;
 }
 
+// Whether a note names more places of the mistake its finding is about.
+export const namesPlaces = (note: string): boolean => note.startsWith("Also at ");
+
+// Those places, for an output that prints no notes: beside the finding's own,
+// or behind its text when the output holds one place a finding.
+const repeatedAt = (f: ReportFinding): string[] => (f.notes ?? []).filter(namesPlaces).map((note) => `a${note.slice(1)}`);
+
+export function everyPlace(f: ReportFinding): string {
+  return [location(f), ...repeatedAt(f)].join(", ");
+}
+
+export function otherPlaces(f: ReportFinding): string {
+  const also = repeatedAt(f);
+  return also.length > 0 ? ` (${also.join(", ")})` : "";
+}
+
 export function candidateLocation(c: Candidate): string {
   return c.lineEnd > c.lineStart ? `${c.filePath}:${c.lineStart}-${c.lineEnd}` : `${c.filePath}:${c.lineStart}`;
 }

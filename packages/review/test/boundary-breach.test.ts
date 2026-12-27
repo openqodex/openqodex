@@ -91,7 +91,7 @@ function harness(first: (role: string) => Turn | "hold" | undefined, opts: { tra
       const answer: FindAnswer = { version: "find-3", change_id: f.change.id, unit: brief.unit.id, examined: brief.unit.hunks.map((h) => h.id), summary: "The operation changed.", candidates: brief.pass === "all" || brief.pass === "local" ? (opts.raise ?? ((file) => [candidate(file)]))(brief.unit.files[0]!) : [] };
       return answerTurn(answer);
     }
-    const answer: VerifyAnswer = { version: "verify-1", change_id: f.change.id, verdicts: brief.batch!.candidates.map((c) => verdict(c)) };
+    const answer: VerifyAnswer = { version: "verify-2", change_id: f.change.id, verdicts: brief.batch!.candidates.map((c) => verdict(c)) };
     opts.edit?.(role, answer);
     return { ...answerTurn(answer), calls: opts.extra?.(role) ?? [] };
   };

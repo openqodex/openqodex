@@ -40,7 +40,7 @@ import { removeTempDirs, tempDir } from "../../../tests/temp-dirs.mjs";
 import { TIMED_OUT } from "../src/agents/driver.js";
 import type { Turn } from "../src/agents/driver.js";
 import { RECONCILE_ROLE, runStagedReview } from "../src/stages.js";
-import type { ReconcileMerge, StagedArgs, StagedCheckpointData } from "../src/stages.js";
+import type { ReconcileGroup, StagedArgs, StagedCheckpointData } from "../src/stages.js";
 import { MAX_BRIEF_BYTES } from "../src/units.js";
 import { perFile } from "./units-of.js";
 import { candidate, cleanupFixtures, disagreements, fixture, scanner, verdict } from "./staged-fixture.js";
@@ -68,7 +68,7 @@ type Script = {
   find?: (role: string, unit: ReviewUnit) => FindCandidate[];
   // Edits a verifier's answer, which confirms every candidate as raised.
   verify?: (answer: VerifyAnswer, role: string) => void;
-  merges?: ReconcileMerge[];
+  groups?: ReconcileGroup[];
   // The turn a session gives instead of an answer, by role.
   instead?: (role: string) => Turn | undefined;
   // The breach a session reports once it is closed, by role.
@@ -106,14 +106,14 @@ async function review(script: Script = {}) {
           await new Promise((resolve) => setTimeout(resolve, script.delay?.(role) ?? 0));
           const other = script.instead?.(role);
           if (other !== undefined) return other;
-          if (role === RECONCILE_ROLE) return says({ version: "reconcile-1", change_id: f.change.shortId, merges: script.merges ?? [] });
+          if (role === RECONCILE_ROLE) return says({ version: "reconcile-2", change_id: f.change.shortId, groups: script.groups ?? [] });
           brief ??= JSON.parse(text.split("\nPrevious answer:")[0]!) as NonNullable<typeof brief>;
           if (brief.unit) {
             const hunks = brief.unit.hunks.map((h) => h.id);
             const answer: FindAnswer = { version: "find-3", change_id: f.change.id, unit: brief.unit.id, examined: hunks, summary: "The operation changed.", candidates: script.find ? script.find(role, brief.unit) : [raise(brief.unit.files[0]!, 3, "Missing check")] };
             return says(answer);
           }
-          const answer: VerifyAnswer = { version: "verify-1", change_id: f.change.id, verdicts: brief.batch!.candidates.map((c) => ({ ...verdict(c), line_number: c.kind === "finder" ? c.candidate.line_number : c.candidate.lineStart })) };
+          const answer: VerifyAnswer = { version: "verify-2", change_id: f.change.id, verdicts: brief.batch!.candidates.map((c) => ({ ...verdict(c), line_number: c.kind === "finder" ? c.candidate.line_number : c.candidate.lineStart })) };
           script.verify?.(answer, role);
           return says(answer);
         },
@@ -168,8 +168,8 @@ describe("every candidate, from its raise to its place", () => {
       { ...raised, seq: 7, id: "drop:u1:1", mark: markOf("a.ts", 5), line_number: 5, title: "Invented" },
       { v: 1, seq: 8, at: "rejected", id: "drop:u1:1", stage: "finder_evidence", reason: "evidence not found" },
       { ...verdictOf, seq: 9, id: "c1", verdict: "refuted", reason: "The linter misread the line." },
-      { ...verdictOf, seq: 10, id: "k1", verdict: "confirmed" },
-      { ...verdictOf, seq: 11, id: "k2", verdict: "confirmed", duplicate_of: "k1" },
+      { ...verdictOf, seq: 10, id: "k1", verdict: "confirmed", effect: "wrong_result" },
+      { ...verdictOf, seq: 11, id: "k2", verdict: "confirmed", effect: "wrong_result", duplicate_of: "k1" },
       { v: 1, seq: 12, at: "merged", id: "k2", into: "k1", by: "verify" },
       { v: 1, seq: 13, at: "placed", id: "k1", group: "finding", rule: "confirmed" },
       { v: 1, seq: 14, at: "placed", id: "k1:folded1", group: "hidden", rule: "duplicate", folded_into: "k1" },
@@ -244,11 +244,11 @@ describe("merges, each by the step that made it", () => {
   it("puts the reconciler's merges down to it, across batches and within one", async () => {
     const { at, place } = await review({
       ...TWO_BATCHES,
-      merges: [{ keep: "k1", drop: "k1001", reason: "One helper fixes both." }, { keep: "k1", drop: "k2", reason: "One lock fixes both." }],
+      groups: [{ lead: "k1", also: ["k1001"], cause: "Neither file checks its input.", fix: "Check the input." }, { lead: "k3", also: ["k2"], cause: "Neither write takes the lock.", fix: "Take the lock." }],
     });
     expect(at("merged").map(({ id, into, by, reason }) => [id, into, by, reason])).toEqual([
-      ["k1001", "k1", "reconcile", "One helper fixes both."],
-      ["k2", "k1", "reconcile", "One lock fixes both."],
+      ["k1001", "k1", "reconcile", "Neither file checks its input."],
+      ["k2", "k3", "reconcile", "Neither write takes the lock."],
     ]);
     expect(at("verdict").map((e) => [e.session, e.duplicate_of])).toEqual([...Array(6).fill(["verifier:1", null]), ...Array(2).fill(["verifier:2", null])]);
     expect(place("k1001")).toEqual({ at: "placed", id: "k1001", group: "hidden", rule: "duplicate", folded_into: "k1" });
@@ -330,7 +330,7 @@ describe("a correction after the verifiers", () => {
       // In the second file, so the first file's batch is never asked again.
       scanners: [scanner("b.ts", "c1")],
       verify: wrongFile,
-      merges: [{ keep: "k1", drop: "k2", reason: "One lock fixes both." }, { keep: "k1", drop: "k1002", reason: "One helper fixes both." }],
+      groups: [{ lead: "k1", also: ["k2", "k1002"], cause: "None of them takes the lock.", fix: "Take the lock." }],
     });
     expect(at("verdict").map((e) => [e.id, e.duplicate_of])).toEqual(["k1", "k2", "k3", "k4", "k5", "k6", "c1", "k1001", "k1002", "c1"].map((id) => [id, null]));
     expect(at("merged").map(({ id, into, by }) => [id, into, by])).toEqual([["k2", "k1", "reconcile"], ["k1002", "k1", "reconcile"]]);
@@ -359,6 +359,7 @@ describe("a correction after the verifiers", () => {
 //   low_confidence  below_floor       confirmed, far under the floor, or a note under it
 //   low_confidence  unresolved        not settled, raised under 0.6
 //   hidden          refuted           the verifier disproved it
+//   hidden          no_action         confirmed, but nothing breaks when the developer ignores it
 //   hidden          already_there     the old code had it, folded into the older issue it repeats
 //   hidden          duplicate         folded into a shown candidate, null when that one is unknown
 //   hidden          rule_disabled     the config turned its rule off
@@ -377,6 +378,7 @@ describe("the place of a candidate", () => {
     { name: "a confirmed problem a little under the floor", place: { group: "possible", rule: "below_floor" }, script: { verify: (a) => { only(a, "k1").confidence = 0.6; } } },
     { name: "an unsettled problem raised with confidence", place: { group: "possible", rule: "unresolved" }, script: { verify: (a) => { only(a, "k1").verdict = "unresolved"; } } },
     { name: "a confirmed problem whose cause is open", place: { group: "possible", rule: "cannot_tell" }, script: { verify: (a) => { only(a, "k1").cause = "cannot_tell"; } } },
+    { name: "a confirmed problem that breaks nothing", place: { group: "hidden", rule: "no_action" }, script: { verify: (a) => { Object.assign(only(a, "k1"), { effect: "reader_only", severity: "minor" }); } } },
     { name: "a confirmed problem the old code had", place: { group: "hidden", rule: "already_there" }, script: { verify: (a) => older(only(a, "k1")) } },
     { name: "a refuted problem the old code had too", place: { group: "hidden", rule: "refuted" }, script: { verify: (a) => { older(only(a, "k1")); only(a, "k1").verdict = "refuted"; only(a, "k1").reason = "a.ts:2 guards the input before this call."; } } },
     { name: "a problem refuted on the word that the old code had it", place: { group: "possible", rule: "unresolved" }, script: { verify: (a) => { older(only(a, "k1")); only(a, "k1").verdict = "refuted"; } } },
@@ -399,7 +401,7 @@ describe("the place of a candidate", () => {
     { name: "the thirteenth note", id: "k13", place: { group: "hidden", rule: "observation_omitted" }, script: { find: () => Array.from({ length: 13 }, (_, i) => raise("a.ts", i * 4 + 1, `Note ${i + 1}`)), verify: (a) => { a.verdicts.forEach((v) => { v.tier = "observation"; v.confidence = v.id === "k13" ? 0.8 : 0.9; }); } } },
     { name: "a problem whose verifier ran out of time", place: { group: "not_verified", rule: "deadline_timeout" }, script: { instead: verifiers(fails(TIMED_OUT)) } },
     { name: "a problem whose verifier failed", place: { group: "not_verified", rule: "reviewer_failed" }, script: { instead: verifiers(fails("the reviewer exited with code 1")) } },
-    { name: "a problem whose verifier never gave an answer that holds", place: { group: "not_verified", rule: "answer_rejected" }, script: { instead: verifiers(says({ version: "verify-1", verdicts: [] })) } },
+    { name: "a problem whose verifier never gave an answer that holds", place: { group: "not_verified", rule: "answer_rejected" }, script: { instead: verifiers(says({ version: "verify-2", verdicts: [] })) } },
     { name: "a problem whose verifier left its boundary", place: { group: "not_verified", rule: "boundary_breach" }, script: { instead: verifiers(fails("the reviewer used a tool it was not given", true)) } },
     { name: "a problem whose verifier brief is too big", place: { group: "not_verified", rule: "brief_too_big" }, script: { tune: (args) => { args.verifyBrief = () => ({ text: "x".repeat(MAX_BRIEF_BYTES + 1) }); } } },
   ])("$name", async ({ id = "k1", place, script }) => {

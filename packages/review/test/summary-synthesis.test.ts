@@ -99,7 +99,7 @@ async function runSummaryReview(opts: RunOpts) {
       }
       const batch = meta.batch!;
       const answer: VerifyAnswer = {
-        version: "verify-1",
+        version: "verify-2",
         change_id: change.shortId,
         verdicts: batch.candidates.map((c) => verdict(c)),
       };

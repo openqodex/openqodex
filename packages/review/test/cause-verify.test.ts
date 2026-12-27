@@ -108,7 +108,7 @@ const PROSE = { problem: "The loop reads one place past the end.", consequence: 
 // The answer of a stand-in reviewer to one brief.
 function answerTo(brief: string, raised: readonly Raised[], said: Said): unknown {
   const change_id = /`change_id`: `([0-9a-f]{12})`/.exec(brief)?.[1] ?? "missing";
-  if (brief.startsWith("# OpenQodex post-verification reconciliation")) return { version: "reconcile-1", change_id, merges: [] };
+  if (brief.startsWith("# OpenQodex post-verification reconciliation")) return { version: "reconcile-2", change_id: /"change_id": "([0-9a-f]{12})"/.exec(brief)?.[1], groups: [] };
   if (brief.startsWith("# OpenQodex review brief: find pass")) {
     const hunks = [...brief.matchAll(/^### (h\d+) (\S+) /gm)].map((m) => ({ id: m[1]!, path: m[2]! }));
     const ids = hunks.map((h) => h.id);
@@ -125,11 +125,11 @@ function answerTo(brief: string, raised: readonly Raised[], said: Said): unknown
   const verdicts = blocks.map(({ id, title, file_path, line_number }): VerifyVerdict => {
     const { duplicate_of, ...rest } = said[title] ?? {};
     return {
-      id, verdict: "confirmed", reason: `${file_path}:${line_number} shows the defect.`, severity: "major", category: "bug", confidence: 0.9, file_path, line_number, title, ...PROSE, tier: "finding",
+      id, verdict: "confirmed", reason: `${file_path}:${line_number} shows the defect.`, severity: "major", category: "bug", confidence: 0.9, file_path, line_number, title, ...PROSE, tier: "finding", effect: "wrong_result",
       ...rest, duplicate_of: blocks.find((b) => b.title === duplicate_of)?.id ?? null,
     };
   });
-  return { version: "verify-1", change_id, verdicts } satisfies VerifyAnswer;
+  return { version: "verify-2", change_id, verdicts } satisfies VerifyAnswer;
 }
 
 const usage = { turns: 1, input_tokens: 10, output_tokens: 5, cost_usd: null };
@@ -455,12 +455,12 @@ const realChange = (): Promise<Checked> => (real ??= checked(kinds()));
 const finder = (n: number, over: Raised): Extract<VerifyCandidate, { kind: "finder" }> => ({ id: `k${n}`, kind: "finder", foundBy: ["finder:u1:all"], candidate: raisedBy(over) });
 const EDITED: Raised = { at: "src/edit.ts:31", quote: "const newName = load();", title: "Load can fail" };
 const saidOf = (c: Extract<VerifyCandidate, { kind: "finder" }>, over: Partial<VerifyVerdict> = {}): VerifyVerdict => ({
-  id: c.id, verdict: "confirmed", reason: "src/edit.ts:31 shows the defect.", severity: "major", category: "bug", confidence: 0.9, file_path: c.candidate.file_path, line_number: c.candidate.line_number, title: c.candidate.title, ...PROSE, tier: "finding", ...over,
+  id: c.id, verdict: "confirmed", reason: "src/edit.ts:31 shows the defect.", severity: "major", category: "bug", confidence: 0.9, file_path: c.candidate.file_path, line_number: c.candidate.line_number, title: c.candidate.title, ...PROSE, tier: "finding", effect: "wrong_result", ...over,
 });
 function check({ change, dir, impact }: Checked, items: Extract<VerifyCandidate, { kind: "finder" }>[], verdicts: unknown[]) {
   const batch = { file: items[0]!.candidate.file_path, hunks: [], candidates: items };
   const once = (value: unknown) => checkVerifyAnswer(value, batch, change, snapshotText(dir), lineCounter(dir), undefined, undefined, impact);
-  const first = once({ version: "verify-1", change_id: change.id, verdicts });
+  const first = once({ version: "verify-2", change_id: change.id, verdicts });
   // 16. An answer that passed is saved, and read again when the review resumes.
   if (first.errors.length === 0) expect(once(JSON.parse(JSON.stringify(first.answer)))).toMatchObject({ errors: [], answer: JSON.parse(JSON.stringify(first.answer)) });
   return { errors: first.errors, verdicts: first.answer.verdicts };
@@ -700,7 +700,7 @@ describe("which duplicates share one repair", () => {
     const long = { problem: "One thing is wrong. So is another. And a third." };
     const items = [on(1, "src/edit.ts:1"), on(2, "src/new.ts:1")];
     const { change, dir } = await realChange();
-    const answer = { version: "verify-1", change_id: change.id, verdicts: [saidOf(items[0]!), saidOf(items[1]!, { duplicate_of: "k1", ...long })] };
+    const answer = { version: "verify-2", change_id: change.id, verdicts: [saidOf(items[0]!), saidOf(items[1]!, { duplicate_of: "k1", ...long })] };
     const out = checkVerifyAnswer(answer, { file: "src/edit.ts", hunks: [], candidates: items }, change, snapshotText(dir), lineCounter(dir));
     expect(out.lengthErrors).toEqual([expect.stringContaining("candidate k2.problem")]);
   });

@@ -42,6 +42,8 @@
 //     skips the file that raised it and the candidate is never checked.
 // 11. A review incomplete for a cause no file is named for (a second
 //     reviewer the budget refused) still calls every file finished.
+// 12. A finding that stands for a mistake repeated at several places gives
+//     only its own place, so a host never tells the developer of the others.
 import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
@@ -71,8 +73,8 @@ function provider(fail = false, findings: Finding[] = []): ModelReviewer {
         const at = /^- Location: (.+):(\d+)$/m.exec(m[2]!)!;
         fixed.dropped.push({ candidate: m[1], reason: "The function is internal and never exposed.", file_path: at[1], line_number: Number(at[2]) });
       }
-      // The quote a finder cites: the changed line of the demo's subtraction.
-      const quote = (file: string, line: number) => file === "src/math.ts" && line === 2 ? "  return a - b;" : "";
+      // The quote a finder cites: the changed line of the demo's subtraction, or a line of `repo`'s large file.
+      const quote = (file: string, line: number) => file === "src/math.ts" && line === 2 ? "  return a - b;" : file === "big.ts" ? `export const value${line} = ${line};` : "";
       const digest = /^### (d\d+) /m.exec(brief)?.[1];
       if (digest && brief.startsWith("# OpenQodex review brief: find")) {
         const changeId = /^Change: (\S+)$/m.exec(brief)?.[1] ?? JSON.parse(recorded(brief, findings)).change_id;
@@ -300,6 +302,22 @@ describe("4. every result path is honest", () => {
     const incomplete = await review(repo(), { deadlineMs: 1 });
     honest(incomplete);
     expect(incomplete.status).toBe("incomplete");
+  });
+
+  it("12. a finding for a repeated mistake names every place in its text, beside its own", async () => {
+    const at = (line: number): Finding => ({ ...SUBTRACTION, file_path: "big.ts", line_number: line, title: `Value ${line} unchecked` });
+    const inner = provider(false, [at(3), at(17), SUBTRACTION]);
+    const model: ModelReviewer = { ...inner, async complete(request) {
+      const brief = request.messages.find((m) => m.role === "user")!.text;
+      if (!brief.startsWith("# OpenQodex post-verification reconciliation")) return inner.complete(request);
+      const [lead, ...also] = [...brief.matchAll(/^    "id": "(k\d+)"/gm)].map((m) => m[1]);
+      const groups = [{ lead, also, cause: "No value is checked.", fix: "Check each value." }];
+      return { message: { text: JSON.stringify({ version: "reconcile-2", change_id: /"change_id": "([0-9a-f]{12})"/.exec(brief)![1], groups }), toolCalls: [] }, usage: { model: "honesty-fixture", inputTokens: 10, outputTokens: 10 } };
+    } };
+    const result = await review(repo(20), { model });
+    honest(result);
+    expect(result.status, result.reason).toBe("complete");
+    expect(result.findings.map((f) => [f.file, f.lineStart, f.title, f.problem])).toEqual([["big.ts", 3, "Value 3 unchecked", `${SUBTRACTION.problem} (also at line 17, also at src/math.ts:2)`]]);
   });
 
   it("refusing only finder:u2* calls returns verified findings, incomplete budget_refused, retryable false, and the missed units", async () => {

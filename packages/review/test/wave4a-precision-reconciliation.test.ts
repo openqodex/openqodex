@@ -11,7 +11,6 @@ import {
   buildReconcileBrief,
   parseReconcileAnswer,
   runStagedReview,
-  shouldRunReconciliation,
   validateReconcileMerges,
   verifyBatchCheckpointKey,
 } from "../src/stages.js";
@@ -51,7 +50,7 @@ function setup(opts: SetupOpts = {}) {
           }
           return reply(out);
         }
-        return reply({ version: "reconcile-1", change_id: f.change.shortId, merges: [] });
+        return reply({ version: "reconcile-2", change_id: f.change.shortId, groups: [] });
       }
       const parsed = JSON.parse(briefText.split("\nPrevious answer:")[0]!) as { unit?: ReviewUnit; batch?: VerifyBatch; pass?: string };
       if (parsed.unit) {
@@ -70,7 +69,7 @@ function setup(opts: SetupOpts = {}) {
       const round = (verifyRounds.get(roleKey) ?? 0) + 1;
       verifyRounds.set(roleKey, round);
       const base: VerifyAnswer = {
-        version: "verify-1",
+        version: "verify-2",
         change_id: f.change.id,
         verdicts: batch.candidates.map((c) => verdict(c)),
       };
@@ -238,7 +237,6 @@ describe("Lever 2: unresolved -> possible includes redacted open-question reason
 describe("Lever 3: post-verification causal reconciliation helpers", () => {
   const item = (over: Partial<ReconcileItem> & { id: string }): ReconcileItem => ({
     kind: "finder",
-    batchId: "verifier:u1:1",
     file_path: "src/a.ts",
     line_number: 10,
     line_end: 10,
@@ -248,84 +246,19 @@ describe("Lever 3: post-verification causal reconciliation helpers", () => {
     tier: "finding",
     title: "Broken guard",
     problem: "Guard is missing.",
+    consequence: "Bad input is stored.",
     fix: "Add guard.",
     ...over,
   });
 
-  it("gates reconciliation on >= 2 batches and (>= 4 confirmed items OR cross-batch doc+code) with at least 1 finder", () => {
-    // 1 batch with 5 items -> skip
-    expect(
-      shouldRunReconciliation([
-        item({ id: "k1" }),
-        item({ id: "k2" }),
-        item({ id: "k3" }),
-        item({ id: "k4" }),
-        item({ id: "k5" }),
-      ]),
-    ).toBe(false);
-
-    // 2 batches with 3 code items -> skip
-    expect(
-      shouldRunReconciliation([
-        item({ id: "k1", batchId: "verifier:u1:1", file_path: "src/a.ts" }),
-        item({ id: "k2", batchId: "verifier:u1:1", file_path: "src/a.ts" }),
-        item({ id: "k1001", batchId: "verifier:u2:1", file_path: "src/b.ts" }),
-      ]),
-    ).toBe(false);
-
-    // 2 batches with 4 items (all scanner) -> skip
-    expect(
-      shouldRunReconciliation([
-        item({ id: "c1", kind: "scanner", batchId: "verifier:u1:1" }),
-        item({ id: "c2", kind: "scanner", batchId: "verifier:u1:1" }),
-        item({ id: "c3", kind: "scanner", batchId: "verifier:u2:1" }),
-        item({ id: "c4", kind: "scanner", batchId: "verifier:u2:1" }),
-      ]),
-    ).toBe(false);
-
-    // 2 batches with 4 items including finder -> run
-    expect(
-      shouldRunReconciliation([
-        item({ id: "k1", batchId: "verifier:u1:1", file_path: "src/a.ts" }),
-        item({ id: "k2", batchId: "verifier:u1:1", file_path: "src/a.ts" }),
-        item({ id: "k1001", batchId: "verifier:u2:1", file_path: "src/b.ts" }),
-        item({ id: "k1002", batchId: "verifier:u2:1", file_path: "src/b.ts" }),
-      ]),
-    ).toBe(true);
-
-    // 2 batches with 1 doc + 1 code across different batches -> run
-    expect(
-      shouldRunReconciliation([
-        item({ id: "k1", batchId: "verifier:u1:1", file_path: "src/cli.ts" }),
-        item({ id: "k1001", batchId: "verifier:u2:1", file_path: "README.md" }),
-      ]),
-    ).toBe(true);
-
-    // 2 batches with 1 doc + 1 build file across different batches -> run
-    expect(
-      shouldRunReconciliation([
-        item({ id: "k1", batchId: "verifier:u1:1", file_path: "package.json" }),
-        item({ id: "k1001", batchId: "verifier:u2:1", file_path: "docs/install.txt" }),
-      ]),
-    ).toBe(true);
-
-    // 1 doc + 1 code in the SAME batch, and nothing in a 2nd batch -> skip
-    expect(
-      shouldRunReconciliation([
-        item({ id: "k1", batchId: "verifier:u1:1", file_path: "src/cli.ts" }),
-        item({ id: "k2", batchId: "verifier:u1:1", file_path: "README.md" }),
-      ]),
-    ).toBe(false);
-  });
-
   it("enforces all merge safety invariants in validateReconcileMerges", () => {
     const items: ReconcileItem[] = [
-      item({ id: "c1", kind: "scanner", batchId: "verifier:u1:1", file_path: "src/a.ts", category: "security" }),
-      item({ id: "k1", kind: "finder", batchId: "verifier:u2:1", file_path: "src/b.ts", category: "security" }),
-      item({ id: "k2", kind: "finder", batchId: "verifier:u3:1", file_path: "src/c.ts", category: "bug", tier: "observation" }),
-      item({ id: "k3", kind: "finder", batchId: "verifier:u4:1", file_path: "src/d.ts", category: "bug", tier: "finding" }),
-      item({ id: "k4", kind: "finder", batchId: "verifier:u5:1", file_path: "src/e.ts", category: "bug", tier: "finding" }),
-      item({ id: "k5", kind: "finder", batchId: "verifier:u6:1", file_path: "src/f.ts", category: "bug", tier: "finding", confidence: 0.55 }),
+      item({ id: "c1", kind: "scanner", file_path: "src/a.ts", category: "security" }),
+      item({ id: "k1", kind: "finder", file_path: "src/b.ts", category: "security" }),
+      item({ id: "k2", kind: "finder", file_path: "src/c.ts", category: "bug", tier: "observation" }),
+      item({ id: "k3", kind: "finder", file_path: "src/d.ts", category: "bug", tier: "finding" }),
+      item({ id: "k4", kind: "finder", file_path: "src/e.ts", category: "bug", tier: "finding" }),
+      item({ id: "k5", kind: "finder", file_path: "src/f.ts", category: "bug", tier: "finding", confidence: 0.55 }),
     ];
 
     // Scanner cannot be dropped into finder
@@ -377,12 +310,12 @@ describe("Lever 3: post-verification causal reconciliation helpers", () => {
 
   it("parses valid reconcile JSON (raw and fenced) and rejects bad JSON or wrong change_id", () => {
     const change = { id: "a".repeat(64), shortId: "a".repeat(12) };
-    const valid = { version: "reconcile-1", change_id: change.shortId, merges: [{ keep: "k1", drop: "k1001", reason: "same" }] };
+    const valid = { version: "reconcile-2", change_id: change.shortId, groups: [{ lead: "k1", also: ["k1001"], cause: "Same guard.", fix: "Add it." }] };
     expect(parseReconcileAnswer(JSON.stringify(valid), change)).toEqual(valid);
     expect(parseReconcileAnswer("```json\n" + JSON.stringify(valid) + "\n```", change)).toEqual(valid);
     expect(parseReconcileAnswer("not json", change)).toBeNull();
     expect(parseReconcileAnswer(JSON.stringify({ ...valid, change_id: "wrong" }), change)).toBeNull();
-    expect(parseReconcileAnswer(JSON.stringify({ ...valid, version: "verify-1" }), change)).toBeNull();
+    expect(parseReconcileAnswer(JSON.stringify({ ...valid, version: "verify-2" }), change)).toBeNull();
   });
 
   it("redacts secrets in the reconcile brief", () => {
@@ -406,12 +339,10 @@ describe("Lever 3: end-to-end post-verification causal reconciliation in runStag
       onFind: fullFirst,
       onVerify: oneOfSix,
       onReconcile: () => ({
-        version: "reconcile-1",
+        version: "reconcile-2",
         change_id: f.change.shortId,
-        merges: [
-          { keep: "k1", drop: "k1001", reason: "Same missing input validation fixed in one helper." },
-          // Distinct defects k2001 and k3001 are left separate!
-        ],
+        // Distinct defects k2001 and k3001 are left separate.
+        groups: [{ lead: "k1", also: ["k1001"], cause: "Same missing input validation.", fix: "Validate the input." }],
       }),
     });
     const r = await runStagedReview(perFile(f.args));
@@ -425,7 +356,7 @@ describe("Lever 3: end-to-end post-verification causal reconciliation in runStag
     expect(droppedVerdict.outcome).toBe("duplicate");
     expect(droppedVerdict.duplicate_of).toBe("k1");
     expect(droppedVerdict.folded_into).toBe("k1");
-    expect(droppedVerdict.reason).toBe("merged with k1: Same missing input validation fixed in one helper.");
+    expect(droppedVerdict.reason).toBe("merged with k1: Same missing input validation.");
   });
 
   it("merges a cross-batch finder duplicate into a scanner survivor without breaking scanner accounting", async () => {
@@ -438,13 +369,13 @@ describe("Lever 3: end-to-end post-verification causal reconciliation in runStag
       },
       onVerify: oneOfSix,
       onReconcile: () => ({
-        version: "reconcile-1",
+        version: "reconcile-2",
         change_id: f.change.shortId,
-        merges: [
-          // Valid: finder k1001 merged into scanner c1.
-          { keep: "c1", drop: "k1001", reason: "Finder restates the same scanner defect." },
-          // Invalid: attempt to drop scanner c1 into finder k2001 must be ignored.
-          { keep: "k2001", drop: "c1", reason: "Should be rejected." },
+        groups: [
+          // Valid: finder k1001 behind scanner c1.
+          { lead: "c1", also: ["k1001"], cause: "Finder restates the same scanner defect.", fix: "Validate the input." },
+          // Invalid: scanner c1 behind finder k2001 must be ignored.
+          { lead: "k2001", also: ["c1"], cause: "Should be rejected.", fix: "None." },
         ],
       }),
     });
@@ -466,9 +397,9 @@ describe("Lever 3: end-to-end post-verification causal reconciliation in runStag
       onFind: fullFirst,
       onVerify: oneOfSix,
       onReconcile: () => ({
-        version: "reconcile-1",
+        version: "reconcile-2",
         change_id: f.change.shortId,
-        merges: [{ keep: "k1", drop: "k1001", reason: "Doc finding restates the code defect in app.ts." }],
+        groups: [{ lead: "k1", also: ["k1001"], cause: "Doc finding restates the code defect in app.ts.", fix: "Validate the input." }],
       }),
     });
     const r = await runStagedReview(perFile(f.args));
@@ -477,18 +408,6 @@ describe("Lever 3: end-to-end post-verification causal reconciliation in runStag
     expect(r.report.findings.map((item) => item.file_path)).toEqual(["app.ts"]);
     expect(r.report.findings[0]!.evidence).toContainEqual({ file_path: "README.md", line_number: 1 });
     expect(r.verdicts.find((v) => v.id === "k1001")?.outcome).toBe("duplicate");
-  });
-
-  it("skips reconciliation when fewer than 2 batches or fewer than 4 code-only items", async () => {
-    const twoItems = setup({ files: ["a.ts", "b.ts"], onFind: fullFirst, onVerify: oneOfSix });
-    const oneBatch = setup({ files: ["a.ts", "b.ts", "c.ts", "d.ts"] });
-    for (const [f, verifiers, found] of [[twoItems, 2, 2], [oneBatch, 1, 4]] as const) {
-      const r = await runStagedReview(perFile(f.args));
-      expect(r.missing).toEqual([]);
-      expect(f.openedRoles.filter((role) => role.startsWith("verifier:"))).toHaveLength(verifiers);
-      expect(f.openedRoles).not.toContain(RECONCILE_ROLE);
-      expect(r.report.findings).toHaveLength(found);
-    }
   });
 
   it("fails open on invalid JSON from the reconciler without marking the review incomplete", async () => {
@@ -555,9 +474,9 @@ describe("Lever 3: end-to-end post-verification causal reconciliation in runStag
         return oneOfSix(answer);
       },
       onReconcile: () => ({
-        version: "reconcile-1",
+        version: "reconcile-2",
         change_id: f.change.shortId,
-        merges: [{ keep: "k1", drop: "k2", reason: "Same guard missing in same file." }],
+        groups: [{ lead: "k1", also: ["k2"], cause: "Same guard missing in same file.", fix: "Add the guard." }],
       }),
     });
     writeFileSync(join(f.dir, "a.ts"), "unsafe operation\n".repeat(12));

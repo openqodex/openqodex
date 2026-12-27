@@ -446,17 +446,17 @@ it("asks the finder to follow changed operations through the whole flow across h
 
 // Failure cases: the verifier is told to file a wrong doc with style notes, so
 // it never counts; a wrong doc confirmed at nitpick is hidden by the default
-// threshold; the finder that checks contracts never compares a doc with code.
-it("tells the verifier a doc the code contradicts is a finding at minor or higher, and wording an observation", () => {
+// threshold; a stale comment or an old changelog line counts like a wrong
+// command; the finder that checks contracts never compares a doc with code.
+it("tells the verifier a doc that misleads its user is a wrong result at minor or higher, and a comment or wording is not", () => {
   for (const over of [{}, { instructionFiles: [{ path: "STYLE.md", text: "Use clear names." }] }]) {
     const text = buildVerifyBrief(args(over), batch).text;
     expect(text).not.toContain("naming, docs");
     expect(text).toContain("`observation` for style, naming, wording, clarity");
     expect(text).toContain("A doc that states something the code in this snapshot contradicts is a defect.");
-    expect(text).toContain("Its tier is `finding`. Its severity is `minor` or higher, by the scale below.");
+    expect(text).toContain("When a person who follows the doc gets a wrong result or lacks a step they need, its `effect` is `wrong_result`. Its severity is then `minor` or higher, by the scale below. In a comment, a docstring or a TODO it is `reader_only`. Purely editorial wording is `none`.");
     expect(text).toContain("Cite the changed doc line. When only the code changed, cite the changed code line. Quote the doc or comment line it makes false in `reason`.");
-    expect(text).toContain("A changelog, release note, plan or work log records history: an item on one is an observation.");
-    expect(text).toMatch(/^- `tier`: .* A doc the code contradicts is a defect\.$/m);
+    expect(text).toContain("A changelog, release note, plan or work log records history: an item on one is `reader_only`.");
   }
   const contracts = buildFindBrief(args(), unit, "contracts").text;
   expect(contracts).toContain("- Conventions: skip naming, wording, style and test-coverage nits; focus on behaviour and contracts.");
@@ -706,7 +706,7 @@ it("skips naming, wording, style and test-coverage nits unless repo rules ask fo
   expect(withFiles).toContain("Skip naming, wording, style and test-coverage nits unless the repository instructions or convention files explicitly ask for them.");
 });
 
-it("puts reason before verdict in verify brief JSON and Fields, sets materiality criteria, and protects minor, doc, contract and test bugs", () => {
+it("puts reason before verdict in verify brief JSON and Fields", () => {
   const verifier = buildVerifyBrief(args(), batch).text;
   const example = answer(verifier);
   const keys = Object.keys(example.verdicts[0]!);
@@ -723,11 +723,46 @@ it("puts reason before verdict in verify brief JSON and Fields, sets materiality
   expect(reasonBullet).toBeLessThan(verdictBullet);
   expect(fieldsSection).toContain("write this first, before choosing `verdict`");
 
-  expect(verifier).toContain("require a reachable trigger and an observable wrong result");
-  expect(verifier).toContain("Refute speculative or hypothetical edge cases");
-  expect(verifier).toContain("Do not refute real `minor` defects");
-  expect(verifier).toContain("doc contradictions, broken written rules, broken public contracts, or real bugs in test code");
   expect(verifier).toContain("without restating `problem` in `consequence` or `fix`");
+});
+
+// Failure cases: a true but harmless item is refuted, which without a line to
+// disprove it leaves an open question, or it is confirmed like a real bug; the
+// verifier is not told what one of the effects means, or is offered a written
+// rule with no file to cite; a rare bug, a public API's, one in test code, a
+// severe or a security one is called harmless; what the owners asked for is.
+describe("the effect the verifier gives a true claim", () => {
+  const STYLE = { instructionFiles: [{ path: "STYLE.md", text: "Use clear names." }] };
+  const defined = (text: string) => [...text.matchAll(/^- `(wrong_result|written_rule|weak_check|reader_only|none)`: /gm)].map((m) => m[1]);
+
+  it("asks for it apart from whether the claim is true, and says once what each one means", () => {
+    const text = buildVerifyBrief(args(), batch).text;
+    expect(text).toContain("Never refute a true claim for that. Confirm it, and say in `effect` what happens when the developer ignores it.");
+    expect(defined(text)).toEqual(["wrong_result", "weak_check", "reader_only", "none"]);
+    expect(text).not.toContain("written_rule");
+    expect(answer(text)).toMatchObject({ version: "verify-2", verdicts: [{ verdict: "confirmed", effect: "wrong_result", tier: "finding" }] });
+    expect(text).toMatch(/^- `effect`: `wrong_result`, `weak_check`, `reader_only` or `none`, for every confirmed finder candidate that is no duplicate/m);
+  });
+
+  it("offers a broken written rule only when there is a convention file to cite", () => {
+    const text = buildVerifyBrief(args(STYLE), batch).text;
+    expect(defined(text)).toEqual(["wrong_result", "written_rule", "weak_check", "reader_only", "none"]);
+    expect(text).toMatch(/^- `written_rule`: .* Cite the rule in `rule`\.$/m);
+    expect(text).toMatch(/^- `effect`: `wrong_result`, `written_rule`, `weak_check`, `reader_only` or `none`, /m);
+  });
+
+  it("keeps rare, public, severe and security bugs, and bugs in test code, a wrong result", () => {
+    const text = buildVerifyBrief(args(), batch).text;
+    expect(text).toContain("A real bug is `wrong_result`, and never refuted, however rarely it surfaces (severity `minor`). So is a real defect in a public API, exported symbol, interface contract, feature-flag branch or test double that no caller in this snapshot triggers today.");
+    expect(text).toContain("A test that hides a real regression is one too: a wrong route or HTTP verb, a swapped fixture, an inverted assertion.");
+    expect(text).toContain("A `security` problem never has `weak_check`, `reader_only` or `none`. Neither has one of severity `critical` or `major`");
+  });
+
+  it("keeps what the owners' instructions ask for in front of the developer, when there are any", () => {
+    const asked = "What the owners' instructions below ask a reviewer to flag is for the developer even when nothing breaks.";
+    expect(buildVerifyBrief(args({ instructions: "Every export needs a comment." }), batch).text).toContain(asked);
+    for (const over of [{}, { instructions: " \n" }, STYLE]) expect(buildVerifyBrief(args(over), batch).text).not.toContain(asked);
+  });
 });
 
 it("gives find briefs one-finding-one-defect guidance and protects real test bugs", () => {
@@ -740,7 +775,7 @@ it("gives find briefs one-finding-one-defect guidance and protects real test bug
   expect(reviewer).toContain("Keep real bugs in test code (broken assertions, skipped or broken fixtures, test setup masking real regressions); only skip test-coverage nits asking for extra tests.");
 });
 
-it("hides finder severity and confidence from verifier candidates while keeping scanner severity, and stops over-refutation of public-API/contract/feature-flag/test-double defects", () => {
+it("hides finder severity and confidence from verifier candidates while keeping scanner severity", () => {
   const verifier = buildVerifyBrief(args(), batch).text;
   const finderBlock = verifier.slice(verifier.indexOf("### k1 (finder)"), verifier.indexOf("### c1 (scanner)"));
   const scannerBlock = verifier.slice(verifier.indexOf("### c1 (scanner)"), verifier.lastIndexOf("\n## "));
@@ -748,10 +783,7 @@ it("hides finder severity and confidence from verifier candidates while keeping 
   expect(finderBlock).not.toContain("- Confidence:");
   expect(finderBlock).toContain(`- Category: ${candidate.category}`);
   expect(scannerBlock).toContain(`- Severity: ${SQL_CANDIDATE.reviewSeverity}`);
-  expect(verifier).toContain("Never refute a real defect in a public API, exported symbol, interface contract, feature-flag branch or test double solely because no in-snapshot caller triggers it today.");
-  expect(verifier).toContain("For a real but currently untriggered internal latent defect, confirm with `tier` `observation` instead of `refuted`.");
   expect(verifier).toContain("Use `unresolved` only when one specific named open fact the code in this snapshot could not settle decides whether the defect happens, and state that exact open question in `reason`.");
-  expect(verifier).toContain("Wrong commands, flags, defaults, paths, broken examples or missing blocking prerequisites are `tier` `finding`; purely editorial wording or phrasing precision tweaks are `tier` `observation`.");
 });
 
 it("keeps same-file cited evidence hunks and line_end overlaps at distance 0 in verifyPartDistance", () => {

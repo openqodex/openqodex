@@ -153,7 +153,7 @@ describe("Wave 3.2: home checkpoint storage", () => {
   it("reads, writes, deletes, refuses invalid/symlink/oversized checkpoints, and prunes stale checkpoints", () => {
     const key = "a".repeat(64);
     const data = {
-      version: 1 as const,
+      version: 2 as const,
       changeId: "e".repeat(64),
       reviewer: { driver: "claude", model: "opus", effort: "medium" },
       finders: [],
@@ -162,13 +162,18 @@ describe("Wave 3.2: home checkpoint storage", () => {
     expect(writeHomeCheckpoint(s.oqHome, s.repo, key, data)).toBe(true);
     expect(readHomeCheckpoint(s.oqHome, s.repo, key)).toEqual(data);
 
+    // Progress from before the verifiers named an effect is refused.
+    const beforeKey = "f".repeat(64);
+    expect(writeHomeCheckpoint(s.oqHome, s.repo, beforeKey, { ...data, version: 1 as never })).toBe(true);
+    expect(readHomeCheckpoint(s.oqHome, s.repo, beforeKey)).toBeNull();
+
     // Invalid keys refused.
     expect(readHomeCheckpoint(s.oqHome, s.repo, "not-hex")).toBeNull();
     expect(() => writeHomeCheckpoint(s.oqHome, s.repo, "../escape", data)).toThrow();
 
     // Oversized checkpoint (> 2 MB) returns false and is not written.
     const bigData = {
-      version: 1 as const,
+      version: 2 as const,
       finders: [
         {
           unitId: "u1",

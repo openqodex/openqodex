@@ -88,15 +88,15 @@ function answerTo(brief: string, round: number, find: Find): unknown {
     const asked = { brief, unit: /^Unit: (u\d+)$/m.exec(brief)![1]!, pass: /^Pass: (\w+)$/m.exec(brief)![1]!, file: hunks[0]![2]!, hunks: hunks.map((h) => h[1]!), round };
     return { version: "find-3", change_id, unit: asked.unit, examined: asked.hunks, candidates: [], ...find(asked) };
   }
-  if (brief.startsWith("# OpenQodex post-verification reconciliation")) return { version: "reconcile-1", change_id: /"change_id": "([0-9a-f]{12})"/.exec(brief)?.[1], merges: [] };
+  if (brief.startsWith("# OpenQodex post-verification reconciliation")) return { version: "reconcile-2", change_id: /"change_id": "([0-9a-f]{12})"/.exec(brief)?.[1], groups: [] };
   const verdicts = [...brief.matchAll(/^### (k\d+) \(finder\)\n([\s\S]*?)(?=^### |^## )/gm)].map(([, id, block]): VerifyVerdict => {
     const [, file_path, line] = /^- Location: (.+?):(\d+)/m.exec(block!)!;
     return {
       id: id!, verdict: "confirmed", reason: `${file_path}:${line} shows the defect.`, severity: "major", category: "bug", confidence: 0.9, file_path: file_path!, line_number: Number(line),
-      title: /^- Title: (.*)$/m.exec(block!)![1]!, problem: "The read has no check.", consequence: "The caller gets undefined.", fix: "Check the length first.", tier: "finding",
+      title: /^- Title: (.*)$/m.exec(block!)![1]!, problem: "The read has no check.", consequence: "The caller gets undefined.", fix: "Check the length first.", tier: "finding", effect: "wrong_result",
     };
   });
-  return { version: "verify-1", change_id, verdicts };
+  return { version: "verify-2", change_id, verdicts };
 }
 
 // One staged review of the head commit, as the command runs it.

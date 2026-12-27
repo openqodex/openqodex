@@ -42,7 +42,7 @@ async function staged(f: Fixture, instructions: string, raised?: { owner: (h: Hu
         answer = { version: "find-3", change_id: f.change.id, unit: b.unit.id, examined: ids, summary: "Values changed.", candidates: own ? [{ ...candidate("a.txt"), evidence: [{ file_path: "a.txt", line_number: 1, quote: raised!.quote }] }] : [] } satisfies FindAnswer;
       } else {
         batches.push(b.batch!);
-        answer = { version: "verify-1", change_id: f.change.id, verdicts: b.batch!.candidates.map((c) => verdict(c)) };
+        answer = { version: "verify-2", change_id: f.change.id, verdicts: b.batch!.candidates.map((c) => verdict(c)) };
       }
       return { finalText: JSON.stringify(answer), calls: [], failure: null, sessionId: null, usage: { turns: 1, input_tokens: 1, output_tokens: 1, cost_usd: 0 } };
     } }),

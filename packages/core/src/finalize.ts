@@ -506,7 +506,8 @@ function hasWords(text: string, quote: string): boolean {
   }
   return false;
 }
-function ruleProblem(rule: { file: string; heading?: string | null; quote: string }, files: readonly InstructionFile[]): string | null {
+// Why a rule citation does not hold, or null when it does.
+export function ruleProblem(rule: { file: string; heading?: string | null; quote: string }, files: readonly InstructionFile[]): string | null {
   const file = files.find((f) => f.path === rulePath(rule.file));
   if (!file) return `its rule cites ${rule.file}, which is not an instruction file of this review`;
   const quote = ruleText(rule.quote);

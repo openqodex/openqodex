@@ -23,6 +23,8 @@
 //     listed once per seat.
 // 14. An older issue a seat found is lost, listed twice or counted, or stands
 //     beside the finding another seat made of the same defect.
+// 15. A place of a repeated mistake is lost: only the version of the finding
+//     that gives way names it, and no finding of its own does.
 import { DEFAULT_CONFIG } from "@openqodex/core";
 import type { Candidate, Report, ReportFinding, Severity } from "@openqodex/core";
 import { describe, expect, it } from "vitest";
@@ -269,6 +271,20 @@ describe("mergeSeats: the issues that are older than the change", () => {
   it("14. takes none from the lead's report when no seat that joined has one", () => {
     const m = mergeSeats([seat(1, "A", { pre_existing: [old()] }, "boundary"), seat(2, "B", {})], { config, base: report({ pre_existing: [old()] }) });
     expect(m.report).not.toHaveProperty("pre_existing");
+  });
+});
+
+describe("mergeSeats: the places of a repeated mistake", () => {
+  // Who stands is settled by the severity; the places named are those of both.
+  it.each<{ name: string; severity: [Severity, Severity]; a: string[]; b: string[]; stands: string; notes: string[] }>([
+    { name: "A's names a place, B's stands", severity: ["minor", "major"], a: ["Also at line 20"], b: [], stands: "B says", notes: ["Also at line 20"] },
+    { name: "B's names a place, A's stands on a tie", severity: ["minor", "minor"], a: [], b: ["Also at src/b.ts:4"], stands: "A says", notes: ["Also at src/b.ts:4"] },
+    { name: "B's names a place, A's stands as the more severe", severity: ["major", "minor"], a: ["Its own note."], b: ["Also at line 20", "Also at src/b.ts:4"], stands: "A says", notes: ["Its own note.", "Also at line 20", "Also at src/b.ts:4"] },
+    { name: "both name one place, and each one more", severity: ["minor", "major"], a: ["Also at line 20", "Also at src/b.ts:4"], b: ["Also at line 20", "Also at src/c.ts:9"], stands: "B says", notes: ["Also at line 20", "Also at src/c.ts:9", "Also at src/b.ts:4"] },
+    { name: "the one that gives way has a note on something else", severity: ["minor", "major"], a: ["confidence under the floor, not counted"], b: [], stands: "B says", notes: [] },
+  ])("15. stay when two findings join: $name", ({ severity, a, b, stands, notes }) => {
+    const m = merge(seat(1, "A", { findings: [finding({ severity: severity[0], description: "A says", notes: a })] }), seat(2, "B", { findings: [finding({ severity: severity[1], description: "B says", notes: b })] }));
+    expect(m.report.findings.map((f) => [f.description, f.notes])).toEqual([[stands, notes]]);
   });
 });
 

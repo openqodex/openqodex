@@ -444,7 +444,7 @@ describe("retry once on silence stop in staged review (8)", () => {
               };
               return okTurn(answer);
             }
-            const answer: VerifyAnswer = { version: "verify-1", change_id: f.change.id, verdicts: brief.batch!.candidates.map((c) => verdict(c)) };
+            const answer: VerifyAnswer = { version: "verify-2", change_id: f.change.id, verdicts: brief.batch!.candidates.map((c) => verdict(c)) };
             opts.editVerify?.(role, answer);
             return okTurn(answer);
           },

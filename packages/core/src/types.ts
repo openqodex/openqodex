@@ -817,6 +817,12 @@ export type VerifyCandidate =
   | { id: string; kind: "finder"; candidate: FindCandidate; foundBy: string[] }
   | { id: string; kind: "scanner"; candidate: Candidate };
 
+// What happens when the developer ignores a confirmed defect: something breaks
+// (`wrong_result`), a rule the repository wrote down is broken
+// (`written_rule`), a passing check proves less than it says (`weak_check`),
+// only a person who reads the code is misled (`reader_only`), or nothing.
+export type VerifyEffect = "wrong_result" | "written_rule" | "weak_check" | "reader_only" | "none";
+
 // The verifier's verdict on one candidate. `confirmed` carries the final
 // finding text and anchor; `refuted` the reason with the line that shows
 // why; `unresolved` (finder candidates only) when the code does not settle
@@ -840,6 +846,9 @@ export type VerifyVerdict = {
   fix: string;
   suggested_change?: string | null;
   tier: "finding" | "observation";
+  // For a confirmed finder candidate. A record from before verify-2 has none,
+  // and reads as `wrong_result`.
+  effect?: VerifyEffect;
   rule?: RuleCitation | null;
   // For a confirmed finder candidate: the lines its evidence cites in other
   // files that the verdict rests on. Only these stay on the finding.
@@ -860,7 +869,7 @@ export type VerifyVerdict = {
   same_fix?: string;
 };
 
-export type VerifyAnswer = { version: "verify-1"; change_id: string; verdicts: VerifyVerdict[] };
+export type VerifyAnswer = { version: "verify-2"; change_id: string; verdicts: VerifyVerdict[] };
 
 // The completion record: script-owned and versioned, separate from the
 // verdict. "complete" only when the reviewer was a process the tool started,

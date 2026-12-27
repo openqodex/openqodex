@@ -152,7 +152,7 @@ it("accepts oversized finder and verifier anchors and their fragment quotes", ()
   const unit = { id: "u1", files: ["a.txt"], diffBytes: 0, hunks: [{ id: "h1", path: "a.txt", start: 1, end: 1, deletion: false }] };
   const found = checkFindAnswer({ version: "find-3", change_id: change.id, unit: "u1", examined: ["h1"], summary: "Changed.", candidates: [c] }, unit, change, snapshotText(dir));
   const item = { id: "k1", kind: "finder" as const, candidate: c, foundBy: [] };
-  const verified = checkVerifyAnswer({ version: "verify-1", change_id: change.id, verdicts: [verdict(item)] }, { file: "a.txt", hunks: unit.hunks, candidates: [item] }, change, snapshotText(dir), lineCounter(dir));
+  const verified = checkVerifyAnswer({ version: "verify-2", change_id: change.id, verdicts: [verdict(item)] }, { file: "a.txt", hunks: unit.hunks, candidates: [item] }, change, snapshotText(dir), lineCounter(dir));
   expect(found.errors).toEqual([]);
   expect(found.rejected).toEqual([]);
   expect(found.answer.candidates).toEqual([c]);

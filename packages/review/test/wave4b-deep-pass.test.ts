@@ -59,7 +59,7 @@ function setup(opts: SetupOpts = {}) {
       requests.push(structuredClone(request));
       const briefText = request.messages.find((m) => m.role === "user")!.text;
       if (briefText.startsWith("# OpenQodex post-verification reconciliation")) {
-        return reply({ version: "reconcile-1", change_id: f.change.shortId, merges: [] });
+        return reply({ version: "reconcile-2", change_id: f.change.shortId, groups: [] });
       }
       const mapped = realBriefMap.get(briefText.split("\nPrevious answer:")[0]!);
       const parsed = mapped
@@ -83,7 +83,7 @@ function setup(opts: SetupOpts = {}) {
       }
       const batch = parsed.batch!;
       const base: VerifyAnswer = {
-        version: "verify-1",
+        version: "verify-2",
         change_id: f.change.id,
         verdicts: batch.candidates.map((c) => verdict(c)),
       };
@@ -381,7 +381,7 @@ describe("Wave 4B selective deep pass in runStagedReview", () => {
     expect(r.missing).toEqual([]);
     expect(r.causes).toEqual([]);
     expect(r.report.verdict).toBe("passed");
-    expect(r.sessions.map((s) => s.role)).toEqual(["finder:u1:all", "finder:u1:deep", "verifier:1"]);
+    expect(r.sessions.map((s) => s.role)).toEqual(["finder:u1:all", "finder:u1:deep", "verifier:1", "verifier:reconcile"]);
 
     const deepBrief = f.seenFindBriefs.find((b) => b.pass === "deep");
     expect(deepBrief).toBeDefined();
@@ -519,8 +519,9 @@ describe("Wave 4B selective deep pass in runStagedReview", () => {
     const r2 = await runStagedReview(f2.args);
     expect(r2.missing).toEqual([]);
     expect(r2.report.findings).toHaveLength(2);
-    expect(f2.openedRoles).toEqual([]);
-    expect(r2.sessions.map((s) => s.role)).toEqual(["finder:u1:all", "finder:u1:deep", "verifier:1"]);
+    // No checkpoint keeps the reconciler's answer, so it alone is asked again.
+    expect(f2.openedRoles).toEqual(["verifier:reconcile"]);
+    expect(r2.sessions.map((s) => s.role)).toEqual(["finder:u1:all", "finder:u1:deep", "verifier:1", "verifier:reconcile"]);
     // Touch disk check just to ensure snapshot dir stayed valid.
     writeFileSync(join(f1.dir, ".noop"), "");
   });
@@ -766,7 +767,7 @@ describe("Wave 4B selective deep pass in runStagedReview", () => {
     };
     const rDeepNew = await runStagedReview(dFromStdNew.args);
     expect(rDeepNew.missing).toEqual([]);
-    expect(dFromStdNew.openedRoles).toEqual(["finder:u1:deep", "verifier:1"]);
+    expect(dFromStdNew.openedRoles).toEqual(["finder:u1:deep", "verifier:1", "verifier:reconcile"]);
     expect(rDeepNew.report.findings.map((finding) => finding.title)).toContain("Fresh deep after standard");
 
     const dFromStdSame = setup({ files: ["app.ts"], deep: true });
@@ -813,7 +814,7 @@ describe("optional-pass budget refusals and second-reviewer gate in reviewChange
         const brief = request.messages.find((m) => m.role === "user")!.text;
         const changeId = /`change_id`: `([0-9a-f]{12})`/.exec(brief)?.[1] ?? "";
         if (brief.startsWith("# OpenQodex post-verification reconciliation")) {
-          return reply({ version: "reconcile-1", change_id: changeId, merges: [] });
+          return reply({ version: "reconcile-2", change_id: /"change_id": "([0-9a-f]{12})"/.exec(brief)?.[1], groups: [] });
         }
         if (brief.startsWith("# OpenQodex review brief: find pass")) {
           const unit = /^Unit: (u\d+)$/m.exec(brief)?.[1] ?? "u1";
@@ -847,7 +848,7 @@ describe("optional-pass budget refusals and second-reviewer gate in reviewChange
           title: /^- Title: (.*)$/m.exec(m[3]!)?.[1] ?? "Bug",
         }));
         return reply({
-          version: "verify-1",
+          version: "verify-2",
           change_id: changeId,
           verdicts: candidates.map((c) => ({
             id: c.id,
@@ -865,6 +866,7 @@ describe("optional-pass budget refusals and second-reviewer gate in reviewChange
             fix: "Restore the expected constant.",
             suggested_change: null,
             tier: "finding",
+            effect: "wrong_result",
           })),
         });
       },

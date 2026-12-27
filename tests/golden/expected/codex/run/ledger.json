@@ -727,7 +727,8 @@
       "confidence": 1,
       "tier": "finding",
       "duplicate_of": "c1",
-      "reason": "The planted operation is unsafe on this changed line."
+      "reason": "The planted operation is unsafe on this changed line.",
+      "effect": "wrong_result"
     },
     {
       "v": 1,
@@ -761,7 +762,8 @@
       "confidence": 1,
       "tier": "finding",
       "duplicate_of": "c15",
-      "reason": "The planted operation is unsafe on this changed line."
+      "reason": "The planted operation is unsafe on this changed line.",
+      "effect": "wrong_result"
     },
     {
       "v": 1,
@@ -782,7 +784,8 @@
       "confidence": 1,
       "tier": "finding",
       "duplicate_of": null,
-      "reason": "The planted operation is unsafe on this changed line."
+      "reason": "The planted operation is unsafe on this changed line.",
+      "effect": "wrong_result"
     },
     {
       "v": 1,
@@ -847,7 +850,8 @@
       "confidence": 1,
       "tier": "finding",
       "duplicate_of": "c16",
-      "reason": "The planted operation is unsafe on this changed line."
+      "reason": "The planted operation is unsafe on this changed line.",
+      "effect": "wrong_result"
     },
     {
       "v": 1,
@@ -881,7 +885,8 @@
       "confidence": 1,
       "tier": "finding",
       "duplicate_of": "c2",
-      "reason": "The planted operation is unsafe on this changed line."
+      "reason": "The planted operation is unsafe on this changed line.",
+      "effect": "wrong_result"
     },
     {
       "v": 1,
@@ -915,7 +920,8 @@
       "confidence": 1,
       "tier": "finding",
       "duplicate_of": "c9",
-      "reason": "The planted operation is unsafe on this changed line."
+      "reason": "The planted operation is unsafe on this changed line.",
+      "effect": "wrong_result"
     },
     {
       "v": 1,
@@ -988,7 +994,8 @@
       "confidence": 1,
       "tier": "finding",
       "duplicate_of": "c20",
-      "reason": "The planted operation is unsafe on this changed line."
+      "reason": "The planted operation is unsafe on this changed line.",
+      "effect": "wrong_result"
     },
     {
       "v": 1,
@@ -1022,7 +1029,8 @@
       "confidence": 1,
       "tier": "finding",
       "duplicate_of": "c3",
-      "reason": "The planted operation is unsafe on this changed line."
+      "reason": "The planted operation is unsafe on this changed line.",
+      "effect": "wrong_result"
     },
     {
       "v": 1,
@@ -1056,7 +1064,8 @@
       "confidence": 1,
       "tier": "finding",
       "duplicate_of": "c12",
-      "reason": "The planted operation is unsafe on this changed line."
+      "reason": "The planted operation is unsafe on this changed line.",
+      "effect": "wrong_result"
     },
     {
       "v": 1,
@@ -1077,7 +1086,8 @@
       "confidence": 1,
       "tier": "finding",
       "duplicate_of": null,
-      "reason": "The planted operation is unsafe on this changed line."
+      "reason": "The planted operation is unsafe on this changed line.",
+      "effect": "wrong_result"
     },
     {
       "v": 1,
@@ -1103,7 +1113,8 @@
       "confidence": 1,
       "tier": "finding",
       "duplicate_of": "c4",
-      "reason": "The planted operation is unsafe on this changed line."
+      "reason": "The planted operation is unsafe on this changed line.",
+      "effect": "wrong_result"
     },
     {
       "v": 1,
@@ -1137,7 +1148,8 @@
       "confidence": 1,
       "tier": "finding",
       "duplicate_of": "c6",
-      "reason": "The planted operation is unsafe on this changed line."
+      "reason": "The planted operation is unsafe on this changed line.",
+      "effect": "wrong_result"
     },
     {
       "v": 1,
@@ -1184,7 +1196,8 @@
       "confidence": 1,
       "tier": "finding",
       "duplicate_of": "c13",
-      "reason": "The planted operation is unsafe on this changed line."
+      "reason": "The planted operation is unsafe on this changed line.",
+      "effect": "wrong_result"
     },
     {
       "v": 1,
@@ -1231,7 +1244,8 @@
       "confidence": 1,
       "tier": "finding",
       "duplicate_of": "c14",
-      "reason": "The planted operation is unsafe on this changed line."
+      "reason": "The planted operation is unsafe on this changed line.",
+      "effect": "wrong_result"
     },
     {
       "v": 1,
@@ -1278,7 +1292,8 @@
       "confidence": 1,
       "tier": "finding",
       "duplicate_of": "c22",
-      "reason": "The planted operation is unsafe on this changed line."
+      "reason": "The planted operation is unsafe on this changed line.",
+      "effect": "wrong_result"
     },
     {
       "v": 1,
@@ -1299,7 +1314,8 @@
       "confidence": 1,
       "tier": "finding",
       "duplicate_of": null,
-      "reason": "The planted operation is unsafe on this changed line."
+      "reason": "The planted operation is unsafe on this changed line.",
+      "effect": "wrong_result"
     },
     {
       "v": 1,

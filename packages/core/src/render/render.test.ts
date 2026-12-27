@@ -28,6 +28,8 @@
 //     command, or an older issue has no number there.
 // 18. An older issue changes the verdict line, or a report without any says
 //     something about them.
+// 19. An output names only one place of a mistake that repeats, so the
+//     developer mends that one and leaves the rest.
 import { describe, expect, it } from "vitest";
 import { DISABLED_REASON } from "../config.js";
 import { finalizeReview, scanReport } from "../finalize.js";
@@ -445,6 +447,17 @@ describe("what a review prints besides its findings", () => {
     expect(renderFindingDetails(report, [4, 5]).split("Pre-existing issues (2), not counted")).toHaveLength(2);
     expect(html).toContain('id="possible"');
     expect(html).toContain('id="pre-existing"');
+  });
+
+  it.each<[string, (r: Report) => string]>([
+    ...TEXTS,
+    ["findings command", (r) => renderFindingDetails(r, [1])],
+    ["sarif", renderSarif],
+    ["html", (r) => renderHtml({ report: r, display: null }).split("<textarea")[0]!],
+    ["prompt copied from the html", (r) => renderHtml({ report: r, display: null }).split('<textarea class="prompt"')[1]!.split("</textarea>")[0]!],
+  ])("19. the %s names every place of a mistake that repeats", (_name, render) => {
+    const out = render(full({ findings: [item("Real item", { notes: ["Fixed in 2.0.", "Also at lines 20, 31", "Also at lib/pay.ts:7", "Also at lib/tax.ts:9"] })] }));
+    for (const place of ["app/search.py", "lines 20, 31", "lib/pay.ts:7", "lib/tax.ts:9"]) expect(out).toContain(place);
   });
 
   it.each<[string, (r: Report) => string]>([...TEXTS, ["sarif", renderSarif], ["html", (r) => renderHtml({ report: r, display: null })]])("18. the %s of a report without older issues says nothing about them", (_name, render) => {

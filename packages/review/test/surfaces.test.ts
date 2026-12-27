@@ -549,7 +549,7 @@ describe("end-to-end surface block delivery in staged and one-step review", () =
           verifies.push(brief);
           const ids = [...brief.matchAll(/^### (k\d+) \(finder\)\n[\s\S]*?^- Location: src\/cli\.ts:(\d+)$[\s\S]*?^- Title: (.*)$/gm)];
           const answer = {
-            version: "verify-1",
+            version: "verify-2",
             change_id: changeId,
             verdicts: ids.map((m) => ({
               id: m[1],
@@ -567,6 +567,7 @@ describe("end-to-end surface block delivery in staged and one-step review", () =
               fix: "Update README.md line 3 to document --new-flag.",
               suggested_change: null,
               tier: "finding",
+              effect: "wrong_result",
               relied_on: [{ file_path: "README.md", line_number: 3 }],
             })),
           };

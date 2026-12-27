@@ -97,7 +97,7 @@ function answerForPrompt(prompt) {
   const kind = /reconcil/i.test(first) ? "reconcile" : /verif/i.test(first) ? "verify" : /find/i.test(first) ? "find" : "single";
   const change_id = /`change_id`:\s*`([0-9a-f]+)`/.exec(brief)?.[1] ?? /["`]?change_id["`]?\s*[:=]\s*["`]?([0-9a-f]{12,64})/.exec(brief)?.[1] ?? frozen.change_id;
   if (kind === "single") return JSON.stringify({ ...frozen, change_id });
-  if (kind === "reconcile") return JSON.stringify({ version: "reconcile-1", change_id, merges: [] });
+  if (kind === "reconcile") return JSON.stringify({ version: "reconcile-2", change_id, groups: [] });
   const hunks = [...brief.matchAll(/^###\s+(h\d+)\s+(.+?)\s+(\d+)-(\d+)/gm)].map((m) => ({ id: m[1], file: m[2], start: Number(m[3]), end: Number(m[4]) }));
   const digests = [...brief.matchAll(/^###\s+(d\d+)\s+(.+?) \(structural summary: (json|store)\)/gm)].map((m) => ({ id: m[1], file: m[2] }));
   if (kind === "find") {
@@ -151,7 +151,7 @@ function answerForPrompt(prompt) {
     const templates = existsSync(join(folder, "find-answers.json")) ? Object.values(JSON.parse(readFileSync(join(folder, "find-answers.json"), "utf8"))).flat() : frozen.findings;
     const template = [...templates, ...plants].find((f) => details.title && f.title === details.title) ?? [...templates, ...plants].find((f) => f.file_path === file_path && f.line_number === line_number) ?? frozen.findings[0];
     const unreadPlant = plants.includes(template) && template.line_end > template.line_number && !hasPlant(readReceived, template);
-    return { id, verdict: unreadPlant ? (id.startsWith("c") ? "refuted" : "unresolved") : unresolved && id.startsWith("c") ? "unresolved" : "confirmed", reason: "The planted operation is unsafe on this changed line.", severity: template.severity, category: details.category ?? template.category, confidence: 1, file_path, line_number, line_end: details.line_end ?? line_number, title: template.title, problem: template.problem, consequence: template.consequence, fix: template.fix, tier: "finding" };
+    return { id, verdict: unreadPlant ? (id.startsWith("c") ? "refuted" : "unresolved") : unresolved && id.startsWith("c") ? "unresolved" : "confirmed", reason: "The planted operation is unsafe on this changed line.", severity: template.severity, category: details.category ?? template.category, confidence: 1, file_path, line_number, line_end: details.line_end ?? line_number, title: template.title, problem: template.problem, consequence: template.consequence, fix: template.fix, tier: "finding", ...(id.startsWith("k") ? { effect: "wrong_result" } : {}) };
   });
   for (const v of verdicts) {
     if (!v.id.startsWith("k")) continue;
@@ -161,7 +161,7 @@ function answerForPrompt(prompt) {
   // OPENQODEX_STANDIN_REFUTE names a finder candidate's title the verifier refutes.
   // The refutation cites the line before, as a kept refutation must.
   for (const v of verdicts) if (v.id.startsWith("k") && process.env.OPENQODEX_STANDIN_REFUTE === v.title) Object.assign(v, { verdict: "refuted", reason: "The value is checked on the line before, so this input never arrives.", relied_on: [{ file_path: v.file_path, line_number: v.line_number - 1 }], duplicate_of: null, problem: "", consequence: "", fix: "" });
-  return JSON.stringify({ version: "verify-1", change_id, verdicts });
+  return JSON.stringify({ version: "verify-2", change_id, verdicts });
 }
 
 const emit = (event) => console.log(JSON.stringify(event));

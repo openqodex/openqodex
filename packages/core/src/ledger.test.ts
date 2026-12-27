@@ -18,6 +18,8 @@
 //  9. A corrected verdict counts beside the one it replaced, or the duplicate
 //     claim it took back still counts as a merge.
 // 10. A scanner candidate counts as the find of a finder pass.
+// 11. A ledger from before verdicts named an effect is no longer read, or one
+//     whose effect is no text is.
 import { describe, expect, it } from "vitest";
 import { LEDGER_SCHEMA_VERSION, candidateMark, isLedgerRecord, summarizeLedger, validateLedger, type LedgerEvent } from "./ledger.js";
 
@@ -234,6 +236,12 @@ describe("summarizeLedger", () => {
     const takes = (coarse: unknown) => isLedgerRecord({ version: LEDGER_SCHEMA_VERSION, events: inOrder({ ...plan, coarse } as LedgerEvent) });
     expect(takes(["src/cart.ts"])).toBe(true);
     expect([takes("src/cart.ts"), takes([1]), takes(null)]).toEqual([false, false, false]);
+  });
+
+  it("takes a verdict with an effect or without one, and refuses an effect that is not text", () => {
+    const takes = (over: object) => isLedgerRecord({ version: LEDGER_SCHEMA_VERSION, events: inOrder(plan, raised("k1"), { ...verdict("k1", "confirmed"), ...over } as LedgerEvent, placed("k1", "hidden", "no_action")) });
+    expect([takes({}), takes({ effect: "weak_check" })]).toEqual([true, true]);
+    expect([takes({ effect: 1 }), takes({ effect: null }), takes({ effect: ["none"] })]).toEqual([false, false, false]);
   });
 
   it("counts nothing in an empty ledger", () => {

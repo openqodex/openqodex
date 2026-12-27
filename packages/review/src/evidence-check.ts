@@ -1,6 +1,6 @@
 import { z } from "zod";
-import { lineFragments, FIELD_SENTENCE_LIMITS, FINDER_CONFIDENCE_FLOOR, HUNK_CONTEXT_ROWS, diffEntry, diffHunks, diffIndex, isTestFile, lengthNotes, plainTextErrors, proseErrors, reconstructOldText, scannerCategory, scannerTerms, sentences } from "@openqodex/core";
-import type { Change, EvidenceCitation, FindAnswer, FindCandidate, FindPass, HunkRef, ImpactSummary, ImpactSymbol, InstructionFile, ReviewUnit, ScanResult, VerifyAnswer, VerifyBatch, VerifyCandidate, VerifyVerdict } from "@openqodex/core";
+import { lineFragments, FIELD_SENTENCE_LIMITS, FINDER_CONFIDENCE_FLOOR, HUNK_CONTEXT_ROWS, diffEntry, diffHunks, diffIndex, isActionableVerdict, isDeclaredDesign, isTestFile, lengthNotes, plainTextErrors, proseErrors, reconstructOldText, ruleProblem, scannerCategory, scannerTerms, sentences } from "@openqodex/core";
+import type { Change, EvidenceCitation, FindAnswer, FindCandidate, FindPass, HunkRef, ImpactSummary, ImpactSymbol, InstructionFile, ReviewUnit, ScanResult, VerifyAnswer, VerifyBatch, VerifyCandidate, VerifyEffect, VerifyVerdict } from "@openqodex/core";
 
 import type { FragmentRead as SnapshotText } from "./line-fragments.js";
 
@@ -46,8 +46,11 @@ const causeFields = {
   only_implementation: said(z.boolean()),
   same_fix: said(z.string()),
 };
-const verdict = z.object({ id: z.string().min(1), verdict: z.enum(["confirmed", "refuted", "unresolved"]), reason: z.string().min(1), duplicate_of: z.string().nullable().optional(), severity, category, confidence: z.number().min(0).max(1), file_path: z.string().min(1), line_number: line, line_end: line.optional(), title: z.string(), problem: z.string(), consequence: z.string(), fix: z.string(), suggested_change: z.string().nullable().optional(), tier: z.enum(["finding", "observation"]), rule: z.object({ file: z.string().min(1), heading: z.string().min(1).nullable().default(null), quote: z.string().min(1) }).nullable().optional(), relied_on: z.array(z.object({ file_path: z.string().min(1), line_number: line })).nullable().optional(), ...causeFields });
-const verifySchema = z.object({ version: z.literal("verify-1"), change_id: z.string(), verdicts: z.array(verdict) });
+// A word that is none of these is asked for again with its candidate alone.
+const effect = z.enum(["wrong_result", "written_rule", "weak_check", "reader_only", "none"]).optional().catch(undefined);
+const verdict = z.object({ id: z.string().min(1), verdict: z.enum(["confirmed", "refuted", "unresolved"]), reason: z.string().min(1), duplicate_of: z.string().nullable().optional(), severity, category, confidence: z.number().min(0).max(1), file_path: z.string().min(1), line_number: line, line_end: line.optional(), title: z.string(), problem: z.string(), consequence: z.string(), fix: z.string(), suggested_change: z.string().nullable().optional(), tier: z.enum(["finding", "observation"]), effect, rule: z.object({ file: z.string().min(1), heading: z.string().min(1).nullable().default(null), quote: z.string().min(1) }).nullable().optional(), relied_on: z.array(z.object({ file_path: z.string().min(1), line_number: line })).nullable().optional(), ...causeFields });
+// Answers from before verdicts named an effect are verify-1.
+const verifySchema = z.object({ version: z.enum(["verify-1", "verify-2"]), change_id: z.string(), verdicts: z.array(verdict) });
 const sameChange = (id: string, change: Change) => id === change.id || id === change.shortId;
 const shapeErrors = (error: z.ZodError) => error.issues.map((e) => `${e.path.join(".")}: ${e.message}`.replace(/\s*\n\s*/g, " "));
 
@@ -342,8 +345,6 @@ const TRIPLE_DOUBLE = /\.(?:py|pyi|java|kts?|scala|groovy|swift|cs|dart)$/i;
 const TRIPLE_SINGLE = /\.(?:py|pyi|groovy|dart)$/i;
 const PY_DOCSTRING_OPEN = /^\s*(?:[rRuUfFbB]{0,2})("""|''')/;
 const PY_CONT_END = /(?:[=([{,+\\]|\b(?:return|yield|raise|assert))\s*$/;
-const DECLARED_DESIGN_START = /^\s*(?:[-*+>#]\s*)*(?:\*\*|__|[*_`([])*\s*declared\s+design\s*(?:\*\*|__|[*_`)\]])*\s*:/i;
-const DECLARED_DESIGN_ANY = /\bdeclared\s+design\s*(?:\*\*|__|[*_`)\]])*\s*:/i;
 const REASON_REF = /(?<![A-Za-z0-9_./\\-])([A-Za-z0-9_./\\-]*[A-Za-z0-9_][A-Za-z0-9_./\\-]*):(\d+)\b/g;
 const REASON_QUOTES = /"([^"\r\n]+)"|`([^`\r\n]+)`|(?<![A-Za-z0-9_])'([^'\r\n]+)'(?![A-Za-z0-9_])/g;
 const COMMENT_LOOKBACK = 50;
@@ -986,6 +987,21 @@ function areFarApart(a: VerifyCandidate, b: VerifyCandidate): boolean {
   return one.file !== other.file || Math.max(one.start - other.end, other.start - one.end) > NEAR_LINES;
 }
 
+// Where the effect of a finder's confirmed defect contradicts the rest of its
+// verdict. One that asks nothing of the developer is hidden, so a severe or a
+// security defect, or a broken written rule, may not be called that.
+function effectErrors(v: VerifyVerdict, isSecurity: boolean, instructionFiles: readonly InstructionFile[]): string[] {
+  if (v.effect === undefined) return ["say what happens when the developer ignores it: `wrong_result`, `written_rule`, `weak_check`, `reader_only` or `none`"];
+  if (v.effect === "wrong_result") return [];
+  const wrongRule = v.rule ? ruleProblem(v.rule, instructionFiles) : "none is cited";
+  if (v.effect === "written_rule") return wrongRule === null ? [] : [`\`written_rule\` needs a rule that holds in \`rule\`: ${wrongRule}. Quote the broken rule word for word, or choose another effect`];
+  return [
+    ...(isSecurity ? [`a security defect cannot have effect ${v.effect}; explain the concrete wrong_result`] : []),
+    ...((v.severity === "critical" || v.severity === "major") && !isDeclaredDesign(v) ? [`a ${v.severity} defect cannot have effect ${v.effect}; either lower the severity or explain the concrete wrong_result`] : []),
+    ...(wrongRule === null ? [`it cites a rule that holds, so its effect is \`written_rule\`, or \`wrong_result\` when something breaks too; otherwise leave \`rule\` out`] : []),
+  ];
+}
+
 // This repeats finalize.ts's private citesChange rule, including its
 // 200-line bound. Finalize remains the judge of the assembled submission.
 function citesChange(path: string, start: number, end: number, change: Change, lineCount: (path: string) => number | null): string | null {
@@ -1005,8 +1021,9 @@ function citesChange(path: string, start: number, end: number, change: Change, l
 // `impact`: the code graph's view of the change, which knows the real callers.
 export function checkVerifyAnswer(value: unknown, batch: VerifyBatch, change: Change, snapshotText: SnapshotText, lineCount: (path: string) => number | null, scan?: ScanResult, instructionContext?: VerifyInstructionContext, impact?: ImpactSummary): { answer: VerifyAnswer; errors: string[]; notes: string[]; lengthErrors: string[] } {
   const parsed = verifySchema.safeParse(value);
-  if (!parsed.success) return { answer: { version: "verify-1", change_id: change.id, verdicts: [] }, errors: shapeErrors(parsed.error), notes: [], lengthErrors: [] };
-  const answer = parsed.data;
+  if (!parsed.success) return { answer: { version: "verify-2", change_id: change.id, verdicts: [] }, errors: shapeErrors(parsed.error), notes: [], lengthErrors: [] };
+  const answer: VerifyAnswer = { ...parsed.data, version: "verify-2" };
+  const instructionFiles = instructionContext?.instructionFiles ?? [];
   const errors: string[] = [];
   const notes: string[] = [];
   const lengthErrors: string[] = [];
@@ -1018,6 +1035,16 @@ export function checkVerifyAnswer(value: unknown, batch: VerifyBatch, change: Ch
     if (n !== 1) errors.push(`candidate ${c.id}: needs exactly one verdict, got ${n}`);
   }
   expectCitations(snapshotText, batch.candidates.flatMap((c) => c.kind === "finder" ? c.candidate.evidence : []));
+  // A duplicate names no effect of its own, so it has that of the one it names.
+  // A scanner's problem is always for the developer, and so is every one of an
+  // answer that knows no effects.
+  const effectOf = (v: VerifyVerdict | undefined, from: readonly string[] = []): VerifyEffect | undefined => {
+    if (!v || from.includes(v.id)) return undefined;
+    if (batch.candidates.find((c) => c.id === v.id)?.kind === "scanner") return "wrong_result";
+    if (v.effect || !v.duplicate_of) return v.effect ?? (parsed.data.version === "verify-1" ? "wrong_result" : undefined);
+    return effectOf(answer.verdicts.find((other) => other.id === v.duplicate_of), [...from, v.id]);
+  };
+  for (const v of answer.verdicts) if (v.verdict === "confirmed" && batch.candidates.find((c) => c.id === v.id)?.kind === "finder") v.effect = effectOf(v);
   // Two bugs in two places stay two, unless the verifier names the one edit
   // that repairs both. This comes first: the rest reads the links that are left.
   for (const v of answer.verdicts) {
@@ -1045,11 +1072,12 @@ export function checkVerifyAnswer(value: unknown, batch: VerifyBatch, change: Ch
     }
     const candidateCategory = c?.kind === "finder" ? c.candidate.category : c?.kind === "scanner" ? scannerCategory(c.candidate.source) : null;
     const isSecurity = v.category === "security" || candidateCategory === "security";
-    const isDeclaredDesign = DECLARED_DESIGN_START.test(v.reason) || (v.verdict === "confirmed" && v.tier === "observation" && DECLARED_DESIGN_ANY.test(v.reason));
-    if (v.verdict === "confirmed" && v.tier === "observation" && isSecurity && !isDeclaredDesign) {
+    const declared = isDeclaredDesign(v);
+    if (v.verdict === "confirmed" && v.tier === "observation" && isSecurity && !declared) {
       errors.push(`${at}.tier: category security cannot be downgraded to observation`);
     }
-    if (isDeclaredDesign) {
+    if (c?.kind === "finder" && v.verdict === "confirmed" && !v.duplicate_of) errors.push(...effectErrors(v, isSecurity, instructionFiles).map((error) => `${at}.effect: ${error}`));
+    if (declared) {
       if (v.verdict !== "confirmed") errors.push(`${at}.reason: declared design must be confirmed with tier observation, not ${v.verdict}`);
       else if (v.tier !== "observation") errors.push(`${at}.tier: declared design must have tier observation`);
       if (isSecurity) errors.push(`${at}.reason: declared design never applies to category security`);
@@ -1079,7 +1107,7 @@ export function checkVerifyAnswer(value: unknown, batch: VerifyBatch, change: Ch
     // on a checked line of the snapshot that leaves no question open. That the
     // old code had the defect too disproves nothing. Any other refutation becomes
     // unresolved instead of silently deleting the candidate.
-    if (c?.kind === "finder" && v.verdict === "refuted" && !isDeclaredDesign && !v.duplicate_of && !hasCheckedRepoInstructionsCitation(v, instructionContext)) {
+    if (c?.kind === "finder" && v.verdict === "refuted" && !declared && !v.duplicate_of && !hasCheckedRepoInstructionsCitation(v, instructionContext)) {
       const open = openRefutation(v, c.candidate, impact);
       if (open !== null) v.reason = `${open}: ${v.reason}`;
       if (open !== null || !hasCheckedRefutationCitation(v, c, snapshotText, change, instructionContext)) v.verdict = "unresolved";
@@ -1090,12 +1118,15 @@ export function checkVerifyAnswer(value: unknown, batch: VerifyBatch, change: Ch
       v.cause_evidence = undefined;
     }
     if (v.verdict === "confirmed") {
+      // One that asks nothing of the developer is never printed, so it needs no
+      // consequence and no fix. An older one is printed whatever its effect.
+      const printed = !c || v.cause === "already_there" || isActionableVerdict(c, v, instructionFiles);
       for (const field of ["title", "problem", "consequence", "fix"] as const) {
-        if (v[field].trim() === "") errors.push(`${at}.${field}: must not be empty`);
+        if (v[field].trim() === "" && (printed || field === "title" || field === "problem")) errors.push(`${at}.${field}: must not be empty`);
         errors.push(...proseErrors(`${at}.${field}`, v[field], banned));
         notes.push(...lengthNotes(`${at}.${field}`, v[field], field === "title" ? null : FIELD_SENTENCE_LIMITS[field]));
       }
-      if (!v.duplicate_of) {
+      if (!v.duplicate_of && printed) {
         for (const field of ["problem", "consequence", "fix"] as const) {
           const limit = FIELD_SENTENCE_LIMITS[field];
           const count = sentences(v[field]).length;

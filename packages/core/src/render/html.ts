@@ -22,6 +22,7 @@ import {
   disagreementLine,
   disagreementsOf,
   displayCoverage,
+  everyPlace,
   formatDuration,
   formatTokenUsage,
   formatWholeRepoUnopened,
@@ -359,7 +360,7 @@ function cmdBox(cmd: string): string {
 }
 
 function promptText(f: ReportFinding, n: number): string {
-  const lines = [`Finding ${n}: ${f.title} (${f.severity} ${f.category})`, `Where: ${loc(f)}`, `Problem: ${f.problem ?? f.description}`];
+  const lines = [`Finding ${n}: ${f.title} (${f.severity} ${f.category})`, `Where: ${everyPlace(f)}`, `Problem: ${f.problem ?? f.description}`];
   if (f.consequence) lines.push(`Why it matters: ${f.consequence}`);
   if (f.fix) lines.push(`Fix: ${f.fix}`);
   if (f.rule) lines.push(`Rule: ${ruleLabel(f.rule)}`);

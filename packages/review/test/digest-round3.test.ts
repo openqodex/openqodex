@@ -90,7 +90,7 @@ it("verifies a candidate on a 100 KB cited line with 60 KB of fixed instructions
         answer = { version: "find-3", change_id: f.change.id, unit: b.unit.id, examined: ids, summary: "Values changed.", candidates: [candidate(path)] } satisfies FindAnswer;
       } else {
         verified.push(brief);
-        answer = { version: "verify-1", change_id: f.change.id, verdicts: b.batch!.candidates.map((c) => verdict(c)) };
+        answer = { version: "verify-2", change_id: f.change.id, verdicts: b.batch!.candidates.map((c) => verdict(c)) };
       }
       return { finalText: JSON.stringify(answer), calls: [], failure: null, sessionId: null, usage: { turns: 1, input_tokens: 1, output_tokens: 1, cost_usd: 0 } };
     } }),

@@ -41,7 +41,7 @@ function answerForPrompt(prompt) {
   answerRound++;
   const change_id = /`change_id`:\s*`([0-9a-f]+)`/.exec(brief)?.[1] ?? /["`]?change_id["`]?\s*[:=]\s*["`]?([0-9a-f]{12,64})/.exec(brief)?.[1] ?? frozen.change_id;
   if (kind === "single") return JSON.stringify({ ...frozen, change_id });
-  if (kind === "reconcile") return JSON.stringify({ version: "reconcile-1", change_id, merges: [] });
+  if (kind === "reconcile") return JSON.stringify({ version: "reconcile-2", change_id, groups: [] });
   const hunks = [...brief.matchAll(/^###\s+(h\d+)\s+(.+?)\s+(\d+)-(\d+)/gm)].map((m) => ({ id: m[1], file: m[2], start: Number(m[3]), end: Number(m[4]) }));
   if (kind === "find") {
     const unit = /^Unit: (u\d+)$/m.exec(brief)?.[1];
@@ -82,14 +82,14 @@ function answerForPrompt(prompt) {
     const line_number = details.line_number ?? details.lineStart;
     const templates = existsSync(join(folder, "find-answers.json")) ? Object.values(JSON.parse(readFileSync(join(folder, "find-answers.json"), "utf8"))).flat() : frozen.findings;
     const template = templates.find((f) => details.title && f.title === details.title) ?? templates.find((f) => f.file_path === file_path && f.line_number === line_number) ?? frozen.findings[0];
-    return { id, verdict: unresolved && id.startsWith("c") ? "unresolved" : "confirmed", reason: "The planted operation is unsafe on this changed line.", severity: template.severity, category: details.category ?? template.category, confidence: 1, file_path, line_number, line_end: details.line_end ?? line_number, title: template.title, problem: template.problem, consequence: template.consequence, fix: template.fix, tier: "finding" };
+    return { id, verdict: unresolved && id.startsWith("c") ? "unresolved" : "confirmed", reason: "The planted operation is unsafe on this changed line.", severity: template.severity, category: details.category ?? template.category, confidence: 1, file_path, line_number, line_end: details.line_end ?? line_number, title: template.title, problem: template.problem, consequence: template.consequence, fix: template.fix, tier: "finding", ...(id.startsWith("k") ? { effect: "wrong_result" } : {}) };
   });
   for (const v of verdicts) {
     if (!v.id.startsWith("k")) continue;
     const scanner = verdicts.find((s) => s.id.startsWith("c") && s.file_path === v.file_path && s.line_number === v.line_number);
     if (scanner) v.duplicate_of = scanner.id;
   }
-  return JSON.stringify({ version: "verify-1", change_id, verdicts });
+  return JSON.stringify({ version: "verify-2", change_id, verdicts });
 }
 
 let prompt = "";

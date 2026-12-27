@@ -39,8 +39,10 @@ function makeSetup(answerer?: Answerer, files: string[] = ["a.txt"]) {
     model: "fixture",
     maxOutputTokens: 4096,
     async complete(request) {
-      requests.push(structuredClone(request));
       const briefText = request.messages.find((m) => m.role === "user")!.text;
+      // It finds no repeats. `requests` holds what the finders and the verifiers are asked.
+      if (briefText.startsWith("# OpenQodex post-verification reconciliation")) return reply({ version: "reconcile-2", change_id: f.change.shortId, groups: [] });
+      requests.push(structuredClone(request));
       const brief = (realBriefs.get(briefText) ?? JSON.parse(briefText.split("\nPrevious answer:")[0]!)) as {
         unit?: ReviewUnit;
         batch?: VerifyBatch;
@@ -56,7 +58,7 @@ function makeSetup(answerer?: Answerer, files: string[] = ["a.txt"]) {
             candidates: [candidate(brief.unit.files[0]!)],
           }
         : {
-            version: "verify-1",
+            version: "verify-2",
             change_id: f.change.id,
             verdicts: brief.batch!.candidates.map((c) => verdict(c)),
           };
@@ -335,7 +337,7 @@ describe("Wave 3.2a: Issue #571 mid-review checkpoint and resume", () => {
     // a.txt fills batch 1, so b.txt's candidate is in batch 2.
     const run1 = makeSetup((answer, _req, brief) => {
       if (answer.version === "find-3" && brief.unit?.id === "u1") return { ...answer, candidates: sixOn("a.txt") };
-      if (answer.version === "verify-1" && brief.batch?.file === "b.txt") {
+      if (answer.version === "verify-2" && brief.batch?.file === "b.txt") {
         throw new Error("simulated verifier failure on batch 2");
       }
       return answer;
@@ -383,7 +385,7 @@ describe("Wave 3.2a: Issue #571 mid-review checkpoint and resume", () => {
     f.args.units = units;
     f.args.checkpoint = {
       initial: {
-        version: 1,
+        version: 2,
         finders: [
           {
             unitId: "u1",
@@ -423,7 +425,7 @@ describe("Wave 3.2a: Issue #571 mid-review checkpoint and resume", () => {
     f2.args.units = units;
     f2.args.checkpoint = {
       initial: {
-        version: 1,
+        version: 2,
         finders: [
           {
             unitId: "u1",

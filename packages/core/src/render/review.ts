@@ -23,6 +23,7 @@ import {
   display,
   displayCoverage,
   escapeMarkdown,
+  everyPlace,
   findingTitle,
   firstLine,
   formatDuration,
@@ -402,7 +403,7 @@ export function renderReceipt(report: Report, opts: { html: string; md: string; 
       const text = under(f);
       return [
         `${String(n).padStart(numWidth, " ")}  ${tag}  ${display(f.title)}${display(by(f))}`,
-        `${indent}${c.dim(display(location(f)))}`,
+        `${indent}${c.dim(display(everyPlace(f)))}`,
         ...(text.trim() !== "" ? [`${indent}${display(text)}`] : []),
       ];
     });

@@ -20,7 +20,7 @@
 //                  record says so in `missing`, the primary's findings stay);
 //                  any other failure leaves the review as the primary made it
 //                  and is named in the notes and the record
-import { findingKey, mergedParts, sameDefect, severityRank, shortenedMissing, uncounted, verdictFor } from "@openqodex/core";
+import { findingKey, mergedParts, namesPlaces, sameDefect, severityRank, shortenedMissing, uncounted, verdictFor } from "@openqodex/core";
 import type { Candidate, Config, Disagreement, ModelCompletionRecord, Report, ReportFinding, SeatStatus } from "@openqodex/core";
 import type { Conversation } from "./conversation.js";
 import { modelSession } from "./model-loop.js";
@@ -69,6 +69,18 @@ export async function runSecondReviewer(args: {
   return { name: args.reviewer.model, report: talk.report, submission: talk.submission, evidence: await args.evidence(session, talk, startedAt) };
 }
 
+// Two versions of one finding as one: the earlier, or the later when it is
+// more severe. The earlier one's evidence in other files and its rule citation
+// stay when the later version, which lacks them, takes over. The places of a
+// repeated mistake that only the version left out names always stay: no other
+// finding names them.
+function joinVersions(was: ReportFinding, f: ReportFinding): ReportFinding {
+  const later = severityRank(f.severity) > severityRank(was.severity);
+  const kept = later ? { ...f, ...(!f.evidence && was.evidence ? { evidence: was.evidence } : {}), ...(!f.rule && was.rule ? { rule: was.rule, notes: f.notes.filter((n) => !n.startsWith("Rule citation dropped: ")) } : {}) } : was;
+  const places = (later ? was : f).notes.filter((n) => namesPlaces(n) && !kept.notes.includes(n));
+  return places.length > 0 ? { ...kept, notes: [...kept.notes, ...places] } : kept;
+}
+
 // The two answers' findings as one list, the primary's first, each with the
 // names of the reviewers that raised it. `alone`: the second reviewer's
 // findings that joined no primary finding.
@@ -85,13 +97,7 @@ export function mergeFindings(primary: { name: string; findings: ReportFinding[]
     if (!same) merged.push({ finding: f, foundBy: [second.name] });
     else {
       same.foundBy.push(second.name);
-      // The staged primary's evidence in other files and its rule citation
-      // stay when the second reviewer's version, which lacks them, rates the
-      // finding higher.
-      if (severityRank(f.severity) > severityRank(same.finding.severity)) {
-        const { evidence, rule } = same.finding;
-        same.finding = { ...f, ...(!f.evidence && evidence ? { evidence } : {}), ...(!f.rule && rule ? { rule, notes: f.notes.filter((n) => !n.startsWith("Rule citation dropped: ")) } : {}) };
-      }
+      same.finding = joinVersions(same.finding, f);
     }
   }
   return { findings: merged.map((m) => m.finding), foundBy: merged.map((m) => m.foundBy), alone: merged.slice(primary.findings.length).map((m) => m.finding) };
@@ -149,8 +155,9 @@ export function withSecondReviewer(record: ModelCompletionRecord, disagreements:
 //      other's only such match across the two seats
 // Then the higher severity wins: a later seat's text takes over only with
 // a higher severity, keeping the earlier evidence and rule citation when it
-// has none. By rule 3 the lines become the span of both. Two items of one
-// seat are never joined here: each seat's list is already deduplicated.
+// has none, and every place of a repeated mistake that either names. By rule
+// 3 the lines become the span of both. Two items of one seat are never joined
+// here: each seat's list is already deduplicated.
 // Two findings of different seats a few lines apart that did not join are
 // both kept, and the later one carries a note naming the other.
 
@@ -206,9 +213,7 @@ function joinSeats(lists: { seat: number; name: string; items: readonly ReportFi
       g.seats.add(seat);
       if (f.source !== null) g.sources.add(f.source);
       const was = g.finding;
-      if (severityRank(f.severity) > severityRank(was.severity)) {
-        g.finding = { ...f, ...(!f.evidence && was.evidence ? { evidence: was.evidence } : {}), ...(!f.rule && was.rule ? { rule: was.rule, notes: f.notes.filter((n) => !n.startsWith("Rule citation dropped: ")) } : {}) };
-      }
+      g.finding = joinVersions(was, f);
       if (defect) g.finding = { ...g.finding, line_number: Math.min(was.line_number, f.line_number), line_end: Math.max(was.line_end, f.line_end) };
     }
   }

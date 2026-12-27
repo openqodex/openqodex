@@ -41,13 +41,27 @@
 // 18. A possible or an older issue loses the lines of what was folded into it.
 //     Or a shown one gets the lines of a problem that has its own place.
 // 19. A problem of a disabled rule that nobody settled is traced all the same.
+// 20. A problem that asks nothing of the developer (a check that proves too
+//     little, a misled reader, no failure) is listed, counted, traced or
+//     replayed, takes the slot of a note, or breaks the review because its
+//     verifier gave it no fix. Or its row and its place do not say why.
+// 21. A problem to act on is hidden by its effect: a scanner's, a security
+//     one, a critical or major one, a broken written rule, a declared design,
+//     an older one, or one from before verdicts named an effect.
+// 22. A problem that names one nobody has to act on as its twin is hidden with
+//     it.
+// 23. A place of a repeated mistake is lost: one in another file, or the
+//     lead's own when a copy of it is the one that is shown. Or the mistake is
+//     listed once per place, because its lead alone is a trifle.
+// 24. A copy that is not sure, is a note or has an open cause makes a trifle
+//     that leads it a finding.
 import { describe, expect, it } from "vitest";
 import { makeLineSet } from "../../../tests/line-set.mjs";
 import { assembleStagedReport, type StagedAssemblyInput, type StagedCandidate } from "./assemble.js";
 import { checkSubmission, SUPPRESSION_RULE } from "./finalize.js";
 import { fingerprintSecrets } from "./redact.js";
 import { contradictions, makeChange, makeConfig, makeManifest, makeScan } from "./test-fixtures.js";
-import type { Candidate, Config, FindCandidate, Severity, VerifyVerdict } from "./types.js";
+import type { Candidate, Config, FindCandidate, Severity, VerifyEffect, VerifyVerdict } from "./types.js";
 
 const LINES = Array.from({ length: 400 }, (_, i) => i + 1);
 const change = makeChange({
@@ -90,6 +104,8 @@ const note = (said: Partial<VerifyVerdict> = {}): Partial<VerifyVerdict> => ({ t
 // A problem the old code already had, and one nobody can tell the cause of.
 const older = (said: Partial<VerifyVerdict> = {}): Partial<VerifyVerdict> => ({ cause: "already_there", ...said });
 const open = (said: Partial<VerifyVerdict> = {}): Partial<VerifyVerdict> => ({ cause: "cannot_tell", ...said });
+// A true one that asks nothing of the developer.
+const harmless = (said: Partial<VerifyVerdict> = {}): Partial<VerifyVerdict> => ({ severity: "minor", effect: "weak_check", ...said });
 
 type Over = Partial<Omit<StagedAssemblyInput, "config" | "candidates">> & { config?: Partial<Config> };
 // A major blocks and anything under a minor is hidden, unless told otherwise.
@@ -296,6 +312,16 @@ describe("the place of a candidate, one row per way to end", () => {
     { name: "a finding under the severity threshold that a shown one names is hidden and counted all the same", from: [k(1, note({ duplicate_of: "k2" })), k(2, { severity: "nitpick" })], shows: { observations: ["Problem 1 major"], below: 1, places: { k1: "observation confirmed", k2: "hidden below_threshold" } } },
     { name: "a possible issue in the place of a finding under the severity threshold is hidden with it", from: [k(1, { severity: "nitpick" }), k(2, like(1, { severity: "nitpick", confidence: 0.6 }))], shows: { below: 1, places: { k1: "hidden below_threshold", k2: "hidden below_threshold" } } },
 
+    // Problems that ask nothing of the developer, beside others. The table of
+    // effects below has one row per effect and per reason to act all the same.
+    { name: "a problem that names one nobody has to act on stands on its own", from: [k(1, harmless()), k(2, { severity: "minor", effect: "wrong_result", duplicate_of: "k1" })], shows: { findings: ["Problem 2 minor"], places: { k1: "hidden no_action", k2: "finding confirmed" } } },
+    { name: "a scanner's problem that names one nobody has to act on stands on its own", from: [k(1, harmless()), c(1, { duplicate_of: "k1" })], shows: { findings: ["Problem 1 major"], verdict: "blocked", places: { k1: "hidden no_action", c1: "finding confirmed" } } },
+    { name: "a problem nobody has to act on is hidden for that, whatever it names", from: [k(1), k(2, harmless({ duplicate_of: "k1" }))], shows: { findings: ["Problem 1 major"], verdict: "blocked", places: { k1: "finding confirmed", k2: "hidden no_action" } } },
+    { name: "a chain ends at a problem nobody has to act on", from: [k(1), k(2, harmless({ duplicate_of: "k1" })), k(3, { duplicate_of: "k2" })], shows: { findings: ["Problem 1 major", "Problem 3 major"], verdict: "blocked", places: { k1: "finding confirmed", k2: "hidden no_action", k3: "finding confirmed" } } },
+    { name: "a problem in the place of one nobody has to act on is a finding", from: [k(1, harmless()), k(2, like(1, { severity: "minor" }))], shows: { findings: ["Problem 1 minor"], places: { k1: "hidden no_action", k2: "finding confirmed" } } },
+    { name: "an unsettled problem in the place of one nobody has to act on stays open", from: [k(1, harmless()), k(2, unsettled(), { raised: { line_number: 10, title: "Problem 1" } })], shows: { possible: ["Problem 1 major"], places: { k1: "hidden no_action", k2: "possible unresolved" } } },
+    { name: "a note nobody has to act on takes none of the twelve places", from: thirteen.map((one, i) => (i === 0 ? k(1, note(harmless())) : one)), shows: { observations: [2, 3, 5, 6, 7, 8, 9, 10, 11, 12, 13, 4].map((n) => `Problem ${n} minor`), places: { ...shownNotes([2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]), k1: "hidden no_action" } } },
+
     // Look-alikes: one title, one file and one confidence on two lines.
     { name: "a duplicate is not put down to the trace of its look-alike", from: [k(1, { confidence: 0.4 }), k(2, { confidence: 0.4, title: "Problem 1" }), k(3, { duplicate_of: "k2" })], shows: { findings: ["Problem 3 major"], low: ["Problem 1 0.4 of 0.7"], verdict: "blocked", places: { k1: "low_confidence below_floor", k2: "hidden duplicate k3", k3: "finding confirmed" } } },
     { name: "a traced problem is not put down to the unsettled one shown in its place", from: [k(1, { confidence: 0.6, severity: "nitpick" }), k(2, unsettled(), { raised: { line_number: 10, title: "Problem 1" } })], shows: { possible: ["Problem 1 major"], low: ["Problem 1 0.6 of 0.7"], places: { k1: "low_confidence below_floor", k2: "possible unresolved" } } },
@@ -320,6 +346,55 @@ describe("the place of a candidate, one row per way to end", () => {
   });
 });
 
+// Where a minor problem ends, by its effect. "Acts" is its place at an effect
+// the developer acts on, or at none, as in a record from before verify-2.
+// "Asks nothing" is its place at one of the three others, with no fix given.
+describe("what a problem's effect decides", () => {
+  const rule = { file: "STYLE.md", heading: null, quote: "Name every query parameter" };
+  const over: Over = { instructionFiles: [{ path: "STYLE.md", text: "Name every query parameter.", source: "work tree" }], config: { disabledRules: ["lens:sh*"] } };
+  const design = note({ reason: 'declared design: a.ts:9 states "Counts only, by design."' });
+  const reasons: { name: string; from: (effect: Partial<VerifyVerdict>) => StagedCandidate; acts: string; asksNothing: string }[] = [
+    { name: "a finder's", from: (e) => k(1, { severity: "minor", ...e }), acts: "finding confirmed", asksNothing: "hidden no_action" },
+    { name: "one under the severity threshold", from: (e) => k(1, { severity: "nitpick", ...e }), acts: "hidden below_threshold", asksNothing: "hidden no_action" },
+    { name: "a note", from: (e) => k(1, note({ severity: "minor", ...e })), acts: "observation confirmed", asksNothing: "hidden no_action" },
+    { name: "one a little under the floor", from: (e) => k(1, { severity: "minor", confidence: 0.6, ...e }), acts: "possible below_floor", asksNothing: "hidden no_action" },
+    { name: "one far under the floor", from: (e) => k(1, { severity: "minor", confidence: 0.4, ...e }), acts: "low_confidence below_floor", asksNothing: "hidden no_action" },
+    { name: "one of an open cause", from: (e) => k(1, open({ severity: "minor", ...e })), acts: "possible cannot_tell", asksNothing: "hidden no_action" },
+    { name: "one of a disabled rule", from: (e) => k(1, { severity: "minor", ...e }, { raised: { lens: "shape" } }), acts: "hidden rule_disabled", asksNothing: "hidden no_action" },
+    { name: "one whose rule citation does not hold", from: (e) => k(1, { severity: "minor", rule: { ...rule, quote: "Cache every query for an hour" }, ...e }), acts: "finding confirmed", asksNothing: "hidden no_action" },
+    // These are for the developer whatever the effect says.
+    { name: "a broken written rule whose citation holds", from: (e) => k(1, { severity: "minor", rule, ...e, fix: "Name it." }), acts: "finding confirmed", asksNothing: "finding confirmed" },
+    { name: "a major one", from: (e) => k(1, { ...e, fix: "Mend it." }), acts: "finding confirmed", asksNothing: "finding confirmed" },
+    { name: "a critical one", from: (e) => k(1, { severity: "critical", ...e, fix: "Mend it." }), acts: "finding confirmed", asksNothing: "finding confirmed" },
+    { name: "a security one", from: (e) => k(1, { severity: "minor", category: "security", ...e, fix: "Mend it." }), acts: "finding confirmed", asksNothing: "finding confirmed" },
+    { name: "one its finder raised as security", from: (e) => k(1, { severity: "minor", ...e, fix: "Mend it." }, { raised: { category: "security" } }), acts: "finding confirmed", asksNothing: "finding confirmed" },
+    { name: "a declared design", from: (e) => k(1, { ...design, severity: "minor", ...e, fix: "Leave it." }), acts: "observation confirmed", asksNothing: "observation confirmed" },
+    { name: "one the old code had", from: (e) => k(1, older({ severity: "minor", ...e, fix: "Mend it." })), acts: "hidden already_there", asksNothing: "hidden already_there" },
+    { name: "a scanner's", from: (e) => c(1, { severity: "minor", ...e, fix: "Mend it." }), acts: "finding confirmed", asksNothing: "finding confirmed" },
+    { name: "a scanner's note", from: (e) => c(1, note({ severity: "minor", ...e, fix: "Mend it." })), acts: "observation confirmed", asksNothing: "observation confirmed" },
+    // An effect says nothing of a problem that is not confirmed.
+    { name: "a disproved one", from: (e) => k(1, { severity: "minor", ...e, verdict: "refuted" }), acts: "hidden refuted", asksNothing: "hidden refuted" },
+    { name: "an unsettled one", from: (e) => k(1, { severity: "minor", ...e, verdict: "unresolved" }), acts: "possible unresolved", asksNothing: "possible unresolved" },
+    { name: "one no verdict counts for", from: (e) => k(1, { severity: "minor", ...e }, { unverified: "boundary_breach" }), acts: "not_verified boundary_breach", asksNothing: "not_verified boundary_breach" },
+  ];
+  const effects: (VerifyEffect | undefined)[] = ["wrong_result", "written_rule", undefined, "weak_check", "reader_only", "none"];
+  const asksNothing = new Set<VerifyEffect | undefined>(["weak_check", "reader_only", "none"]);
+
+  it.each(reasons.flatMap((row) => effects.map((effect) => ({ ...row, effect, ends: asksNothing.has(effect) ? row.asksNothing : row.acts }))))("$name with effect $effect ends as $ends", ({ from, effect, ends }) => {
+    // One that asks nothing needs no consequence and no fix.
+    const one = from({ ...(effect ? { effect } : {}), ...(asksNothing.has(effect) ? { consequence: "Nothing.", fix: "" } : {}) });
+    const r = assemble([one], over);
+    const id = one.candidate.id;
+    expect(placesOf(r)).toEqual({ [id]: ends });
+    if (ends !== "hidden no_action") return;
+    expect(outcomesOf(r)).toEqual({ [id]: "no_action" });
+    const { report, submission } = r;
+    expect([report.findings, report.observations, report.possible, report.low_confidence, submission.findings, submission.dropped]).toEqual([[], [], [], [], [], []]);
+    expect(report).not.toHaveProperty("pre_existing");
+    expect([report.below_threshold, report.observations_omitted, report.verdict]).toEqual([0, 0, "passed"]);
+  });
+});
+
 describe("folding by id", () => {
   it("lists a copy folded before the verifiers after its survivor, whatever becomes of that one", () => {
     const copy = { candidate: { severity: "minor" as const, category: "bug" as const, confidence: 0.55, file_path: "a.ts", line_number: 20, title: "problem 2!", claim: "The same.", evidence: [] }, foundBy: ["finder:u1:deep"] };
@@ -340,9 +415,95 @@ describe("folding by id", () => {
     const r = assemble([k(1), merged(2, {}), merged(3, {}), merged(4, { file_path: "b.ts" }), merged(5, { line_number: 10 }), k(6, { duplicate_of: "k1" })]);
     expect(placesOf(r)).toEqual({ k1: "finding confirmed", ...Object.fromEntries([2, 3, 4, 5, 6].map((n) => [`k${n}`, "hidden duplicate k1"])) });
     expect(r.verdicts.map((v) => v.reason)).toEqual(["Reason 1.", ...Array<string>(4).fill("merged with k1: One helper fixes both."), "Reason 6."]);
-    expect(r.report.findings[0]).toMatchObject({ evidence: [{ file_path: "b.ts", line_number: 40 }], notes: ["Also at lines 20, 30"] });
-    // The survivor is hidden by its severity, so the other one still stands.
-    expect(assemble([k(1, { severity: "nitpick" }), merged(2, {})]).verdicts[1]).toMatchObject({ id: "k2", outcome: "finding", reason: "Reason 2." });
+    expect(r.report.findings[0]).toMatchObject({ evidence: [{ file_path: "b.ts", line_number: 40 }], notes: ["Also at lines 20, 30", "Also at b.ts:40"] });
+    // The survivor is not sure enough to count, so the other one still stands.
+    expect(assemble([k(1, { confidence: 0.6 }), merged(2, {})]).verdicts[1]).toMatchObject({ id: "k2", outcome: "finding", reason: "Reason 2." });
+  });
+
+  // One mistake the reconciler saw at several places. The developer has to
+  // mend it at each of them, so the one that is shown names all the others.
+  const again = (n: number, said: Partial<VerifyVerdict> = {}) => k(n, { severity: "minor", duplicate_of: "k1", ...said }, { reconciled: { keep: "k1", reason: "The new tenant argument is missing." } });
+  it.each<{ name: string; list?: "findings" | "possible" | "observations" | "pre_existing"; from: StagedCandidate[]; shows: string; at: string; notes: string[]; places: Record<string, string> }>([
+    {
+      name: "a finding, as severe as the worst of them",
+      from: [k(1, { severity: "minor" }), again(2), again(3, { file_path: "b.ts", severity: "critical" }), again(4, { file_path: "b.ts" })],
+      shows: "Problem 1 critical", at: "a.ts:10", notes: ["Also at line 20", "Also at b.ts:30", "Also at b.ts:40"],
+      places: { k1: "finding confirmed", k2: "hidden duplicate k1", k3: "hidden duplicate k1", k4: "hidden duplicate k1" },
+    },
+    {
+      name: "a finding more severe than its copies",
+      from: [k(1), again(2)],
+      shows: "Problem 1 major", at: "a.ts:10", notes: ["Also at line 20"],
+      places: { k1: "finding confirmed", k2: "hidden duplicate k1" },
+    },
+    {
+      name: "a scanner's finding",
+      from: [c(1, { severity: "minor" }), k(2, { duplicate_of: "c1", file_path: "b.ts" }, { reconciled: { keep: "c1", reason: "The new tenant argument is missing." } })],
+      shows: "Problem 1 major", at: "a.ts:10", notes: ["Also at b.ts:20"],
+      places: { c1: "finding confirmed", k2: "hidden duplicate c1" },
+    },
+    {
+      name: "a note",
+      list: "observations",
+      from: [k(1, note({ severity: "minor" })), again(2, note({ file_path: "b.ts" }))],
+      shows: "Problem 1 minor", at: "a.ts:10", notes: ["Also at b.ts:20"],
+      places: { k1: "observation confirmed", k2: "hidden duplicate k1" },
+    },
+    {
+      name: "a finding whose own severity is under the threshold",
+      from: [k(1, { severity: "nitpick" }), again(2), again(3, { file_path: "b.ts" })],
+      shows: "Problem 1 minor", at: "a.ts:10", notes: ["Also at line 20", "Also at b.ts:30"],
+      places: { k1: "finding confirmed", k2: "hidden duplicate k1", k3: "hidden duplicate k1" },
+    },
+    {
+      name: "a finding under the threshold that shares its place with another",
+      from: [k(5, like(1, { severity: "nitpick" }), { rank: 0 }), k(1, { severity: "nitpick" }), again(2)],
+      shows: "Problem 1 minor", at: "a.ts:10", notes: ["Also at line 20"],
+      places: { k1: "finding confirmed", k2: "hidden duplicate k1", k5: "hidden duplicate k1" },
+    },
+    {
+      name: "a note, as severe as the worst of them",
+      list: "observations",
+      from: [k(1, note({ severity: "nitpick" })), again(2, note({ file_path: "b.ts" }))],
+      shows: "Problem 1 minor", at: "a.ts:10", notes: ["Also at b.ts:20"],
+      places: { k1: "observation confirmed", k2: "hidden duplicate k1" },
+    },
+    // These leads are not the ones shown, so their own place is named.
+    {
+      name: "a possible issue more severe than its lead",
+      list: "possible",
+      from: [k(1, { severity: "minor", confidence: 0.6 }), again(2, { severity: "major", confidence: 0.6, file_path: "b.ts" }), again(3, { confidence: 0.6, file_path: "b.ts" })],
+      shows: "Problem 2 major", at: "b.ts:20", notes: ["Also at line 30", "Also at a.ts:10"],
+      places: { k1: "hidden duplicate k2", k2: "possible below_floor", k3: "hidden duplicate k2" },
+    },
+    {
+      name: "a finding whose lead has an open cause",
+      from: [k(1, open({ severity: "minor" })), again(2, { file_path: "b.ts" })],
+      shows: "Problem 2 minor", at: "b.ts:20", notes: ["Also at a.ts:10"],
+      places: { k1: "hidden duplicate k2", k2: "finding confirmed" },
+    },
+    {
+      name: "a finding whose lead is the verifier's duplicate of it",
+      from: [k(1, { severity: "minor", duplicate_of: "k5" }), again(2, { file_path: "b.ts" }), k(5, { severity: "minor" })],
+      shows: "Problem 5 minor", at: "a.ts:50", notes: ["Also at line 10", "Also at b.ts:20"],
+      places: { k1: "hidden duplicate k5", k2: "hidden duplicate k5", k5: "finding confirmed" },
+    },
+  ])("names every place of a repeated mistake on $name", ({ list = "findings", from, shows, at, notes, places }) => {
+    const r = assemble(from);
+    const shown = r.report[list]!;
+    expect(shown.map((f) => [`${f.title} ${f.severity}`, `${f.file_path}:${f.line_number}`, f.notes])).toEqual([[shows, at, notes]]);
+    expect(placesOf(r)).toEqual(places);
+  });
+
+  it.each<{ name: string; copy: Partial<VerifyVerdict>; ends: string; lead?: Partial<VerifyVerdict> }>([
+    { name: "that is not sure enough to count", copy: { confidence: 0.6 }, ends: "possible below_floor" },
+    { name: "whose cause is open", copy: open(), ends: "possible cannot_tell" },
+    { name: "that is a note", copy: note(), ends: "observation confirmed" },
+    // Nor does a sure copy, when it is the lead's own cause that is open.
+    { name: "when the lead's cause is open", copy: {}, ends: "finding confirmed", lead: open() },
+  ])("leaves a lead under the severity threshold there for a copy $name", ({ copy, ends, lead = {} }) => {
+    const r = assemble([k(1, { severity: "nitpick", ...lead }), again(2, { severity: "major", ...copy })]);
+    expect(placesOf(r)).toEqual({ k1: "hidden below_threshold", k2: ends });
   });
 
   it("gives the survivor the lines in other files its duplicate's verdict rests on, and no others", () => {
@@ -407,8 +568,10 @@ describe("the severity a folded finding hands on", () => {
     { name: "a major goes along a chain whose middle was answered first", from: [k(1, { severity: "minor", duplicate_of: "k2" }), k(2, { severity: "minor" }), k(3, { duplicate_of: "k1" })], findings: ["Problem 2 major"], verdict: "blocked" },
     { name: "the most severe of several counts, in any order", from: [k(1, { severity: "minor" }), k(2, { severity: "critical", duplicate_of: "k1" }), k(3, { duplicate_of: "k1" })], findings: ["Problem 1 critical"], verdict: "blocked" },
     { name: "a finder's major raises a scanner's minor", from: [k(1, { duplicate_of: "c1" }), c(1, { severity: "minor" })], findings: ["Problem 1 major"], verdict: "blocked" },
+    { name: "a major raises a trifle that leads it", from: [k(1, { severity: "nitpick" }), k(2, { duplicate_of: "k1" }, { reconciled: { keep: "k1", reason: "One mistake twice." } })], findings: ["Problem 1 major"], verdict: "blocked" },
     { name: "a minor never lowers a major", from: [k(1), k(2, { severity: "minor", duplicate_of: "k1" })], findings: ["Problem 1 major"], verdict: "blocked" },
     { name: "a possible issue raises nothing", from: [k(1, { severity: "minor" }), k(2, { severity: "critical", confidence: 0.6, duplicate_of: "k1" })], findings: ["Problem 1 minor"], verdict: "passed" },
+    { name: "a major note raises no saved trifle of a scanner that leads it", from: [c(1, note({ severity: "nitpick" })), k(2, note({ duplicate_of: "c1" }), { reconciled: { keep: "c1", reason: "One mistake twice." } })], findings: [], verdict: "passed" },
     { name: "a note raises nothing", from: [k(1, { severity: "minor" }), k(2, note({ severity: "critical", duplicate_of: "k1" }))], findings: ["Problem 1 minor"], verdict: "passed" },
     { name: "an older problem and one of an open cause raise nothing and block nothing", from: [k(1, { severity: "minor" }), k(2, older({ severity: "critical", duplicate_of: "k1" })), k(3, open({ severity: "critical", duplicate_of: "k1" })), k(4, older()), k(5, open()), c(6, older()), c(7, open()), c(8, open(note())), c(9, older(note()))], findings: ["Problem 1 minor"], verdict: "passed" },
   ])("$name", ({ from, findings, verdict }) => {
@@ -568,6 +731,13 @@ describe("what else the report carries", () => {
     expect(r.report.findings[0]!.evidence).toEqual([{ file_path: "[redacted].ts", line_number: 1 }]);
     expect(r.verdicts[4]!.reason).toBe("merged with k2: Both print [redacted].");
     expect(JSON.stringify(r.report)).not.toContain(secret);
+
+    // The change has a file named after the secret, with the mistake again.
+    const file = { ...change.files[1]!, path: elsewhere.file_path };
+    const named = { ...change, files: [...change.files, file], coverage: new Map([...change.coverage, [file.path, makeLineSet(LINES)]]) };
+    const repeated = assemble([k(1), k(2, { file_path: file.path, duplicate_of: "k1" }, { reconciled: { keep: "k1", reason: "One helper fixes both." } })], { scan, change: named });
+    expect(repeated.report.findings[0]!.notes).toEqual(["Also at [redacted].ts:20"]);
+    expect(JSON.stringify(repeated.report)).not.toContain(secret);
   });
 });
 

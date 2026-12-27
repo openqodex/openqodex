@@ -125,7 +125,7 @@ async function runWithFakeModel(opts: RunHarnessOpts) {
       }
       const batch = meta.batch!;
       const answer: VerifyAnswer = {
-        version: "verify-1",
+        version: "verify-2",
         change_id: change.shortId,
         verdicts: batch.candidates.map((c) => {
           const v = verdict(c);

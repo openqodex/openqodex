@@ -17,7 +17,7 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", (l
         const location = /^- Location: (.+):(\d+)(?:-\d+)?$/m.exec(m[3]);
         return { id: m[1], verdict: "refuted", reason: "The cited line shows no defect.", duplicate_of: null, severity: "minor", category: "bug", confidence: 1, file_path: location[1], line_number: Number(location[2]), title: "No defect", problem: "The cited line shows no defect.", consequence: "None.", fix: "None.", tier: "finding" };
       });
-      return { version: "verify-1", change_id: id, verdicts };
+      return { version: "verify-2", change_id: id, verdicts };
     }
     return { version: 2, change_id: id, summary: "Changes the page size.", findings: [], dropped: [] };
   };

@@ -161,7 +161,7 @@ it("verifies a store finding near the page bound using only its cited file entri
         return { finalText: JSON.stringify(answer), calls: [], failure: null, sessionId: null, usage: { turns: 1, input_tokens: 1, output_tokens: 1, cost_usd: 0 } };
       }
       verified.push(text);
-      return { finalText: JSON.stringify({ version: "verify-1", change_id: f.change.id, verdicts: b.batch!.candidates.map((c) => verdict(c)) }), calls: [], failure: null, sessionId: null, usage: { turns: 1, input_tokens: 1, output_tokens: 1, cost_usd: 0 } };
+      return { finalText: JSON.stringify({ version: "verify-2", change_id: f.change.id, verdicts: b.batch!.candidates.map((c) => verdict(c)) }), calls: [], failure: null, sessionId: null, usage: { turns: 1, input_tokens: 1, output_tokens: 1, cost_usd: 0 } };
     } }),
   });
   expect(result.missing).toEqual([]);

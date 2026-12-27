@@ -6,7 +6,7 @@
 //
 // It reads no file, calls no model and changes nothing it is given. The order
 // the candidates come in does not matter.
-import { checkSubmission, findingKey, findingRules, GLOBAL_CONFIDENCE_FLOOR, MAX_OBSERVATIONS, POSSIBLE_CONFIDENCE_FLOOR, verdictFor } from "./finalize.js";
+import { checkSubmission, findingKey, findingRules, GLOBAL_CONFIDENCE_FLOOR, MAX_OBSERVATIONS, POSSIBLE_CONFIDENCE_FLOOR, ruleProblem, verdictFor } from "./finalize.js";
 import type { LedgerEvent } from "./ledger.js";
 import { severityRank } from "./severity.js";
 import type { Candidate, Change, Config, FindCandidate, FindingV2, InstructionFile, Report, ReportFinding, RunManifest, ScanResult, Severity, SubmissionV2, VerifyCandidate, VerifyVerdict } from "./types.js";
@@ -21,7 +21,7 @@ export const UNRESOLVED_POSSIBLE_FLOOR = 0.6;
 // the review then did with it. `by` and `verdict` are null when no verifier
 // answered for it (`not_verified`, or a pre-verification fold). `folded_into`
 // names the candidate a duplicate was folded into, when there was one.
-export type VerdictOutcome = "finding" | "possible" | "low_confidence" | "observation" | "observation_omitted" | "below_threshold" | "rule_disabled" | "refuted" | "already_there" | "duplicate" | "unresolved" | "not_verified";
+export type VerdictOutcome = "finding" | "possible" | "low_confidence" | "observation" | "observation_omitted" | "below_threshold" | "rule_disabled" | "refuted" | "already_there" | "no_action" | "duplicate" | "unresolved" | "not_verified";
 export type VerdictRecord = {
   id: string; kind: VerifyCandidate["kind"]; raised_by: string[]; title: string; file_path: string; line_number: number;
   by: string | null; verdict: VerifyVerdict["verdict"] | null; reason: string | null; duplicate_of: string | null; folded_into: string | null;
@@ -85,8 +85,24 @@ export type StagedAssemblyResult =
   // asked again.
   | { ok: false; errors: { id: string | null; text: string }[] };
 
+const DECLARED_DESIGN_START = /^\s*(?:[-*+>#]\s*)*(?:\*\*|__|[*_`([])*\s*declared\s+design\s*(?:\*\*|__|[*_`)\]])*\s*:/i;
+const DECLARED_DESIGN_ANY = /\bdeclared\s+design\s*(?:\*\*|__|[*_`)\]])*\s*:/i;
+// Whether the verdict says that the repository chose this on purpose.
+export const isDeclaredDesign = (v: VerifyVerdict): boolean =>
+  DECLARED_DESIGN_START.test(v.reason) || (v.verdict === "confirmed" && v.tier === "observation" && DECLARED_DESIGN_ANY.test(v.reason));
+
+// Whether a confirmed problem is one for the developer. One that breaks
+// nothing is not, unless something else says that it matters: a scanner raised
+// it, it is severe or about security, a written rule names it, or the
+// repository declares it as its design.
+export function isActionableVerdict(c: VerifyCandidate, v: VerifyVerdict, instructionFiles: readonly InstructionFile[] = []): boolean {
+  if (v.effect === undefined || v.effect === "wrong_result" || v.effect === "written_rule" || c.kind === "scanner") return true;
+  return v.category === "security" || c.candidate.category === "security" || severityRank(v.severity) >= severityRank("major")
+    || (!!v.rule && ruleProblem(v.rule, instructionFiles) === null) || isDeclaredDesign(v);
+}
+
 type Rules = ReturnType<typeof findingRules>;
-type HiddenRule = Extract<VerdictOutcome, "refuted" | "already_there" | "duplicate" | "below_threshold" | "rule_disabled" | "observation_omitted">;
+type HiddenRule = Extract<VerdictOutcome, "refuted" | "already_there" | "no_action" | "duplicate" | "below_threshold" | "rule_disabled" | "observation_omitted">;
 type Place = { group: Exclude<Placement["group"], "hidden">; rule: string } | { group: "hidden"; rule: HiddenRule; folded_into?: string | null };
 
 // A confirmed candidate.
@@ -141,6 +157,8 @@ type Group = {
   // Where else the problem is: lines of other files, and more lines of its own.
   elsewhere: { file_path: string; line_number: number }[];
   alsoAt: Set<number>;
+  // Those lines of other files where the reconciler saw it repeated.
+  alsoIn: Set<string>;
 };
 
 const hidden = (rule: HiddenRule): Place => ({ group: "hidden", rule });
@@ -209,7 +227,7 @@ function itemsOf(confirmed: readonly Pick<Item, "candidate" | "verdict" | "recon
   const items = confirmed.map(({ candidate, verdict, reconciled, finding }): Item => {
     const printed = rules.toFinding(finding);
     const key = findingKey(printed);
-    const group = groups.get(key) ?? { items: [], listed: false, tier: null, linked: new Set(), superseded: false, elsewhere: [], alsoAt: new Set() };
+    const group = groups.get(key) ?? { items: [], listed: false, tier: null, linked: new Set(), superseded: false, elsewhere: [], alsoAt: new Set(), alsoIn: new Set() };
     groups.set(key, group);
     const sure = finding.confidence >= rules.floorOf(finding.source);
     const open = openCause(verdict);
@@ -227,6 +245,19 @@ function itemsOf(confirmed: readonly Pick<Item, "candidate" | "verdict" | "recon
     item.duplicateOf.group.linked.add(item.group);
   }
   showOpenCauses(items, rules);
+  // The lead the reconciler chose stands for every place of a repeated mistake.
+  // So it is as severe as the worst of them before the severity threshold is
+  // asked, or a trifle would leave each of its copies listed on its own.
+  const sound = (item: Item): boolean => item.weight === "counted" && !openCause(item.verdict);
+  for (const item of items) {
+    const lead = item.reconciled && byId.get(item.reconciled.keep);
+    const { severity } = item.finding;
+    if (!lead || !sound(item) || !sound(lead) || isObservation(item) !== isObservation(lead) || severityRank(severity) <= severityRank(lead.finding.severity)) continue;
+    lead.entry = { ...lead.entry, severity };
+    // The saved answer has no tier, so a replay takes a scanner's note for a
+    // finding: it keeps its own severity there.
+    if (!isObservation(lead)) lead.finding = { ...lead.finding, severity };
+  }
   for (const group of groups.values()) {
     const counted = group.items.filter((i) => i.weight === "counted");
     const problem = strongest(counted.filter((i) => !isObservation(i) && !openCause(i.verdict)));
@@ -389,22 +420,27 @@ function placeOf(item: Item, listed: (severity: Severity) => boolean): Place {
 }
 
 // A shown item keeps the lines in other files that its finder's verdict rests
-// on, and those of the items folded into it. It also names where the ones the
-// reconciler merged into it were. What an item is folded into is what its place
-// says: one that is listed or hidden on its own keeps its lines to itself.
+// on, and those of the items folded into it. It also names the place of each
+// one the reconciler grouped with it, whichever of them is the one shown. What
+// an item is folded into is what its place says: one that is listed or hidden
+// on its own keeps its lines to itself.
 function gatherLines(items: readonly Item[], places: ReadonlyMap<string, Place>): void {
   const byId = new Map(items.map((item) => [item.id, item]));
+  const grouped = new Set(items.flatMap((item) => (item.reconciled ? [item.id, item.reconciled.keep] : [])));
   for (const item of items) {
     const place = places.get(item.id)!;
     const root = (place.group === "hidden" && byId.get(place.folded_into ?? "")) || item;
-    const { elsewhere, alsoAt } = root.group;
+    const { elsewhere, alsoAt, alsoIn } = root.group;
     const reliedOn = item.verdict.relied_on ?? [];
     const cited = item.candidate.kind === "finder" ? item.candidate.candidate.evidence.filter((e) => !e.removed && reliedOn.some((r) => r.file_path === e.file_path && r.line_number === e.line_number)) : [];
-    const merged = item.reconciled && root !== item ? [item.finding] : [];
+    const merged = grouped.has(item.id) && root !== item ? [item.finding] : [];
     for (const { file_path, line_number } of [...cited, ...merged]) {
       if (file_path !== root.finding.file_path && !elsewhere.some((e) => e.file_path === file_path && e.line_number === line_number)) elsewhere.push({ file_path, line_number });
     }
-    for (const { file_path, line_number } of merged) if (file_path === root.finding.file_path && line_number !== root.finding.line_number) alsoAt.add(line_number);
+    for (const { file_path, line_number } of merged) {
+      if (file_path !== root.finding.file_path) alsoIn.add(`${file_path}:${line_number}`);
+      else if (line_number !== root.finding.line_number) alsoAt.add(line_number);
+    }
   }
 }
 
@@ -479,9 +515,13 @@ export function assembleStagedReport(input: StagedAssemblyInput): StagedAssembly
   const candidates = [...input.candidates].sort(({ candidate: a }, { candidate: b }) => (inScan.get(a.id) ?? -1) - (inScan.get(b.id) ?? -1) || a.id.localeCompare(b.id, "en", { numeric: true }));
   const unverified = new Set(candidates.filter((c) => !c.answer || c.unverified !== undefined).map((c) => c.candidate.id));
 
-  // The verdicts that count, checked as one submission.
+  // The verdicts that count, checked as one submission. A real problem that
+  // asks nothing of the developer is set aside first: it may have no fix, and
+  // no other one may be folded into it.
   const settled = candidates.flatMap((c) => (c.answer && !unverified.has(c.candidate.id) ? [{ ...c, ...c.answer }] : [])).sort((a, b) => a.rank - b.rank);
-  const confirmed = settled.filter((c) => c.verdict.verdict === "confirmed").map((c) => ({ ...c, finding: findingOf(c.candidate, c.verdict) }));
+  const isOlder = (c: { verdict: VerifyVerdict }): boolean => c.verdict.cause === "already_there";
+  const asksNothing = (c: (typeof settled)[number]): boolean => c.verdict.verdict === "confirmed" && !isOlder(c) && !isActionableVerdict(c.candidate, c.verdict, instructionFiles);
+  const confirmed = settled.filter((c) => c.verdict.verdict === "confirmed" && !asksNothing(c)).map((c) => ({ ...c, finding: findingOf(c.candidate, c.verdict) }));
   const submission: SubmissionV2 = {
     version: 2, change_id: change.id, summary: input.summary,
     findings: confirmed.map((c) => c.finding),
@@ -499,12 +539,15 @@ export function assembleStagedReport(input: StagedAssemblyInput): StagedAssembly
     };
   }
 
-  const isOlder = (c: { verdict: VerifyVerdict }): boolean => c.verdict.cause === "already_there";
   const items = itemsOf(confirmed.filter((c) => !isOlder(c)), rules);
   const { findings, observations, possible, lowConfidence, belowThreshold } = listsOf(items, rules);
   const olderItems = itemsOf(confirmed.filter(isOlder), rules);
   const older = olderOf(olderItems);
-  const places = new Map([...items.map((item) => [item.id, placeOf(item, listed)] as const), ...olderItems.map((item) => [item.id, placeOfOlder(item)] as const)]);
+  const places = new Map([
+    ...settled.filter(asksNothing).map((c) => [c.candidate.id, hidden("no_action")] as const),
+    ...items.map((item) => [item.id, placeOf(item, listed)] as const),
+    ...olderItems.map((item) => [item.id, placeOfOlder(item)] as const),
+  ]);
 
   // The candidates with no confirmed verdict. Whatever their verdict says of the
   // cause, none is older than the change: that is said only of a real defect.
@@ -549,11 +592,14 @@ export function assembleStagedReport(input: StagedAssemblyInput): StagedAssembly
   }
 
   gatherLines([...items, ...olderItems], places);
-  const printed = ({ elsewhere, alsoAt }: Group, entry: ReportFinding): ReportFinding => ({
-    ...entry,
-    ...(elsewhere.length ? { evidence: rules.redact(elsewhere) } : {}),
-    ...(alsoAt.size ? { notes: [...entry.notes, `Also at ${alsoAt.size === 1 ? "line" : "lines"} ${[...alsoAt].sort((a, b) => a - b).join(", ")}`] } : {}),
-  });
+  const printed = ({ elsewhere, alsoAt, alsoIn }: Group, entry: ReportFinding): ReportFinding => {
+    const also = [...(alsoAt.size ? [`${alsoAt.size === 1 ? "line" : "lines"} ${[...alsoAt].sort((a, b) => a - b).join(", ")}`] : []), ...rules.redact([...alsoIn])];
+    return {
+      ...entry,
+      ...(elsewhere.length ? { evidence: rules.redact(elsewhere) } : {}),
+      ...(also.length ? { notes: [...entry.notes, ...also.map((place) => `Also at ${place}`)] } : {}),
+    };
+  };
   const notes = [...input.notes, ...unchecked, ...input.coverageNotes];
   return {
     ok: true,

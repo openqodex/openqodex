@@ -313,7 +313,8 @@ export type NeighbourhoodStatus = { partial: boolean; cause: "bytes" | "time" | 
 // that raised it (the model's name), the primary first. `source`: null for
 // the reviewer's own finding, a candidate's token, or `lens:<name>`.
 // `suggestedChange`: the reviewer's literal replacement for the cited
-// lines, or null.
+// lines, or null. `problem` ends with the other places of a mistake that
+// repeats.
 export type ResultFinding = {
   file: string;
   lineStart: number;

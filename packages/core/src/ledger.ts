@@ -26,10 +26,11 @@ export type LedgerEvent =
   | { v: 1; seq: number; at: "merged"; id: string; into: string; by: "prefold" | "verify" | "reconcile" | "assemble"; reason?: string }
   // An accepted verifier answer. A later one for the same candidate replaces
   // it, along with the merge that came from it. `cause` is there when the
-  // verifier named whether this change caused the problem.
+  // verifier named whether this change caused the problem, and `effect` when
+  // it named what happens if the developer ignores it.
   | {
       v: 1; seq: number; at: "verdict"; id: string; session: string | null; verdict: "confirmed" | "refuted" | "unresolved";
-      severity: string | null; confidence: number | null; tier: string | null; duplicate_of: string | null; reason: string | null; cause?: string;
+      severity: string | null; confidence: number | null; tier: string | null; duplicate_of: string | null; reason: string | null; cause?: string; effect?: string;
     }
   // Where the candidate ended up, and the rule that put it there. This is the
   // last word: a candidate that is "not_verified" has no verdict that counts.
@@ -132,7 +133,8 @@ function isLedgerEvent(value: unknown): value is LedgerEvent {
       numberOrNull(e.confidence) &&
       stringOrNull(e.tier) &&
       stringOrNull(e.duplicate_of) &&
-      stringOrNull(e.reason)
+      stringOrNull(e.reason) &&
+      (e.effect === undefined || typeof e.effect === "string")
     );
   }
   return typeof e.group === "string" && VALID_GROUPS.has(e.group) && typeof e.rule === "string" && (e.folded_into === undefined || stringOrNull(e.folded_into));

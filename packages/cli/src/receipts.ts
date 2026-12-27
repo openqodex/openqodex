@@ -254,7 +254,7 @@ export function readHomeCheckpoint(home: string, repoRoot: string, key: string):
     if (
       value === null ||
       typeof value !== "object" ||
-      value.version !== 1 ||
+      value.version !== 2 ||
       (value.changeId !== undefined && typeof value.changeId !== "string") ||
       (value.reviewer !== undefined && !isValidCheckpointReviewer(value.reviewer)) ||
       !Array.isArray(value.finders) ||

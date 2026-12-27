@@ -118,12 +118,14 @@ function provider(raised: Raised[]): ModelReviewer & { finds: Map<string, string
           summary: "The lookup changed.",
           candidates: raised.filter((r) => pass === "all" || r.pass === pass).map((r) => ({ severity: "major", category: r.category ?? "bug", confidence: 0.9, file_path: "src/users.ts", line_number: r.line, title: r.title, claim: "The lookup can return no user. A caller then reads a field of nothing.", evidence: r.evidence })),
         };
+      } else if (brief.startsWith("# OpenQodex post-verification reconciliation")) {
+        answer = { version: "reconcile-2", change_id: /"change_id": "([0-9a-f]{12})"/.exec(brief)?.[1], groups: [] };
       } else {
         verifies.push(brief);
         const ids = [...brief.matchAll(/^### (k\d+) \(finder\)\n[\s\S]*?^- Location: src\/users\.ts:(\d+)$[\s\S]*?^- Title: (.*)$/gm)];
         answer = {
-          version: "verify-1", change_id: changeId,
-          verdicts: ids.map((m) => ({ id: m[1], verdict: "confirmed", reason: `src/users.ts:${m[2]} returns the lookup result unchecked.`, duplicate_of: null, severity: "major", category: "bug", confidence: 0.9, file_path: "src/users.ts", line_number: Number(m[2]), title: m[3], problem: "The lookup can return no user.", consequence: "The greeting then fails at run time.", fix: "Check the result before reading its name.", suggested_change: null, tier: "finding", relied_on: raised.find((r) => r.title === m[3])?.relied ?? null })),
+          version: "verify-2", change_id: changeId,
+          verdicts: ids.map((m) => ({ id: m[1], verdict: "confirmed", reason: `src/users.ts:${m[2]} returns the lookup result unchecked.`, duplicate_of: null, severity: "major", category: "bug", confidence: 0.9, file_path: "src/users.ts", line_number: Number(m[2]), title: m[3], problem: "The lookup can return no user.", consequence: "The greeting then fails at run time.", fix: "Check the result before reading its name.", suggested_change: null, tier: "finding", effect: "wrong_result", relied_on: raised.find((r) => r.title === m[3])?.relied ?? null })),
         };
       }
       return { message: { text: JSON.stringify(answer), toolCalls: [] }, usage: { model: "fixture-model", inputTokens: 100, outputTokens: 50, costUsd: 0.001 } };

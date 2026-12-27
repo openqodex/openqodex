@@ -7,6 +7,8 @@ import type { SubmissionV2 } from "@openqodex/core";
 import type { Speaker } from "../src/conversation.js";
 
 export function stagedAnswer(brief: string, fixed: string, read: (file: string, line: number) => string): string {
+  // It finds no repeats among what the fixed submission raises.
+  if (brief.startsWith("# OpenQodex post-verification reconciliation")) return JSON.stringify({ version: "reconcile-2", change_id: /"change_id": "([0-9a-f]{12})"/.exec(brief)?.[1], groups: [] });
   if (!/^# OpenQodex review brief: (find|verify) pass/.test(brief)) return fixed;
   let value: SubmissionV2;
   try { value = JSON.parse(fixed) as SubmissionV2; } catch { return fixed; }
@@ -27,9 +29,9 @@ export function stagedAnswer(brief: string, fixed: string, read: (file: string, 
     // An intentionally undisposed scanner still fails the real check.
     if (c.kind === "scanner" && !f && !dropped) return [];
     const duplicate = f && c.kind === "finder" ? candidates.find((other) => other.kind === "scanner" && other.id === f.candidate) : null;
-    return [{ id: c.id, verdict: f ? "confirmed" : "refuted", reason: dropped?.reason ?? "The cited operation confirms the claim.", duplicate_of: duplicate?.id ?? null, severity: f?.severity ?? "minor", category: f?.category ?? "bug", confidence: f?.confidence ?? 0.9, file_path: f?.file_path ?? dropped?.file_path ?? c.file, line_number: f?.line_number ?? dropped?.line_number ?? c.line, ...(f?.line_end ? { line_end: f.line_end } : {}), title: f?.title ?? "Refuted claim", problem: f?.problem ?? "", consequence: f?.consequence ?? "", fix: f?.fix ?? "", suggested_change: f?.suggested_change ?? null, tier: "finding" }];
+    return [{ id: c.id, verdict: f ? "confirmed" : "refuted", reason: dropped?.reason ?? "The cited operation confirms the claim.", duplicate_of: duplicate?.id ?? null, severity: f?.severity ?? "minor", category: f?.category ?? "bug", confidence: f?.confidence ?? 0.9, file_path: f?.file_path ?? dropped?.file_path ?? c.file, line_number: f?.line_number ?? dropped?.line_number ?? c.line, ...(f?.line_end ? { line_end: f.line_end } : {}), title: f?.title ?? "Refuted claim", problem: f?.problem ?? "", consequence: f?.consequence ?? "", fix: f?.fix ?? "", suggested_change: f?.suggested_change ?? null, tier: "finding", ...(c.kind === "finder" ? { effect: "wrong_result" } : {}) }];
   });
-  return JSON.stringify({ ...extra, version: "verify-1", change_id: value.change_id, verdicts });
+  return JSON.stringify({ ...extra, version: "verify-2", change_id: value.change_id, verdicts });
 }
 
 export function stagedFake<T extends Speaker>(session: T, snapshotDir: string): T {

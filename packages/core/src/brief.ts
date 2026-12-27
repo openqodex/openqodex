@@ -340,7 +340,7 @@ function quote(text: string): string[] {
 const RULE_WORK = [
   "A confirmed break of a written rule in these files is a finding, not an observation, when the rule applies to the changed code and states something the code can be checked against. Set `rule` to cite it.",
   "A defect that a rule also forbids stays a defect: keep its category and add `rule`.",
-  "A convention that is a wish or a matter of taste is an observation. Name the convention file in `problem`.",
+  "A convention that is a wish or a matter of taste is no rule: leave `rule` out, and its `effect` is `none`.",
   "When the file states an exception that covers this code, such as \"except in tests\", check it before you confirm. A covered case is refuted with a reason starting `repo instructions:`.",
 ];
 
