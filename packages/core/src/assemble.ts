@@ -171,7 +171,8 @@ const openCause = (v: VerifyVerdict): boolean => v.cause === "cannot_tell" && v.
 // What a possible issue leaves open.
 const openQuestion = (open: string, reason: string): string => `${open}${reason.trim() ? `: ${reason.trim()}` : ""}`;
 const rootOf = (item: Item): Item => (item.group.into ? rootOf(item.group.into) : item);
-const sourceOf = (c: VerifyCandidate): string | null => (c.kind === "scanner" ? c.candidate.token : c.candidate.lens ? `lens:${c.candidate.lens}` : null);
+// What raised a candidate, as its finding cites it.
+export const sourceOf = (c: VerifyCandidate): string | null => (c.kind === "scanner" ? c.candidate.token : c.candidate.lens ? `lens:${c.candidate.lens}` : null);
 const bySeverity = (a: ReportFinding, b: ReportFinding): number => severityRank(b.severity) - severityRank(a.severity) || (b.confidence ?? 0) - (a.confidence ?? 0);
 // A finding is as severe as its most severe counted finding, or one folded
 // into it. An observation in the same place never counts.

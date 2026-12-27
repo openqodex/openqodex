@@ -11,10 +11,11 @@
 //                  candidate, source or title), else for one defect
 //                  (sameDefect: the file, the category and overlapping
 //                  lines, with no candidate and the same source or none)
-//                  when the two are each other's one overlap; either way
-//                  also where one stands and the other names a repeat of its
-//                  mistake; the higher severity is kept, then the primary's;
-//                  `foundBy` names every reviewer that raised it
+//                  when the two are each other's one overlap, repeats
+//                  counted; either way also where one stands and the other
+//                  names a repeat of its mistake; the higher severity is
+//                  kept, then the primary's; `foundBy` names every reviewer
+//                  that raised it
 //   dispositions   both reviewers' kept, each marked with who made it
 //   disagreements  each candidate one raised and the other dropped
 //   failures       a budget refusal ends the whole review incomplete (the
@@ -112,11 +113,10 @@ export function mergeFindings(primary: { name: string; findings: ReportFinding[]
     merged[primary.findings.findIndex((p) => atEachPlace(p).some((at) => matches(at, f)) || atEachPlace(f).some((at) => matches(p, at)))];
   for (const f of second.findings) {
     // The same finding first. Else one defect, only when this finding and a
-    // primary finding are each other's one overlap: each reviewer reports a
-    // defect once, so two second findings on one primary finding are two
-    // defects, and neither joins it.
-    const near = primary.findings.filter((p) => sameDefect(p, f));
-    const twin = near.length === 1 && second.findings.filter((s) => sameDefect(near[0]!, s)).length === 1 ? merged[primary.findings.indexOf(near[0]!)] : undefined;
+    // primary finding are each other's one overlap, repeats counted: each
+    // reviewer reports a defect once, so two second findings on one primary
+    // finding are two defects, and neither joins it.
+    const twin = merged[primary.findings.findIndex((p) => oneOverlap(p, f))];
     const same = merged.find((m) => findingKey(m.finding) === findingKey(f)) ?? atOnePlace(f, sameFinding) ?? twin ?? atOnePlace(f, oneOverlap);
     if (!same) merged.push({ finding: f, foundBy: [second.name] });
     else {
@@ -174,10 +174,11 @@ export function withSecondReviewer(record: ModelCompletionRecord, disagreements:
 // names with three). Two items of different seats are one item when, in
 // this order:
 //   1. both cite one scanner candidate (lines and category do not matter)
-//   2. their findingKey is equal
+//   2. their findingKey is equal, also to the one that a joined item had when
+//      its seat gave it
 //   3. one defect: neither cites a candidate, same file and category,
 //      overlapping lines, sources equal or one of them none, and each is the
-//      other's only such match across the two seats
+//      other's only such match across the two seats, repeats counted
 // Rules 2 and 3 also hold at a place where only one of the two stands and the
 // other names a repeat of its mistake, each after the same rule where both
 // stand. So an item can be one with several of another seat, each at another
@@ -186,8 +187,9 @@ export function withSecondReviewer(record: ModelCompletionRecord, disagreements:
 // place: the seat said that they are two.
 // Then the higher severity wins: a later seat's text takes over only with
 // a higher severity, keeping the earlier evidence and rule citation when it
-// has none, and every place of a repeated mistake that either names. By rule
-// 3 the lines become the span of both, but never those of a repeat's place.
+// has none, and every place of a repeated mistake that either names. Where
+// both stand the lines become the span of both, but never those of a repeat's
+// place.
 // Two findings of different seats a few lines apart that did not join are
 // both kept, and the later one carries a note naming the other.
 
@@ -204,13 +206,14 @@ type Group = { finding: ReportFinding; versions: { seat: number; name: string; i
 const current = (g: Group): Group => (g.into ? current(g.into) : g);
 
 // A place of a group. `stands`: an item stands there, else one only names it as
-// a repeat of its mistake.
-type Place = { group: Group; at: ReportFinding; stands: boolean };
+// a repeat of its mistake. `keys`: the findingKey there, and that of each item
+// which stood there as its seat gave it, for joining changes lines and words.
+type Place = { group: Group; at: ReportFinding; stands: boolean; keys: string[] };
 // Where the group stands, then every other place of its items, with all its
 // lines: a note keeps only the first.
 const placesOf = (group: Group): Place[] => [
-  { group, at: group.finding, stands: true },
-  ...group.versions.flatMap(({ item }) => atEachPlace(item).map((at) => ({ group, at, stands: at === item }))).filter(({ at }) => !overlap(at, group.finding)),
+  { group, at: group.finding, stands: true, keys: [group.finding, ...group.versions.map((v) => v.item).filter((item) => overlap(item, group.finding))].map(findingKey) },
+  ...group.versions.flatMap(({ item }) => atEachPlace(item).map((at) => ({ group, at, stands: at === item, keys: [findingKey(at)] }))).filter(({ at }) => !overlap(at, group.finding)),
 ];
 
 const sameCandidate = (a: ReportFinding, b: ReportFinding): boolean => a.candidate !== null && a.candidate === b.candidate;
@@ -247,15 +250,15 @@ function joinSeats(lists: { seat: number; name: string; items: readonly ReportFi
     groups.push(...own);
     for (const exact of [true, false]) for (const bothStand of [true, false]) {
       const match = (p: Place, q: Place) =>
-        (!bothStand || (p.stands && q.stands)) && (exact ? sameCandidate(p.at, q.at) || findingKey(p.at) === findingKey(q.at) : oneDefect(p.at, q.at)) && agree(current(p.group), current(q.group));
+        (exact ? sameCandidate(p.at, q.at) || p.keys.some((key) => q.keys.includes(key)) : oneDefect(p.at, q.at)) && agree(current(p.group), current(q.group));
       for (const q of ours) {
         const there = theirs.filter((p) => match(p, q));
-        const p = there.find((p) => (p.stands || q.stands) && !twoOfOneSeat(current(p.group), current(q.group)) && (exact || (ofOne(there) && ofOne(ours.filter((o) => match(p, o))))));
+        const p = there.find((p) => (bothStand ? p.stands && q.stands : p.stands || q.stands) && !twoOfOneSeat(current(p.group), current(q.group)) && (exact || (ofOne(there) && ofOne(ours.filter((o) => match(p, o))))));
         if (p === undefined) continue;
-        // The lines of both, for a finding that itself stands there.
-        if (!exact && bothStand) for (const { group, at } of [p, q]) {
-          const g = current(group);
-          if (g.finding.candidate === null && overlap(g.finding, at)) g.finding = { ...g.finding, line_number: Math.min(p.at.line_number, q.at.line_number), line_end: Math.max(p.at.line_end, q.at.line_end) };
+        // The lines of both too, for a finding that itself stands there.
+        if (p.stands && q.stands) for (const g of [current(p.group), current(q.group)]) {
+          const all = [g.finding, p.at, q.at];
+          if (g.finding.candidate === null && all.every((at) => overlap(at, g.finding))) g.finding = { ...g.finding, line_number: Math.min(...all.map((at) => at.line_number)), line_end: Math.max(...all.map((at) => at.line_end)) };
         }
         // The first of the two in the list takes the other in.
         const [g, other] = [current(p.group), current(q.group)].sort((a, b) => groups.indexOf(a) - groups.indexOf(b)) as [Group, Group];

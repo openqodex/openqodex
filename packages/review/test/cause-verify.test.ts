@@ -370,7 +370,7 @@ describe("what the developer sees by default", () => {
       [open.title]: { verdict: "unresolved", reason: "Does setup always run first?" },
       [style.title]: { tier: "observation", severity: "nitpick", category: "style", fix: "Name it after what it trims." },
       [older.title]: { cause: "already_there", cause_evidence: old("export const v32 = 0;", 32, "src/v.ts"), fix: "Correct the old default." },
-    });
+    }, "Say which names tell the reader nothing.");
     expect([r.report.findings, r.report.possible, r.report.observations, r.report.pre_existing].map(titles)).toEqual([[bug.title], [open.title], [style.title], [older.title]]);
     for (const text of [r.terminal, r.markdown]) {
       const order = [bug.title, open.title, "Notes: 1 style note (details in report.json)", OLDER].map((part) => text.indexOf(part));
@@ -548,7 +548,7 @@ describe("the old line a verifier quotes", () => {
   });
 
   it("19. a style note there costs no other round", async () => {
-    const { errors, verdicts } = check(await onlyAdds(), [inNew], [saidOf(inNew, { cause: "cannot_tell", tier: "observation" })]);
+    const { errors, verdicts } = check(await onlyAdds(), [inNew], [saidOf(inNew, { cause: "cannot_tell", tier: "observation", severity: "nitpick", effect: "reader_only" })]);
     expect([errors, verdicts[0]]).toEqual([[], expect.objectContaining({ verdict: "confirmed", tier: "observation", cause: undefined })]);
   });
 

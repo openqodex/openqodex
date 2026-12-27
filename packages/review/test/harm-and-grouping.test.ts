@@ -7,7 +7,8 @@
 //  2. A severe problem, a security one or one that breaks a written rule is
 //     called harmless, and disappears.
 //  3. A written rule counts as broken with no citation, with one that does not
-//     hold, or as a mere note.
+//     hold, or as a mere note. Or a wrong result does as a note, which never
+//     blocks, though the owners did not ask for one or it is severe.
 //  4. A harmless problem goes back for a consequence or a fix nobody reads, or
 //     for one that is too long. Or a problem that is printed passes without.
 //  5. An answer from before verify-2, which knows no effects, passes.
@@ -19,14 +20,14 @@
 //     nothing to compare pays for the session that compares.
 //  9. The reconciler is not told what a problem does to somebody or whether it
 //     is sure enough to lead, or is told that by another floor than the
-//     review's. Or it is asked about one the report does not show as its own:
-//     a harmless, an older or a disproved one, or a duplicate.
+//     review's or its own lens's. Or it is asked about one the report does not
+//     show as its own: a harmless, an older or a disproved one, or a duplicate.
 // 10. A group hides more than a repeat: a scanner's problem, a finding or a
 //     security problem behind a note, a sure problem behind an unsure one, one
 //     that is in another group. Or a member that may not be hidden costs the
 //     others their group.
-// 11. The brief asks for a shape its own reader refuses, or an answer in the
-//     shape before it is read as saying something, or breaks the review.
+// 11. The brief asks for a shape or a lead its own reader refuses, or an answer
+//     in the shape before it is read as saying something, or breaks the review.
 // 12. The one comment on a repeated mistake leaves out a place or how severe
 //     the worst one is, because the places are in different files, or because
 //     a verifier was asked again after the grouping.
@@ -35,9 +36,12 @@
 // 14. A review goes on from progress whose verdicts name no effect.
 // 15. The reconciler takes two bugs of one kind for one mistake: two that share
 //     a file or a theme, or wrong text in two locale files.
-// 16. A verifier asked again after the grouping moves a problem or gives it
-//     another fix, and it stays hidden in its old group. Or that costs the
-//     others their group, or the verifier's own link is put down to it.
+// 16. A verifier asked again after the grouping moves a problem, says something
+//     else is wrong or gives it another fix, and it stays hidden in its old
+//     group. Or that costs the others their group, or the verifier's own link
+//     is put down to the grouping, also when both name the same two.
+// 17. One verifier asked again leaves its boundary, and the report keeps the
+//     links as they were before the other one answered.
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
@@ -56,6 +60,8 @@ afterAll(cleanupFixtures);
 
 const STYLE: InstructionFile = { path: "STYLE.md", text: "# Style\n\n- Name every query parameter.\n", source: "work tree" };
 const RULE = { file: "STYLE.md", heading: null, quote: "Name every query parameter" };
+// What the owners ask a reviewer to flag, in instructions no citation can name.
+const ASKED = "Flag each query that reads more columns than it returns.";
 const finder = (id = "k1", over: Partial<ReturnType<typeof candidate>> = {}): VerifyCandidate => ({ id, kind: "finder", foundBy: ["finder:u1:all"], candidate: { ...candidate("a.txt"), ...over } });
 const suspect: VerifyCandidate = { id: "c1", kind: "scanner", candidate: scanner("a.txt") };
 // What a verdict says of a problem the old code had too, with the old line.
@@ -64,22 +70,28 @@ const olderAt = (line: number) => ({ ...older, cause_evidence: { ...older.cause_
 
 describe("the effect a verifier gives a confirmed problem", () => {
   const f = fixture(["a.txt"]);
-  const check = (said: { of: VerifyCandidate; change?: Partial<Record<keyof VerifyVerdict, unknown>> }[], version = "verify-2") => checkVerifyAnswer(
+  const check = (said: { of: VerifyCandidate; change?: Partial<Record<keyof VerifyVerdict, unknown>> }[], version = "verify-2", instructions?: string) => checkVerifyAnswer(
     { version, change_id: f.change.id, verdicts: said.map(({ of, change }) => ({ ...verdict(of), effect: undefined, severity: "minor", ...change })) },
-    { file: "a.txt", hunks: hunkRefs(f.change), candidates: said.map((s) => s.of) }, f.change, snapshotText(f.dir), lineCounter(f.dir), f.scan, { instructionFiles: [STYLE] },
+    { file: "a.txt", hunks: hunkRefs(f.change), candidates: said.map((s) => s.of) }, f.change, snapshotText(f.dir), lineCounter(f.dir), f.scan, { instructions, instructionFiles: [STYLE] },
   );
   const harmless = ["weak_check", "reader_only", "none"];
   const everyHarmless = (name: string, change: Partial<VerifyVerdict>, error: string | null, of = finder()) => harmless.map((effect) => ({ name: `${effect}, ${name}`, of, change: { effect, ...change }, error }));
 
+  const aFinding = "a wrong result has `tier` `finding`, not `observation`";
+
   // One row per effect and per thing it may contradict.
-  it.each<{ name: string; of: VerifyCandidate; change: Partial<Record<keyof VerifyVerdict, unknown>>; error: string | null }>([
+  it.each<{ name: string; of: VerifyCandidate; change: Partial<Record<keyof VerifyVerdict, unknown>>; instructions?: string; error: string | null }>([
     { name: "none given", of: finder(), change: {}, error: "say what happens when the developer ignores it" },
     { name: "null", of: finder(), change: { effect: null }, error: "say what happens when the developer ignores it" },
     { name: "an unknown word", of: finder(), change: { effect: "cosmetic" }, error: "say what happens when the developer ignores it" },
     { name: "none given, by an older problem", of: finder(), change: older, error: "say what happens when the developer ignores it" },
     { name: "wrong_result, a minor one", of: finder(), change: { effect: "wrong_result" }, error: null },
     { name: "wrong_result, a critical security one that breaks a rule too", of: finder(), change: { effect: "wrong_result", severity: "critical", category: "security", rule: RULE }, error: null },
-    { name: "wrong_result, a note", of: finder(), change: { effect: "wrong_result", tier: "observation" }, error: null },
+    { name: "wrong_result, a note", of: finder(), change: { effect: "wrong_result", tier: "observation" }, error: aFinding },
+    { name: "wrong_result, a note, when the instructions are blank", of: finder(), change: { effect: "wrong_result", tier: "observation" }, instructions: " \n", error: aFinding },
+    // What the owners ask to hear of may break nothing. What is severe breaks something.
+    ...["minor", "nitpick", "info"].map((severity) => ({ name: `wrong_result, a ${severity} note the owners may have asked for`, of: finder(), change: { effect: "wrong_result", tier: "observation", severity }, instructions: ASKED, error: null })),
+    ...["major", "critical"].map((severity) => ({ name: `wrong_result, a ${severity} note, whatever the owners ask for`, of: finder(), change: { effect: "wrong_result", tier: "observation", severity }, instructions: ASKED, error: aFinding })),
     { name: "written_rule, with its rule", of: finder(), change: { effect: "written_rule", severity: "major", rule: RULE }, error: null },
     { name: "written_rule, with no rule", of: finder(), change: { effect: "written_rule" }, error: "`written_rule` needs a rule that holds in `rule`: none is cited" },
     { name: "written_rule, with a rule nobody wrote", of: finder(), change: { effect: "written_rule", rule: { ...RULE, quote: "Cache every query for an hour" } }, error: "`written_rule` needs a rule that holds in `rule`: its rule quote is not in STYLE.md" },
@@ -98,8 +110,8 @@ describe("the effect a verifier gives a confirmed problem", () => {
     ...everyHarmless("a scanner's severe problem", { severity: "critical" }, null, suspect),
     { name: "none given, by a disproved problem", of: finder(), change: { verdict: "refuted", reason: 'a.txt:1 "unsafe operation" shows it.' }, error: null },
     { name: "none given, by an open question", of: finder(), change: { verdict: "unresolved" }, error: null },
-  ])("$name", ({ of, change, error }) => {
-    const { errors } = check([{ of, change }]);
+  ])("$name", ({ of, change, instructions, error }) => {
+    const { errors } = check([{ of, change }], undefined, instructions);
     expect(errors).toEqual(error === null ? [] : [expect.stringContaining(error)]);
     // So the one candidate is asked for again, and not its whole batch.
     if (error !== null) expect(errors[0]).toMatch(/^candidate k1\.effect: /);
@@ -181,7 +193,7 @@ describe("the effect a verifier gives a confirmed problem", () => {
 // A confirmed problem as the reconciler reads it: k ids are a finder's and c
 // ids a scanner's.
 const item = (id: string, over: Partial<ReconcileItem> = {}): ReconcileItem => ({
-  id, kind: id.startsWith("c") ? "scanner" : "finder", file_path: "a.ts", line_number: 10, line_end: 12, severity: "minor", category: "bug", confidence: 0.9, tier: "finding",
+  id, kind: id.startsWith("c") ? "scanner" : "finder", file_path: "a.ts", line_number: 10, line_end: 12, severity: "minor", category: "bug", confidence: 0.9, confidenceFloor: 0.7, tier: "finding",
   title: `Problem ${id}`, problem: "The call leaves out the tenant.", consequence: "The caller gets the rows of another tenant.", fix: "Pass the tenant.", ...over,
 });
 // The JSON blocks of a brief: the items it lists, and the answer it asks for.
@@ -210,15 +222,15 @@ describe("the confirmed problems that are compared", () => {
 describe("the lead of a group", () => {
   const sure = (brief: string) => (jsonIn(brief)[0] as { id: string; eligible_lead: boolean }[]).filter((i) => i.eligible_lead).map((i) => i.id);
 
-  it("may be each problem at the confidence floor or over it", () => {
-    const items = [0.65, 0.7, 0.8, 0.9].map((confidence, i) => item(`k${i + 1}`, { confidence }));
-    expect(sure(buildReconcileBrief("abc", items))).toEqual(["k2", "k3", "k4"]);
-    expect(sure(buildReconcileBrief("abc", items, [], 0.85))).toEqual(["k4"]);
+  it("may be each problem at its own confidence floor or over it", () => {
+    const items = [[0.65, 0.7], [0.7, 0.7], [0.8, 0.7], [0.8, 0.85], [0.9, 0.85]].map(([confidence, confidenceFloor], i) => item(`k${i + 1}`, { confidence, confidenceFloor }));
+    expect(sure(buildReconcileBrief("abc", items))).toEqual(["k2", "k3", "k5"]);
   });
 
-  it("is asked for among those that may be one, when there are any", () => {
+  // A note that is sure may not lead a finding, so it does not ask for a sure lead.
+  it("is asked for among those that may be one, when one of them is a finding", () => {
     const rule = /^3\. (.*)$/m.exec(buildReconcileBrief("abc", [item("k1"), item("k2")]))?.[1];
-    expect(rule).toContain("choose the one whose text states the mistake best. When any item of the group has `eligible_lead` true, choose one of those");
+    expect(rule).toBe("`lead` is the item the developer reads, so choose the one whose text states the mistake best. If the group contains a `finding` with `eligible_lead` true, choose a lead with `eligible_lead` true. `also` lists the others. Never put a `scanner` item in `also`: it must be the `lead`.");
   });
 });
 
@@ -247,6 +259,8 @@ describe("the answer that groups repeats", () => {
   const items = [
     item("c1"), item("c2"), item("k1"), item("k2"), item("k3"), item("k4"), item("note", { tier: "observation" }), item("note2", { tier: "observation" }),
     item("security", { category: "security" }), item("security note", { category: "security", tier: "observation" }), item("unsure", { confidence: 0.6 }),
+    // As sure as another finding, raised by a lens that asks for more.
+    item("under its lens", { confidence: 0.8, confidenceFloor: 0.85 }), item("over its lens", { confidence: 0.85, confidenceFloor: 0.85 }),
   ];
   it.each<{ name: string; groups: Partial<ReconcileGroup>[]; folds: string[] }>([
     { name: "one mistake at three places", groups: [{ also: ["k2", "k3"] }], folds: ["k2 > k1", "k3 > k1"] },
@@ -262,6 +276,9 @@ describe("the answer that groups repeats", () => {
     { name: "a security problem and a security note behind a note", groups: [{ lead: "note", also: ["security", "security note"] }], folds: [] },
     { name: "an unsure finding behind a sure one", groups: [{ also: ["unsure"] }], folds: ["unsure > k1"] },
     { name: "a sure finding behind an unsure one", groups: [{ lead: "unsure", also: ["k1", "note"] }], folds: ["note > unsure"] },
+    { name: "a sure finding behind one that is unsure for its lens", groups: [{ lead: "under its lens", also: ["k1", "over its lens", "note"] }], folds: ["note > under its lens"] },
+    { name: "one that is unsure for its lens behind an unsure one", groups: [{ lead: "unsure", also: ["under its lens", "over its lens"] }], folds: ["under its lens > unsure"] },
+    { name: "one that is unsure for its lens behind one that is sure for it", groups: [{ lead: "over its lens", also: ["under its lens", "k1"] }], folds: ["under its lens > over its lens", "k1 > over its lens"] },
     // Ids that make no group.
     { name: "the lead behind itself", groups: [{ also: ["k1", "k2"] }], folds: ["k2 > k1"] },
     { name: "an id nobody raised behind a finding", groups: [{ also: ["k99", "k2"] }], folds: ["k2 > k1"] },
@@ -282,12 +299,6 @@ describe("the answer that groups repeats", () => {
     expect(merges.map((m) => `${m.drop} > ${m.keep}`)).toEqual(folds);
     for (const m of merges) expect(m.reason).toBe(group.cause);
   });
-
-  it("takes the review's own confidence floor for what is sure", () => {
-    const lead = item("k1", { confidence: 0.8 });
-    const folds = (confidenceFloor: number) => validateReconcileGroups([group], [lead, item("k2")], { confidenceFloor }).length;
-    expect([folds(0.8), folds(0.85)]).toEqual([1, 0]);
-  });
 });
 
 // A real staged review whose reviewer sessions are scripted. Its finders raise
@@ -301,6 +312,12 @@ type Script = {
   reconciler?: unknown;
   scanners?: Candidate[];
   confidenceFloor?: number;
+  // The places a lens raised, and the confidence it asks for. The finder's brief
+  // names the lens, and so does the manifest unless `inBrief` says otherwise.
+  lens?: { at: string[]; confidenceFloor: number; inBrief?: boolean };
+  // The role whose session leaves its boundary, and what the review then misses.
+  leaves?: string;
+  missing?: unknown[];
   // Edits a verifier's first answer. Asked again, it gives the answer it is
   // shown, edited too.
   verify?: (answer: VerifyAnswer, role: string) => void;
@@ -317,6 +334,8 @@ async function review(problems: Record<string, Partial<VerifyVerdict>>, script: 
   }
   f.change.diffs = f.change.diffs!.map((d) => ({ path: d.path, text: d.text!.replace(/@@[^]*$/, `@@ -1,${LINES.length} +1,${LINES.length} @@\n${lines("-old ")}${lines("+")}`) }));
   f.scan.candidates.push(...(script.scanners ?? []));
+  const lens = script.lens && { name: "tenant", description: "", body: "", confidenceFloor: script.lens.confidenceFloor };
+  if (lens && !script.lens!.inBrief) f.manifest.lenses.push({ name: lens.name, confidenceFloor: lens.confidenceFloor });
   const opened: string[] = [];
   let compared: string[] = [];
   let mayLead: string[] = [];
@@ -330,7 +349,7 @@ async function review(problems: Record<string, Partial<VerifyVerdict>>, script: 
     const [brief, before] = text.split("\nPrevious answer:\n");
     const { unit, batch } = JSON.parse(brief!) as { unit?: ReviewUnit; batch?: VerifyBatch };
     if (unit) {
-      const candidates = places.filter((p) => unit.files.includes(p.file)).map(({ at, file, line }) => ({ ...candidate(file, `Problem at ${at}`), line_number: line, evidence: [{ file_path: file, line_number: line, quote: `operation ${line}` }] }));
+      const candidates = places.filter((p) => unit.files.includes(p.file)).map(({ at, file, line }) => ({ ...candidate(file, `Problem at ${at}`), line_number: line, evidence: [{ file_path: file, line_number: line, quote: `operation ${line}` }], ...(script.lens?.at.includes(at) ? { lens: "tenant" } : {}) }));
       return { version: "find-3", change_id: f.change.id, unit: unit.id, examined: unit.hunks.map((h) => h.id), summary: "The operation changed.", candidates } satisfies FindAnswer;
     }
     const confirm = (c: VerifyCandidate): VerifyVerdict => c.kind === "scanner" ? verdict(c)
@@ -341,18 +360,20 @@ async function review(problems: Record<string, Partial<VerifyVerdict>>, script: 
   };
   const args: StagedArgs = {
     snapshotDir: f.dir, change: f.change, scan: f.scan, config: f.config, manifest: f.manifest, secrets: [], deadline: Date.now() + 300_000, now: Date.now, traced: false, say: () => {},
-    findBrief: (unit) => ({ text: JSON.stringify({ unit }), diffFiles: new Set(unit.files), carried: unit.hunks }),
+    findBrief: (unit) => ({ text: JSON.stringify({ unit }), diffFiles: new Set(unit.files), carried: unit.hunks, ...(lens ? { lenses: [lens] } : {}) }),
     verifyBrief: (batch) => ({ text: JSON.stringify({ batch }) }),
     openSession: (role) => {
       opened.push(role);
-      return { send: async (text) => ({ finalText: JSON.stringify(answerOf(role, text)), calls: [], usage: { turns: 1, input_tokens: 10, output_tokens: 5, cost_usd: null }, sessionId: null, failure: null }), close() {} };
+      return { send: async (text) => ({ finalText: JSON.stringify(answerOf(role, text)), calls: [], usage: { turns: 1, input_tokens: 10, output_tokens: 5, cost_usd: null }, sessionId: null, failure: null, ...(role === script.leaves ? { boundary: true as const } : {}) }), close() {} };
     },
+    // One session after another, so the others have answered before it leaves.
+    ...(script.leaves !== undefined ? { sessionConcurrency: 1 } : {}),
     ...(script.checkpoint ? { checkpoint: script.checkpoint } : {}),
     ...(script.confidenceFloor !== undefined ? { confidenceFloor: script.confidenceFloor } : {}),
   };
   const r = await runStagedReview(perFile(args));
   // Whatever the script, the review completes and its three records agree.
-  expect(r.missing).toEqual([]);
+  expect(r.missing).toEqual(script.missing ?? []);
   expect(validateLedger(r.ledger.events)).toEqual({ ok: true, errors: [] });
   expect(disagreements(r)).toEqual([]);
   const at = <At extends LedgerEvent["at"]>(kind: At) => r.ledger.events.filter((e): e is Extract<LedgerEvent, { at: At }> => e.at === kind);
@@ -398,6 +419,23 @@ describe("a staged review", () => {
     expect((await review(problems, { confidenceFloor: 0.85 })).mayLead).toEqual(["k2"]);
   });
 
+  // Both are surer than the review asks for, and the first not as sure as its lens asks for.
+  it.each([
+    { from: "manifest", inBrief: false },
+    { from: "finder's brief", inBrief: true },
+  ])("lets no problem lead that is unsure for its own lens, by the floor in the $from", async ({ inBrief }) => {
+    const problems = { "a.ts:3": { confidence: 0.8 }, "a.ts:20": { confidence: 0.8 } };
+    const compare = (lead: string, also: string[]) => review(problems, { lens: { at: ["a.ts:3"], confidenceFloor: 0.9, inBrief }, groups: [{ lead, also, ...MISSING }] });
+    const refused = await compare("k1", ["k2"]);
+    expect(refused.mayLead).toEqual(["k2"]);
+    expect(refused.findings).toEqual([["major at a.ts:20"]]);
+    expect(refused.r.report.possible.map((x) => `${x.file_path}:${x.line_number}`)).toEqual(["a.ts:3"]);
+    expect(refused.at("merged")).toEqual([]);
+    const taken = await compare("k2", ["k1"]);
+    expect(taken.findings).toEqual([["major at a.ts:20", "Also at line 3"]]);
+    expect(taken.at("merged").map(({ id, into, by }) => [id, into, by])).toEqual([["k1", "k2", "reconcile"]]);
+  });
+
   it("opens no session to compare a single problem that asks something of the developer", async () => {
     const { opened, findings } = await review({ "a.ts:3": {}, "a.ts:6": { ...minor, effect: "reader_only" }, "a.ts:9": olderAt(9) });
     expect(opened).toEqual(["finder:u1:all", "verifier:1"]);
@@ -411,57 +449,90 @@ describe("a staged review", () => {
     expect(findings).toEqual([["major at a.ts:3"], ["major at a.ts:20"]]);
   });
 
-  // k1, k2 and k1001 are one mistake. The scanner's refutation names a file that
-  // is not there. Only the report's own check sees that, and it asks the verifier
-  // of that batch again, who may then say more of another problem: `corrected`.
-  // `times`: how often it is asked again until it names the right file. The first
-  // batch is the suspect's in a.ts with k1 and k2, the second has k1001.
-  const askedAgain = (suspect: string, corrected: Record<string, Partial<VerifyVerdict>> = {}, times = 1) => review(
-    { "a.ts:3": minor, "a.ts:4": minor, "a.ts:22": minor, "a.ts:24": minor, "a.ts:26": minor, "a.ts:28": minor, "b.ts:5": minor },
+  // k1, k2 and k1001 are one mistake, and `others` are in no group. Each scanner's
+  // refutation names a file that is not there. Only the report's own check sees
+  // that, and it asks the verifier of that batch again, who may then say more of
+  // another problem: `corrected`. `times`: how often it is asked again until it
+  // names the right file. Each file is a batch of its own: a.ts has k1 and k2, and
+  // b.ts has k1001.
+  const others = ["a.ts:22", "a.ts:24", "a.ts:26", "a.ts:28", "b.ts:12", "b.ts:16", "b.ts:20", "b.ts:22", "b.ts:24", "c.ts:9"];
+  const askedAgain = (suspects: string[], corrected: Record<string, Partial<VerifyVerdict>> = {}, { times = 1, ...script }: Pick<Script, "leaves" | "missing"> & { times?: number } = {}) => review(
+    Object.fromEntries(["a.ts:3", "a.ts:4", "b.ts:5", ...others].map((at) => [at, minor])),
     {
-      scanners: [scanner(suspect)],
+      ...script,
+      scanners: suspects.map((file, i) => scanner(file, `c${i + 1}`)),
       groups: [{ lead: "k1", also: ["k2", "k1001"], ...MISSING }],
       verify: (answer, role) => {
         const time = Number(/:assembly(\d+)$/.exec(role)?.[1] ?? 0);
-        for (const v of answer.verdicts) Object.assign(v, v.id === "c1" ? { verdict: "refuted", file_path: time === times ? suspect : "missing.ts" } : time === 1 ? corrected[v.id] : {});
+        for (const v of answer.verdicts) Object.assign(v, v.id.startsWith("c") ? { verdict: "refuted", file_path: time === times ? suspects[Number(v.id.slice(1)) - 1] : "missing.ts" } : time === 1 ? corrected[v.id] : {});
       },
     },
   );
+  // What the report says of the three. The others stay as they were.
+  const ofTheGroup = ({ findings }: Awaited<ReturnType<typeof review>>): string[][] => {
+    const alone = others.map((at) => `minor at ${at}`);
+    expect(findings.filter((f) => alone.includes(f[0]!))).toEqual(alone.map((place) => [place]));
+    return findings.filter((f) => !alone.includes(f[0]!));
+  };
+  // Who folded each problem away, by the ledger. verdicts.json gives the
+  // reconciler's reason for its own folds, and the verifier's for the rest.
+  const mergedBy = ({ r, at }: Awaited<ReturnType<typeof review>>): string[] => {
+    const merged = at("merged").map(({ id, into, by }) => `${id} > ${into} by ${by}`);
+    expect(r.verdicts.filter((v) => v.outcome === "duplicate").map((v) => `${v.id} > ${v.folded_into} by ${v.reason === `merged with ${v.folded_into}: ${MISSING.cause}` ? "reconcile" : "verify"}`)).toEqual(merged);
+    return merged;
+  };
 
   it.each([
     { name: "its own batch", suspect: "a.ts", again: "verifier:1:assembly1" },
     { name: "another batch", suspect: "b.ts", again: "verifier:2:assembly1" },
   ])("keeps a group and its places when the verifier of $name is asked again", async ({ suspect, again }) => {
-    const { r, opened, at, findings } = await askedAgain(suspect);
-    expect(opened.filter((role) => role.includes(":assembly"))).toEqual([again]);
-    expect(findings).toEqual([["minor at a.ts:3", "Also at line 4", "Also at b.ts:5"], ...[22, 24, 26, 28].map((line) => [`minor at a.ts:${line}`])]);
-    expect(r.verdicts.filter((v) => v.outcome === "duplicate").map((v) => [v.id, v.reason])).toEqual(["k2", "k1001"].map((id) => [id, `merged with k1: ${MISSING.cause}`]));
+    const reviewed = await askedAgain([suspect]);
+    expect(reviewed.opened.filter((role) => role.includes(":assembly"))).toEqual([again]);
+    expect(ofTheGroup(reviewed)).toEqual([["minor at a.ts:3", "Also at line 4", "Also at b.ts:5"]]);
     // The grouping is never put down to the verifier.
-    expect(at("verdict").filter((e) => e.duplicate_of !== null)).toEqual([]);
-    expect(at("merged").map(({ id, into, by }) => [id, into, by])).toEqual([["k2", "k1", "reconcile"], ["k1001", "k1", "reconcile"]]);
+    expect(reviewed.at("verdict").filter((e) => e.duplicate_of !== null)).toEqual([]);
+    expect(mergedBy(reviewed)).toEqual(["k2 > k1 by reconcile", "k1001 > k1 by reconcile"]);
   });
 
-  // The reconciler compared the places and the fixes as they were before.
+  // The reconciler compared the places, the problems and the fixes as they were before.
   const anotherFix = { fix: "Release the lock when the call fails." };
+  const anotherProblem = { problem: "The call holds the lock while it waits." };
   it.each<{ name: string; suspect?: string; corrected: Record<string, Partial<VerifyVerdict>>; times?: number; findings: string[][]; merged: string[] }>([
     { name: "a copy that moved", corrected: { k2: { line_number: 12 } }, findings: [["minor at a.ts:3", "Also at b.ts:5"], ["minor at a.ts:12"]], merged: ["k1001 > k1 by reconcile"] },
     { name: "a copy that covers more lines", corrected: { k2: { line_end: 8 } }, findings: [["minor at a.ts:3", "Also at b.ts:5"], ["minor at a.ts:4"]], merged: ["k1001 > k1 by reconcile"] },
     { name: "a copy that needs another fix", corrected: { k2: anotherFix }, findings: [["minor at a.ts:3", "Also at b.ts:5"], ["minor at a.ts:4"]], merged: ["k1001 > k1 by reconcile"] },
+    { name: "a copy that has another problem", corrected: { k2: anotherProblem }, findings: [["minor at a.ts:3", "Also at b.ts:5"], ["minor at a.ts:4"]], merged: ["k1001 > k1 by reconcile"] },
     { name: "a copy in the other batch that needs another fix", suspect: "b.ts", corrected: { k1001: anotherFix }, findings: [["minor at a.ts:3", "Also at line 4"], ["minor at b.ts:5"]], merged: ["k2 > k1 by reconcile"] },
     // Nobody asked again about k1001, so its answer still has the old link.
     { name: "every copy of a lead that moved", corrected: { k1: { line_number: 14 } }, findings: [["minor at a.ts:4"], ["minor at a.ts:14"], ["minor at b.ts:5"]], merged: [] },
     { name: "every copy of a lead that needs another fix", corrected: { k1: anotherFix }, findings: [["minor at a.ts:3"], ["minor at a.ts:4"], ["minor at b.ts:5"]], merged: [] },
+    { name: "every copy of a lead that has another problem", corrected: { k1: anotherProblem }, findings: [["minor at a.ts:3"], ["minor at a.ts:4"], ["minor at b.ts:5"]], merged: [] },
     // The verifier now says itself that k2 repeats k1, which names no place.
     { name: "a copy that moved, which the verifier then folds itself", corrected: { k2: { line_number: 5, duplicate_of: "k1" } }, findings: [["minor at a.ts:3", "Also at b.ts:5"]], merged: ["k2 > k1 by verify", "k1001 > k1 by reconcile"] },
     { name: "the same copy when asked once more, shown what it said", corrected: { k2: { line_number: 5, duplicate_of: "k1" } }, times: 2, findings: [["minor at a.ts:3", "Also at b.ts:5"]], merged: ["k2 > k1 by verify", "k1001 > k1 by reconcile"] },
-    { name: "nothing when only the words change", corrected: { k1: { title: "The first call" }, k2: { problem: "The second call accepts any input.", line_end: 4 } }, findings: [["minor at a.ts:3", "Also at line 4", "Also at b.ts:5"]], merged: ["k2 > k1 by reconcile", "k1001 > k1 by reconcile"] },
+    // It says so of the very two that the reconciler put together.
+    { name: "a copy that the verifier then folds itself, where it was", corrected: { k2: { duplicate_of: "k1" } }, findings: [["minor at a.ts:3", "Also at b.ts:5"]], merged: ["k2 > k1 by verify", "k1001 > k1 by reconcile"] },
+    { name: "that copy too when asked once more, shown what it said", corrected: { k2: { duplicate_of: "k1" } }, times: 2, findings: [["minor at a.ts:3", "Also at b.ts:5"]], merged: ["k2 > k1 by verify", "k1001 > k1 by reconcile"] },
+    { name: "nothing when only the words around them change", corrected: { k1: { title: "The first call" }, k2: { consequence: "The second caller gets any row.", line_end: 4 } }, findings: [["minor at a.ts:3", "Also at line 4", "Also at b.ts:5"]], merged: ["k2 > k1 by reconcile", "k1001 > k1 by reconcile"] },
   ])("takes out of a group, after its verifier is asked again, $name", async ({ suspect = "a.ts", corrected, times, findings, merged }) => {
-    const { r, opened, at, findings: all } = await askedAgain(suspect, corrected, times);
-    expect(opened.filter((role) => role.includes(":assembly"))).toHaveLength(times ?? 1);
-    const alone = [22, 24, 26, 28].map((line) => `minor at a.ts:${line}`);
-    expect(all.filter(([place]) => !alone.includes(place!))).toEqual(findings);
-    expect(at("merged").map(({ id, into, by }) => `${id} > ${into} by ${by}`)).toEqual(merged);
-    expect(r.verdicts.filter((v) => v.outcome === "duplicate").map((v) => v.id)).toEqual(merged.map((m) => m.split(" ")[0]));
+    const reviewed = await askedAgain([suspect], corrected, { times });
+    expect(reviewed.opened.filter((role) => role.includes(":assembly"))).toHaveLength(times ?? 1);
+    expect(ofTheGroup(reviewed)).toEqual(findings);
+    expect(mergedBy(reviewed)).toEqual(merged);
+  });
+
+  // The verifier of a.ts has answered again when another leaves its boundary, and
+  // nobody is asked after that. So the last answers before it are what stands.
+  it.each<{ name: string; leaves: "b.ts" | "c.ts"; corrected: Record<string, Partial<VerifyVerdict>>; findings: string[][]; merged: string[] }>([
+    { name: "keeps a group whole", leaves: "c.ts", corrected: {}, findings: [["minor at a.ts:3", "Also at line 4", "Also at b.ts:5"]], merged: ["k2 > k1 by reconcile", "k1001 > k1 by reconcile"] },
+    { name: "keeps a copy of its own in the group", leaves: "b.ts", corrected: {}, findings: [["minor at a.ts:3", "Also at line 4", "Also at b.ts:5"]], merged: ["k2 > k1 by reconcile", "k1001 > k1 by reconcile"] },
+    { name: "takes every copy out of a group whose lead moved", leaves: "c.ts", corrected: { k1: { line_number: 14 } }, findings: [["minor at a.ts:4"], ["minor at a.ts:14"], ["minor at b.ts:5"]], merged: [] },
+  ])("$name when the verifier of $leaves, asked again after another, leaves its boundary", async ({ leaves, corrected, findings, merged }) => {
+    const second = leaves === "b.ts" ? "verifier:2:assembly1" : "verifier:3:assembly1";
+    const reviewed = await askedAgain(["a.ts", leaves], corrected, { leaves: second, missing: ["the reviewer left its boundary", expect.stringMatching(/^candidates c2 were not verified: /)] });
+    expect(reviewed.opened.filter((role) => role.includes(":assembly"))).toEqual(["verifier:1:assembly1", second]);
+    expect(ofTheGroup(reviewed)).toEqual(findings);
+    expect(mergedBy(reviewed)).toEqual(merged);
   });
 
   it("goes on from progress saved since verify-2, and starts again from any saved before", async () => {

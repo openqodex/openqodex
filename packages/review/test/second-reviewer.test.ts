@@ -353,6 +353,8 @@ describe("13. what one reviewer reports at a place where the other names a repea
     // Which of the two it repeats is anybody's guess.
     { name: "when the second reviewer reports two there", second: [at("call.ts:5"), at("call.ts:4", { line_end: 5 })] },
     { name: "when the primary names two there", primary: [repeated(), at("math.ts:30", { notes: ["Also at call.ts:5"] })], second: [at("call.ts:5")] },
+    { name: "when the primary reports another one there", primary: [at("call.ts:4", { line_end: 6 }), repeated()], second: [at("call.ts:5")] },
+    { name: "when the second reviewer reports one there and names another", primary: [at("call.ts:4", { line_end: 6 })], second: [at("call.ts:5"), repeated()] },
   ])("stays a finding of its own $name", ({ primary = [repeated()], second }) => {
     const merged = merge(primary, second);
     expect(merged.findings).toEqual([...primary, ...second]);

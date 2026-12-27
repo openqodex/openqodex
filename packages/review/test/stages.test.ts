@@ -83,9 +83,13 @@ async function runStagedReview(args: StagedArgs) {
   expect(disagreements(r)).toEqual([]);
   return r;
 }
+// A note that holds at any severity: a design a doc declares, which has no effect.
+const DESIGN = "The operation accepts any input by design.";
+const asNote = (v: VerifyVerdict): VerifyVerdict => Object.assign(v, { tier: "observation", effect: "none", reason: `declared design: DESIGN.md:1 says "${DESIGN}"` });
 type Answerer = (answer: FindAnswer | VerifyAnswer, request: ModelRequest, brief: { unit?: ReviewUnit; batch?: VerifyBatch; pass?: string }) => unknown | Promise<unknown>;
 function setup(answerer?: Answerer, files?: string[]) {
   const f = fixture(files);
+  writeFileSync(join(f.dir, "DESIGN.md"), `${DESIGN}\n`);
   const requests: ModelRequest[] = [];
   const realBriefs = new Map<string, { unit?: ReviewUnit; batch?: VerifyBatch; pass?: string }>();
   const shared: import("../src/usage.js").CallRecord[] = [];
@@ -295,7 +299,7 @@ it("keeps findings from other batches when one verifier cannot fix its prose", a
 it("keeps a duplicate finding when its confirmed survivor is only an observation", async () => {
   const f = setup((answer, _request, brief) => {
     if (answer.version === "find-3") answer.candidates = [{ ...candidate(brief.unit!.files[0]!, "First claim"), category: "style" }, candidate(brief.unit!.files[0]!, "Second claim")];
-    if (answer.version === "verify-2") { answer.verdicts[0]!.tier = "observation"; answer.verdicts[1]!.duplicate_of = answer.verdicts[0]!.id; }
+    if (answer.version === "verify-2") { asNote(answer.verdicts[0]!); answer.verdicts[1]!.duplicate_of = answer.verdicts[0]!.id; }
     return answer;
   }, ["a.txt"]);
   f.config.blockOnSeverity = "major";
@@ -309,8 +313,7 @@ it("keeps a finding counted beside an observation on its lines that the verifier
   const f = setup((answer) => {
     if (answer.version === "find-3") answer.candidates = [candidate("a.txt", "Counted"), { ...candidate("a.txt", "Style note"), line_number: 5, evidence: [{ file_path: "a.txt", line_number: 5, quote: "unsafe operation" }] }];
     if (answer.version === "verify-2") {
-      const note = answer.verdicts.find((v) => v.title === "Style note")!;
-      note.tier = "observation";
+      const note = asNote(answer.verdicts.find((v) => v.title === "Style note")!);
       note.line_number = 1;
       note.problem = "The changed operation accepts unsafe input, and its name does not say so.";
     }
@@ -330,8 +333,7 @@ it("keeps a finding whose key an observation below the floor shares", async () =
     if (answer.version === "find-3") answer.candidates = [{ ...candidate(brief.unit!.files[0]!, "First claim"), lens: "shape" }, { ...candidate(brief.unit!.files[0]!, "Second claim"), line_number: 5, evidence: [{ file_path: brief.unit!.files[0]!, line_number: 5, quote: "unsafe operation" }], lens: "shape" }];
     if (answer.version === "verify-2") {
       const [survivor, duplicate] = answer.verdicts;
-      survivor!.tier = "observation";
-      survivor!.confidence = 0.6;
+      asNote(survivor!).confidence = 0.6;
       duplicate!.confidence = 0.95;
       duplicate!.duplicate_of = survivor!.id;
     }
@@ -431,7 +433,7 @@ it("keeps a major finding whose key an observation shares when that observation 
         const c = brief.batch!.candidates.find((c) => c.id === v.id)!;
         const line = c.kind === "finder" ? c.candidate.line_number : 0;
         if (line === 1) { v.title = "Shared"; v.line_number = 1; }
-        if (line === 5) { v.title = "Note"; v.line_number = 5; v.severity = "minor"; v.tier = "observation"; }
+        if (line === 5) { asNote(v); v.title = "Note"; v.line_number = 5; v.severity = "minor"; }
         if (line === 9) { v.title = "Shared"; v.line_number = 1; v.severity = "minor"; v.tier = "observation"; v.duplicate_of = byLine.get(5); }
       }
     }
@@ -495,7 +497,7 @@ it("never raises a counted finding with the severity of an observation folded in
 });
 it("never raises an observation with the severity of an observation folded into it", async () => {
   const { r, findings, observations } = await foldCase((v, line, id) => {
-    if (line === 1) { v.severity = "minor"; v.tier = "observation"; }
+    if (line === 1) asNote(v).severity = "minor";
     if (line === 2) { v.severity = "major"; v.tier = "observation"; v.duplicate_of = id(1); }
   });
   expect(findings).toEqual([]);
@@ -506,7 +508,7 @@ it.each([false, true])("never raises a counted finding with the severity of an o
   const { r, findings, observations, saved } = await foldCase((v, line, id) => {
     if (line === 1) { v.title = "Shared"; v.severity = "minor"; if (folded) v.duplicate_of = id(2); }
     if (line === 2 && folded) v.severity = "minor";
-    if (line === 3) { v.title = "Shared"; v.line_number = 1; v.severity = "major"; v.tier = "observation"; }
+    if (line === 3) { asNote(v); v.title = "Shared"; v.line_number = 1; v.severity = "major"; }
   });
   expect(findings).toEqual(folded ? [["Claim 2", "minor"]] : [["Shared", "minor"]]);
   expect(observations).toEqual([]);
@@ -517,7 +519,7 @@ it("never folds a counted major into a below-floor finding whose key an observat
   const { r, findings } = await foldCase((v, line, id) => {
     if (line === 1) { v.severity = "major"; v.duplicate_of = id(2); }
     if (line === 2) { v.title = "Shared"; v.severity = "minor"; v.confidence = 0.6; }
-    if (line === 3) { v.title = "Shared"; v.line_number = 5; v.severity = "minor"; v.tier = "observation"; }
+    if (line === 3) { asNote(v); v.title = "Shared"; v.line_number = 5; v.severity = "minor"; }
   });
   expect(findings).toEqual([["Claim 1", "major"]]);
   expect(r.report.verdict).toBe("blocked");
@@ -525,7 +527,7 @@ it("never folds a counted major into a below-floor finding whose key an observat
 it("hides a counted minor finding that only a major observation sharing its key lifted over the threshold", async () => {
   const { r, findings, observations } = await foldCase((v, line) => {
     if (line === 1) { v.title = "Shared"; v.severity = "minor"; }
-    if (line === 3) { v.title = "Shared"; v.line_number = 1; v.severity = "major"; v.tier = "observation"; }
+    if (line === 3) { asNote(v); v.title = "Shared"; v.line_number = 1; v.severity = "major"; }
   }, "major");
   expect(findings).toEqual([]);
   expect(observations).toEqual([]);
@@ -609,7 +611,7 @@ it("delivers a hunk the brief left out when the finder did not read it, whatever
 // Additional failure cases: observations disappear below the findings'
 // threshold, refuted duplicates lose provenance, a refusal restarts calls.
 it("shows observations below the findings' severity threshold", async () => {
-  const f = setup((answer) => { if (answer.version === "verify-2") answer.verdicts.forEach((v) => { v.severity = "nitpick"; v.tier = "observation"; }); return answer; });
+  const f = setup((answer) => { if (answer.version === "verify-2") answer.verdicts.forEach((v) => { asNote(v).severity = "nitpick"; }); return answer; });
   f.config.severityThreshold = "major";
   const r = await runStagedReview(f.args);
   expect(r.report.observations).toHaveLength(2);
@@ -1181,7 +1183,7 @@ it.each([false, true])("drops possible items linked to counted findings in eithe
 });
 it("puts an observation-tier item at 0.6 under the floor with its reason", async () => {
   const f = setup((answer) => {
-    if (answer.version === "verify-2") answer.verdicts.forEach((v) => { v.confidence = 0.6; v.tier = "observation"; });
+    if (answer.version === "verify-2") answer.verdicts.forEach((v) => { asNote(v).confidence = 0.6; });
     return answer;
   }, ["a.txt"]);
   const r = await runStagedReview(f.args);
@@ -1204,7 +1206,7 @@ it.each([false, true])("drops a possible item linked to a shown observation in e
     if (answer.version === "find-3") answer.candidates = [{ ...candidate(brief.unit!.files[0]!, "Observation"), category: "style" }, candidate(brief.unit!.files[0]!, "Possible")];
     if (answer.version === "verify-2") {
       const [observation, possible] = answer.verdicts;
-      observation!.tier = "observation";
+      asNote(observation!);
       possible!.confidence = 0.6;
       if (reverse) observation!.duplicate_of = possible!.id;
       else possible!.duplicate_of = observation!.id;
@@ -1220,7 +1222,7 @@ it.each([false, true])("drops a possible item linked to a shown observation in e
 // visible check restores possible defects that the primary filter hid.
 it("keeps an observation under the confidence and severity floors in low_confidence", async () => {
   const f = setup((answer) => {
-    if (answer.version === "verify-2") answer.verdicts.forEach((v) => { v.confidence = 0.6; v.severity = "nitpick"; v.tier = "observation"; });
+    if (answer.version === "verify-2") answer.verdicts.forEach((v) => { asNote(v); v.confidence = 0.6; v.severity = "nitpick"; });
     return answer;
   }, ["a.txt"]);
   f.config.severityThreshold = "major";
@@ -1273,7 +1275,7 @@ it("drops a possible duplicate of the thirteenth observation omitted by the cap"
         const c = brief.batch!.candidates.find((x) => x.id === v.id)!;
         v.line_number = c.kind === "finder" ? c.candidate.line_number : 1;
         if (v.title === "Possible" && omitted) { v.confidence = 0.6; v.duplicate_of = omitted.id; }
-        else { v.tier = "observation"; v.confidence = v === omitted ? 0.8 : 0.9; }
+        else asNote(v).confidence = v === omitted ? 0.8 : 0.9;
       }
     }
     return answer;
@@ -1291,7 +1293,7 @@ it.each([[false, 0.6], [true, 0.6], [false, 0.45], [true, 0.45]] as const)("does
     if (answer.version === "find-3") answer.candidates = [candidate("a.txt", "Counted"), { ...candidate("a.txt", "Low observation"), category: "style" }];
     if (answer.version === "verify-2") {
       const [counted, observation] = answer.verdicts;
-      observation!.tier = "observation"; observation!.confidence = confidence;
+      asNote(observation!).confidence = confidence;
       if (reverse) counted!.duplicate_of = observation!.id;
       else observation!.duplicate_of = counted!.id;
     }
@@ -2331,10 +2333,10 @@ describe("Issue #612: exact-location finder folding and nearby co-location", () 
             v.tier = "observation";
             v.title = "Scanner major observation";
           } else if (c.kind === "finder" && c.candidate.title === "Finder info note") {
+            asNote(v);
             v.line_number = 1;
             v.severity = "info";
             v.category = "style";
-            v.tier = "observation";
             v.title = "Finder info note";
           } else if (c.kind === "finder" && c.candidate.title === "Repo rule break") {
             v.line_number = 5;
@@ -2690,7 +2692,7 @@ describe("same-key deduplication in verdicts.json (issue 529)", () => {
         const byTitle = new Map(answer.verdicts.map((v) => [v.title, v]));
         const obs = byTitle.get("Shared defect")!;
         const finding = byTitle.get("shared defect.")!;
-        obs.line_number = 1; obs.tier = "observation"; obs.severity = "critical";
+        asNote(obs); obs.line_number = 1; obs.severity = "critical";
         finding.line_number = 1; finding.tier = "finding"; finding.severity = "major";
       }
       return answer;
@@ -2724,8 +2726,8 @@ describe("same-key deduplication in verdicts.json (issue 529)", () => {
         const o2 = byTitle.get("obs defect.")!;
         const p1 = byTitle.get("Poss defect")!;
         const p2 = byTitle.get("poss defect.")!;
-        o1.line_number = 1; o1.tier = "observation";
-        o2.line_number = 1; o2.tier = "observation";
+        asNote(o1).line_number = 1;
+        asNote(o2).line_number = 1;
         p1.line_number = 2; p1.confidence = 0.6;
         p2.line_number = 2; p2.confidence = 0.6;
       }

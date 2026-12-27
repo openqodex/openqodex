@@ -389,6 +389,7 @@ describe("declared design verdict validation", () => {
       ...verdict(cComment),
       line_number: 3,
       tier: "observation" as const,
+      effect: "none" as const,
       reason: 'Declared design: src/compare.ts:1 states "Intentional: attach refuses low repeats without exception."',
     };
     const outComment = checkVerifyAnswer(
@@ -415,6 +416,7 @@ describe("declared design verdict validation", () => {
       ...verdict(cCodeOnly),
       line_number: 3,
       tier: "observation" as const,
+      effect: "none" as const,
       reason: 'declared design: docs/benchmark.md:1 states "Attaching refuses a board run with fewer, with no exception."',
     };
     const outDoc = checkVerifyAnswer(
@@ -436,7 +438,7 @@ describe("declared design verdict validation", () => {
     }, { "src/retry.ts": [2] });
     const c = { id: "k1", kind: "finder" as const, candidate: { ...candidate("src/retry.ts", "Retries fixed at three"), line_number: 2, evidence: [{ file_path: "src/retry.ts", line_number: 2, quote: "export const retries = 3;" }] }, foundBy: ["finder:u1:local"] };
     const out = checkVerifyAnswer(
-      { version: "verify-2", change_id: f.change.id, verdicts: [{ ...verdict(c), line_number: 2, tier: "observation", reason: 'declared design: the comment above says "Intentional: retries:3 is the fixed budget by design."' }] },
+      { version: "verify-2", change_id: f.change.id, verdicts: [{ ...verdict(c), line_number: 2, tier: "observation", effect: "none", reason: 'declared design: the comment above says "Intentional: retries:3 is the fixed budget by design."' }] },
       { file: "src/retry.ts", hunks: hunkRefs(f.change), candidates: [c] }, f.change, snapshotText(f.dir), lineCounter(f.dir),
     );
     expect(out.errors).toEqual([]);
@@ -463,7 +465,7 @@ describe("declared design verdict validation", () => {
     };
     const batch = { file: "app/retry.py", hunks: hunkRefs(f.change), candidates: [c] };
     const good = checkVerifyAnswer(
-      { version: "verify-2", change_id: f.change.id, verdicts: [{ ...verdict(c), line_number: 4, tier: "observation", reason: 'declared design: app/retry.py:2 states "Skip retries by design so duplicates cannot fire."' }] },
+      { version: "verify-2", change_id: f.change.id, verdicts: [{ ...verdict(c), line_number: 4, tier: "observation", effect: "none", reason: 'declared design: app/retry.py:2 states "Skip retries by design so duplicates cannot fire."' }] },
       batch, f.change, snapshotText(f.dir), lineCounter(f.dir),
     );
     expect(good.errors).toEqual([]);
@@ -672,7 +674,7 @@ describe("declared design verdict validation", () => {
 
     // True standalone multi-line Python docstring still passes.
     const pyDocstring = checkVerifyAnswer(
-      { version: "verify-2", change_id: f.change.id, verdicts: [{ ...verdict(cPy), line_number: 9, tier: "observation", reason: 'declared design: app/query.py:6 states "Skip retries by design"' }] },
+      { version: "verify-2", change_id: f.change.id, verdicts: [{ ...verdict(cPy), line_number: 9, tier: "observation", effect: "none", reason: 'declared design: app/query.py:6 states "Skip retries by design"' }] },
       pyBatch, f.change, snapshotText(f.dir), lineCounter(f.dir),
     );
     expect(pyDocstring.errors).toEqual([]);
@@ -735,14 +737,14 @@ describe("declared design verdict validation", () => {
 
     // Full short comment (< 3 words) quoted in full passes.
     const fullShortComment = checkVerifyAnswer(
-      { version: "verify-2", change_id: f.change.id, verdicts: [{ ...verdict(cWithCommentEvidence), line_number: 6, tier: "observation", reason: 'declared design: src/limit.ts:5 states "Intentional."' }] },
+      { version: "verify-2", change_id: f.change.id, verdicts: [{ ...verdict(cWithCommentEvidence), line_number: 6, tier: "observation", effect: "none", reason: 'declared design: src/limit.ts:5 states "Intentional."' }] },
       batch, f.change, snapshotText(f.dir), lineCounter(f.dir),
     );
     expect(fullShortComment.errors).toEqual([]);
 
     // Whole-line quote carrying an inline comment passes.
     const wholeLine = checkVerifyAnswer(
-      { version: "verify-2", change_id: f.change.id, verdicts: [{ ...verdict(cWithCommentEvidence), line_number: 6, tier: "observation", reason: 'declared design: src/limit.ts:6 states "export const limit = 0; // zero by design"' }] },
+      { version: "verify-2", change_id: f.change.id, verdicts: [{ ...verdict(cWithCommentEvidence), line_number: 6, tier: "observation", effect: "none", reason: 'declared design: src/limit.ts:6 states "export const limit = 0; // zero by design"' }] },
       batch, f.change, snapshotText(f.dir), lineCounter(f.dir),
     );
     expect(wholeLine.errors).toEqual([]);
@@ -809,7 +811,7 @@ describe("declared design verdict validation", () => {
       foundBy: ["finder:u1:local"],
     };
     const out = checkVerifyAnswer(
-      { version: "verify-2", change_id: f.change.id, verdicts: [{ ...verdict(c), line_number: 1, tier: "observation", reason: 'declared design: "Intentional: skip retries by design."' }] },
+      { version: "verify-2", change_id: f.change.id, verdicts: [{ ...verdict(c), line_number: 1, tier: "observation", effect: "none", reason: 'declared design: "Intentional: skip retries by design."' }] },
       { file: "src/removed.ts", hunks: hunkRefs(f.change), candidates: [c] },
       f.change,
       snapshotText(f.dir),
@@ -863,7 +865,7 @@ describe("declared design verdict validation", () => {
 
     // Apostrophe in unquoted YAML value must not swallow the inline comment.
     const yamlApostrophe = checkVerifyAnswer(
-      { version: "verify-2", change_id: f.change.id, verdicts: [{ ...verdict(yamlCand), line_number: 2, tier: "observation", reason: 'declared design: config/service.yaml:2 states "intentional by design for idempotency"' }] },
+      { version: "verify-2", change_id: f.change.id, verdicts: [{ ...verdict(yamlCand), line_number: 2, tier: "observation", effect: "none", reason: 'declared design: config/service.yaml:2 states "intentional by design for idempotency"' }] },
       yamlBatch, f.change, snapshotText(f.dir), lineCounter(f.dir),
     );
     expect(yamlApostrophe.errors).toEqual([]);
@@ -875,7 +877,7 @@ describe("declared design verdict validation", () => {
     );
     expect(yamlQuotedInner.errors.join(" ")).toContain("verified quote from a doc file or comment line");
     const yamlQuotedOuter = checkVerifyAnswer(
-      { version: "verify-2", change_id: f.change.id, verdicts: [{ ...verdict(yamlCand), line_number: 3, tier: "observation", reason: 'declared design: config/service.yaml:3 states "real inline design note"' }] },
+      { version: "verify-2", change_id: f.change.id, verdicts: [{ ...verdict(yamlCand), line_number: 3, tier: "observation", effect: "none", reason: 'declared design: config/service.yaml:3 states "real inline design note"' }] },
       yamlBatch, f.change, snapshotText(f.dir), lineCounter(f.dir),
     );
     expect(yamlQuotedOuter.errors).toEqual([]);
@@ -888,7 +890,7 @@ describe("declared design verdict validation", () => {
       foundBy: ["finder:u1:local"],
     };
     const envApostrophe = checkVerifyAnswer(
-      { version: "verify-2", change_id: f.change.id, verdicts: [{ ...verdict(envCand), line_number: 1, tier: "observation", reason: 'declared design: config/.env:1 states "intentional env fallback"' }] },
+      { version: "verify-2", change_id: f.change.id, verdicts: [{ ...verdict(envCand), line_number: 1, tier: "observation", effect: "none", reason: 'declared design: config/.env:1 states "intentional env fallback"' }] },
       { file: "config/.env", hunks: hunkRefs(f.change), candidates: [envCand] },
       f.change, snapshotText(f.dir), lineCounter(f.dir),
     );
@@ -928,6 +930,7 @@ describe("declared design verdict validation", () => {
               ...verdict(c),
               line_number: 4,
               tier: "observation",
+              effect: "none",
               severity: "minor",
               title: "Attach refuses low repeats without star exception",
               problem: "attachRun refuses a run with fewer repeats even when validation allows a star exception.",
@@ -1035,6 +1038,7 @@ describe("declared design verdict validation", () => {
               ...verdict(c),
               line_number: 5,
               tier: "observation",
+              effect: "none",
               severity: "minor",
               title: "Attach refuses low repeats without legacy exception",
               problem: "attachRun refuses any run below minRepeats without allowing the legacy exception.",

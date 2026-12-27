@@ -989,9 +989,14 @@ function areFarApart(a: VerifyCandidate, b: VerifyCandidate): boolean {
 // Where the effect of a finder's confirmed defect contradicts the rest of its
 // verdict. One that asks nothing of the developer is hidden, so a severe or a
 // security defect, or a broken written rule, may not be called that.
-function effectErrors(v: VerifyVerdict, isSecurity: boolean, instructionFiles: readonly InstructionFile[]): string[] {
+function effectErrors(v: VerifyVerdict, isSecurity: boolean, instructionFiles: readonly InstructionFile[], hasInstructions: boolean): string[] {
   if (v.effect === undefined) return ["say what happens when the developer ignores it: `wrong_result`, `written_rule`, `weak_check`, `reader_only` or `none`"];
-  if (v.effect === "wrong_result") return [];
+  if (v.effect === "wrong_result") {
+    // What the owners ask a reviewer to flag may break nothing, so it may be a
+    // note, which never blocks. A severe defect breaks something.
+    const mayBeNote = hasInstructions && v.severity !== "critical" && v.severity !== "major";
+    return v.tier === "finding" || mayBeNote ? [] : ["a wrong result has `tier` `finding`, not `observation`. Set `tier` to `finding`, or choose another effect"];
+  }
   const wrongRule = v.rule ? ruleProblem(v.rule, instructionFiles) : "none is cited";
   if (v.effect === "written_rule") {
     return [
@@ -1079,7 +1084,7 @@ export function checkVerifyAnswer(value: unknown, batch: VerifyBatch, change: Ch
     if (v.verdict === "confirmed" && v.tier === "observation" && isSecurity && !declared) {
       errors.push(`${at}.tier: category security cannot be downgraded to observation`);
     }
-    if (c?.kind === "finder" && v.verdict === "confirmed" && !v.duplicate_of) errors.push(...effectErrors(v, isSecurity, instructionFiles).map((error) => `${at}.effect: ${error}`));
+    if (c?.kind === "finder" && v.verdict === "confirmed" && !v.duplicate_of) errors.push(...effectErrors(v, isSecurity, instructionFiles, Boolean(instructionContext?.instructions?.trim())).map((error) => `${at}.effect: ${error}`));
     if (declared) {
       if (v.verdict !== "confirmed") errors.push(`${at}.reason: declared design must be confirmed with tier observation, not ${v.verdict}`);
       else if (v.tier !== "observation") errors.push(`${at}.tier: declared design must have tier observation`);

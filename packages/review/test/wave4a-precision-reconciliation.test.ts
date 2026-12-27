@@ -243,6 +243,7 @@ describe("Lever 3: post-verification causal reconciliation helpers", () => {
     severity: "major",
     category: "bug",
     confidence: 0.9,
+    confidenceFloor: 0.7,
     tier: "finding",
     title: "Broken guard",
     problem: "Guard is missing.",
@@ -271,7 +272,7 @@ describe("Lever 3: post-verification causal reconciliation helpers", () => {
     expect(validateReconcileMerges([{ keep: "k2", drop: "k1", reason: "same" }], items)).toEqual([]);
     expect(validateReconcileMerges([{ keep: "k2", drop: "k3", reason: "same" }], items)).toEqual([]);
     // Counted finding cannot be merged into below-floor finding
-    expect(validateReconcileMerges([{ keep: "k5", drop: "k3", reason: "same" }], items, { confidenceFloor: 0.7 })).toEqual([]);
+    expect(validateReconcileMerges([{ keep: "k5", drop: "k3", reason: "same" }], items)).toEqual([]);
     // Cycles are rejected cleanly
     expect(
       validateReconcileMerges(

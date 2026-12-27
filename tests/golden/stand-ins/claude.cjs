@@ -161,8 +161,9 @@ function answerForPrompt(prompt) {
   // OPENQODEX_STANDIN_REFUTE names a finder candidate's title the verifier refutes.
   // The refutation cites the line before, as a kept refutation must.
   for (const v of verdicts) if (v.id.startsWith("k") && process.env.OPENQODEX_STANDIN_REFUTE === v.title) Object.assign(v, { verdict: "refuted", reason: "The value is checked on the line before, so this input never arrives.", relied_on: [{ file_path: v.file_path, line_number: v.line_number - 1 }], duplicate_of: null, problem: "", consequence: "", fix: "" });
-  // Only a finder's claim that holds has an effect.
-  for (const v of verdicts) if (v.id.startsWith("k") && v.verdict === "confirmed") v.effect = "wrong_result";
+  // Only a finder's claim that holds has an effect. A duplicate names none, as
+  // the brief asks: it has that of the one it repeats.
+  for (const v of verdicts) if (v.id.startsWith("k") && v.verdict === "confirmed" && !v.duplicate_of) v.effect = "wrong_result";
   return JSON.stringify({ version: "verify-2", change_id, verdicts });
 }
 

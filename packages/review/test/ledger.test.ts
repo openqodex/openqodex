@@ -137,6 +137,10 @@ async function review(script: Script = {}) {
 const only = (answer: VerifyAnswer, id: string): VerifyVerdict => answer.verdicts.find((v) => v.id === id)!;
 // The verifier's word that one edit repairs both, wherever they are.
 const fold = (v: VerifyVerdict, into: string): void => { Object.assign(v, { duplicate_of: into, same_fix: "Check the input once in the shared guard." }); };
+// A note that the owners' instructions may ask for: only then does the verifier's
+// word that something breaks go with a note.
+const note = (v: VerifyVerdict, confidence = 0.9): void => { Object.assign(v, { tier: "observation", severity: "minor", confidence }); };
+const asked = (args: StagedArgs): void => { args.instructions = "Say which call has no test."; };
 // The verifier's word that the old code had it, with the line it was then.
 const older = (v: VerifyVerdict): void => { Object.assign(v, { cause: "already_there", cause_evidence: { file_path: v.file_path, line_number: v.line_number, side: "base", quote: `old operation ${v.line_number}` } }); };
 
@@ -383,14 +387,14 @@ describe("the place of a candidate", () => {
     { name: "a refuted problem the old code had too", place: { group: "hidden", rule: "refuted" }, script: { verify: (a) => { older(only(a, "k1")); only(a, "k1").verdict = "refuted"; only(a, "k1").reason = "a.ts:2 guards the input before this call."; } } },
     { name: "a problem refuted on the word that the old code had it", place: { group: "possible", rule: "unresolved" }, script: { verify: (a) => { older(only(a, "k1")); only(a, "k1").verdict = "refuted"; } } },
     { name: "an older problem raised twice", id: "k2", place: { group: "hidden", rule: "already_there", folded_into: "k1" }, script: { find: () => two, verify: (a) => { a.verdicts.forEach(older); fold(only(a, "k2"), "k1"); } } },
-    { name: "a confirmed note", place: { group: "observation", rule: "confirmed" }, script: { verify: (a) => { only(a, "k1").tier = "observation"; } } },
+    { name: "a confirmed note", place: { group: "observation", rule: "confirmed" }, script: { verify: (a) => note(only(a, "k1")), tune: asked } },
     { name: "a confirmed problem far under the floor", place: { group: "low_confidence", rule: "below_floor" }, script: { verify: (a) => { only(a, "k1").confidence = 0.4; } } },
-    { name: "a note under the floor", place: { group: "low_confidence", rule: "below_floor" }, script: { verify: (a) => { only(a, "k1").tier = "observation"; only(a, "k1").confidence = 0.6; } } },
+    { name: "a note under the floor", place: { group: "low_confidence", rule: "below_floor" }, script: { verify: (a) => note(only(a, "k1"), 0.6), tune: asked } },
     { name: "an unsettled problem raised with little confidence", place: { group: "low_confidence", rule: "unresolved" }, script: { find: () => [raise("a.ts", 3, "Missing check", { confidence: 0.55 })], verify: (a) => { only(a, "k1").verdict = "unresolved"; } } },
     { name: "a refuted problem", place: { group: "hidden", rule: "refuted" }, script: { verify: (a) => { only(a, "k1").verdict = "refuted"; only(a, "k1").reason = "a.ts:2 guards the input before this call."; } } },
     { name: "a duplicate the verifier named", id: "k2", place: { group: "hidden", rule: "duplicate", folded_into: "k1" }, script: { find: () => two, verify: (a) => fold(only(a, "k2"), "k1") } },
     // The note is not shown: the problem folded into it is, on its own.
-    { name: "a note that gives way to its own duplicate", place: { group: "hidden", rule: "duplicate", folded_into: null }, script: { find: () => two, verify: (a) => { only(a, "k1").tier = "observation"; fold(only(a, "k2"), "k1"); } } },
+    { name: "a note that gives way to its own duplicate", place: { group: "hidden", rule: "duplicate", folded_into: null }, script: { find: () => two, verify: (a) => { note(only(a, "k1")); fold(only(a, "k2"), "k1"); }, tune: asked } },
     { name: "an unsettled problem a shown finding already names", id: "k2", place: { group: "hidden", rule: "duplicate", folded_into: "k1" }, script: { find: () => [raise("a.ts", 3, "Missing check"), raise("a.ts", 5, "Missing check")], verify: (a) => { only(a, "k1").line_number = 5; only(a, "k2").verdict = "unresolved"; } } },
     { name: "an unsettled problem a possible one already names", id: "k1001", place: { group: "hidden", rule: "duplicate", folded_into: "k1" }, script: { files: ["a.ts", "b.ts"], find: () => [raise("a.ts", 3, "Missing check")], verify: (a) => { a.verdicts.forEach((v) => { v.verdict = "unresolved"; }); } } },
     { name: "a confirmed problem of a disabled rule", place: { group: "hidden", rule: "rule_disabled" }, script: { find: () => [raise("a.ts", 3, "Missing check", { lens: "correctness" })], tune: disabled } },
@@ -398,7 +402,7 @@ describe("the place of a candidate", () => {
     { name: "a confirmed problem under the severity threshold", place: { group: "hidden", rule: "below_threshold" }, script: { verify: (a) => { only(a, "k1").severity = "minor"; }, tune: (args) => { args.config.severityThreshold = "major"; } } },
     { name: "a scanner's problem under the threshold that no answer settled", id: "c1", place: { group: "hidden", rule: "below_threshold" }, script: { find: () => [], scanners: [{ ...scanner("a.ts", "c1"), reviewSeverity: "nitpick" }], verify: stuck, tune: (args) => { args.config.severityThreshold = "minor"; } } },
     { name: "a scanner's problem that no answer settled", id: "c1", place: { group: "not_verified", rule: "answer_rejected" }, script: { find: () => [], scanners: [scanner("a.ts", "c1")], verify: stuck } },
-    { name: "the thirteenth note", id: "k13", place: { group: "hidden", rule: "observation_omitted" }, script: { find: () => Array.from({ length: 13 }, (_, i) => raise("a.ts", i * 4 + 1, `Note ${i + 1}`)), verify: (a) => { a.verdicts.forEach((v) => { v.tier = "observation"; v.confidence = v.id === "k13" ? 0.8 : 0.9; }); } } },
+    { name: "the thirteenth note", id: "k13", place: { group: "hidden", rule: "observation_omitted" }, script: { find: () => Array.from({ length: 13 }, (_, i) => raise("a.ts", i * 4 + 1, `Note ${i + 1}`)), verify: (a) => a.verdicts.forEach((v) => note(v, v.id === "k13" ? 0.8 : 0.9)), tune: asked } },
     { name: "a problem whose verifier ran out of time", place: { group: "not_verified", rule: "deadline_timeout" }, script: { instead: verifiers(fails(TIMED_OUT)) } },
     { name: "a problem whose verifier failed", place: { group: "not_verified", rule: "reviewer_failed" }, script: { instead: verifiers(fails("the reviewer exited with code 1")) } },
     { name: "a problem whose verifier never gave an answer that holds", place: { group: "not_verified", rule: "answer_rejected" }, script: { instead: verifiers(says({ version: "verify-2", verdicts: [] })) } },

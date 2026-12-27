@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
-import { GLOBAL_CONFIDENCE_FLOOR, assembleStagedReport, fileKind, hunkFragmentLabel, isActionableVerdict, oldPathOf, redactSecrets, VERIFY_BATCH_SIZE, verifyPartDistance, hunksBlock, modelCoverage, leftSnapshot, readCoverage, requiredCandidates, severityRank, stagedDiffCache } from "@openqodex/core";
+import { assembleStagedReport, fileKind, findingRules, hunkFragmentLabel, isActionableVerdict, oldPathOf, redactSecrets, VERIFY_BATCH_SIZE, verifyPartDistance, hunksBlock, modelCoverage, leftSnapshot, readCoverage, requiredCandidates, severityRank, sourceOf, stagedDiffCache } from "@openqodex/core";
 import type { Candidate, Change, Config, FindAnswer, FindCandidate, FindPass, FindPrior, Hunk, HunkRef, ImpactSummary, InstructionFile, LedgerRecord, Report, ReviewerSessionRecord, ReviewerUsage, ReviewUnit, RunManifest, ScanResult, SelectedLens, SubmissionV2, TraceEntry, VerdictRecord, VerifyAnswer, VerifyBatch, VerifyCandidate, VerifyVerdict } from "@openqodex/core";
 import { MAX_CORRECTIONS, converse, deliverRanges, parseAnswer } from "./conversation.js";
 import { SILENCE_TIMED_OUT, TIMED_OUT } from "./agents/driver.js";
@@ -55,6 +55,8 @@ export type ReconcileItem = {
   severity: VerifyVerdict["severity"];
   category: VerifyVerdict["category"];
   confidence: number;
+  // The review's confidence floor, or that of its lens when higher.
+  confidenceFloor: number;
   tier: VerifyVerdict["tier"];
   title: string;
   problem: string;
@@ -90,8 +92,9 @@ export function shouldRunReconciliation(items: readonly ReconcileItem[]): boolea
   return items.length >= 2 && items.some((item) => item.kind === "finder");
 }
 
-// `confidenceFloor`: the one validateReconcileGroups holds the answer to.
-export function buildReconcileBrief(changeId: string, items: readonly ReconcileItem[], secrets: string[] = [], confidenceFloor: number = GLOBAL_CONFIDENCE_FLOOR): string {
+const isSure = (item: ReconcileItem): boolean => item.confidence >= item.confidenceFloor;
+
+export function buildReconcileBrief(changeId: string, items: readonly ReconcileItem[], secrets: string[] = []): string {
   const payload = items.slice(0, RECONCILE_MAX_ITEMS).map((item) => ({
     id: item.id,
     kind: item.kind,
@@ -101,7 +104,7 @@ export function buildReconcileBrief(changeId: string, items: readonly ReconcileI
     severity: item.severity,
     category: item.category,
     tier: item.tier,
-    eligible_lead: item.confidence >= confidenceFloor,
+    eligible_lead: isSure(item),
     title: item.title,
     problem: item.problem,
     consequence: item.consequence,
@@ -123,7 +126,7 @@ export function buildReconcileBrief(changeId: string, items: readonly ReconcileI
     "",
     "1. Group items when ONE sentence states the exact same mistake in all of them AND the same kind of edit fixes each place. The same mistake is the same broken contract, the same missing argument, `await`, guard or check, the same copied bug, or a doc or comment that restates a code bug. The places may be in different files, and each may need its own edit.",
     "2. Never group distinct bugs that merely share a file, a function, a feature area or a broad theme. Never group separate errors in the data, content, copy or translations of different files either: wrong text in two locale files is two separate bugs. Group only what rule 1 allows: the exact same broken code mechanism, missing check, missing argument or copied code bug. When unsure, keep them separate: two comments are better than a lost bug.",
-    "3. `lead` is the item the developer reads, so choose the one whose text states the mistake best. When any item of the group has `eligible_lead` true, choose one of those: a lead under the confidence floor cannot stand for a finding above it. `also` lists the others. Never put a `scanner` item in `also`: it must be the `lead`.",
+    "3. `lead` is the item the developer reads, so choose the one whose text states the mistake best. If the group contains a `finding` with `eligible_lead` true, choose a lead with `eligible_lead` true. `also` lists the others. Never put a `scanner` item in `also`: it must be the `lead`.",
     "4. Never put a `security` item, or an item with `tier` `finding`, in `also` of a lead with `tier` `observation`.",
     "5. Never put an id in more than one group, and never form a cycle.",
     "6. `cause` is one sentence on the shared mistake. `fix` is one sentence on the kind of edit that mends each place. Leave out a group you cannot give both.",
@@ -158,31 +161,22 @@ export function parseReconcileAnswer(text: string, change: Pick<Change, "id" | "
 // known lead is refused, and so is one led by an item of an earlier group. A
 // member that may not be hidden behind the lead, or that an earlier group has,
 // is left out of it, and the rest of the group stands.
-export function validateReconcileGroups(
-  groups: readonly ReconcileGroup[],
-  items: readonly ReconcileItem[],
-  opts: { confidenceFloor?: number } = {},
-): ReconcileMerge[] {
+export function validateReconcileGroups(groups: readonly ReconcileGroup[], items: readonly ReconcileItem[]): ReconcileMerge[] {
   const merges: ReconcileMerge[] = [];
   const grouped = new Set<string>();
   for (const { lead, also, cause, fix } of groups) {
     const keep = lead.trim();
     if (!cause.trim() || !fix.trim() || grouped.has(keep)) continue;
     const members = also.map((id) => id.trim()).filter((id) => !grouped.has(id));
-    const valid = validateReconcileMerges(members.map((drop) => ({ keep, drop, reason: cause })), items, opts);
+    const valid = validateReconcileMerges(members.map((drop) => ({ keep, drop, reason: cause })), items);
     merges.push(...valid);
     for (const { drop } of valid) grouped.add(keep).add(drop);
   }
   return merges;
 }
 
-export function validateReconcileMerges(
-  merges: readonly ReconcileMerge[],
-  items: readonly ReconcileItem[],
-  opts: { confidenceFloor?: number } = {},
-): ReconcileMerge[] {
+export function validateReconcileMerges(merges: readonly ReconcileMerge[], items: readonly ReconcileItem[]): ReconcileMerge[] {
   const byId = new Map(items.map((item) => [item.id, item]));
-  const floor = opts.confidenceFloor ?? GLOBAL_CONFIDENCE_FLOOR;
   const droppedTo = new Map<string, string>();
   const accepted: ReconcileMerge[] = [];
   const resolveRoot = (id: string): string => {
@@ -211,7 +205,7 @@ export function validateReconcileMerges(
     if (!rootItem) continue;
     if (dropItem.category === "security" && rootItem.tier === "observation") continue;
     if (dropItem.tier === "finding" && rootItem.tier === "observation") continue;
-    if (dropItem.tier === "finding" && dropItem.confidence >= floor && rootItem.confidence < floor) continue;
+    if (dropItem.tier === "finding" && isSure(dropItem) && !isSure(rootItem)) continue;
     droppedTo.set(dropId, rootId);
     accepted.push({ keep: rootId, drop: dropId, reason });
   }
@@ -223,16 +217,19 @@ export function validateReconcileMerges(
     if (!rootItem || finalRoot === m.drop) continue;
     if (dropItem.category === "security" && rootItem.tier === "observation") continue;
     if (dropItem.tier === "finding" && rootItem.tier === "observation") continue;
-    if (dropItem.tier === "finding" && dropItem.confidence >= floor && rootItem.confidence < floor) continue;
+    if (dropItem.tier === "finding" && isSure(dropItem) && !isSure(rootItem)) continue;
     flattened.push({ keep: finalRoot, drop: m.drop, reason: m.reason });
   }
   return flattened;
 }
 
+// `floorOf`: findingRules's, so what is sure here is what the report counts.
+type ReconcileRules = { floorOf: (source: string | null) => number; instructionFiles?: readonly InstructionFile[] };
+
 // A verdict as the reconciler compares it with the others, or null when it is
 // no finding of its own: one that is older than the change is only counted,
 // and one that asks nothing of the developer is not shown.
-const reconcileItem = (c: VerifyCandidate, v: VerifyVerdict, instructionFiles?: readonly InstructionFile[]): ReconcileItem | null =>
+const reconcileItem = (c: VerifyCandidate, v: VerifyVerdict, { floorOf, instructionFiles }: ReconcileRules): ReconcileItem | null =>
   v.verdict !== "confirmed" || v.duplicate_of || v.cause === "already_there" || !isActionableVerdict(c, v, instructionFiles) ? null : {
     id: c.id,
     kind: c.kind,
@@ -242,6 +239,7 @@ const reconcileItem = (c: VerifyCandidate, v: VerifyVerdict, instructionFiles?: 
     severity: v.severity,
     category: v.category,
     confidence: v.confidence,
+    confidenceFloor: floorOf(sourceOf(c)),
     tier: v.tier,
     title: v.title,
     problem: v.problem,
@@ -250,33 +248,33 @@ const reconcileItem = (c: VerifyCandidate, v: VerifyVerdict, instructionFiles?: 
   };
 
 // What the reconciler goes by when it groups: where each confirmed problem is,
-// and its fix.
+// what is wrong there, and its fix.
 const placesAndFixes = (batches: readonly { answer: VerifyAnswer }[]): Map<string, string> =>
-  new Map(batches.flatMap((owner) => owner.answer.verdicts.filter((v) => v.verdict === "confirmed").map((v) => [v.id, JSON.stringify([v.file_path, v.line_number, v.line_end ?? v.line_number, v.fix])])));
+  new Map(batches.flatMap((owner) => owner.answer.verdicts.filter((v) => v.verdict === "confirmed").map((v) => [v.id, JSON.stringify([v.file_path, v.line_number, v.line_end ?? v.line_number, v.problem, v.fix])])));
 
-// Whether the reconciler set this link, and not the verifier.
+// Whether the reconciler set this link, and not the verifier. `merges`: those
+// applied to the answer that `v` is from.
 const isReconcilerLink = (v: VerifyVerdict, merges: readonly ReconcileMerge[]): boolean => merges.some((m) => m.drop === v.id && m.keep === v.duplicate_of);
 
+// Links each merged problem to its lead, and returns those links by the problem
+// that has it. One that the verifier itself calls a duplicate keeps that link.
 export function applyReconcileMerges(
   batches: readonly { answer: VerifyAnswer; batch: VerifyBatch }[],
   merges: readonly ReconcileMerge[],
-  opts: { confidenceFloor?: number; instructionFiles?: readonly InstructionFile[] } = {},
+  rules: ReconcileRules,
 ): Map<string, { keep: string; reason: string; file_path: string; line_number: number }> {
   const verdictById = new Map<string, { verdict: VerifyVerdict; candidate: VerifyCandidate }>();
   const currentItems: ReconcileItem[] = [];
   for (const owner of batches) {
     for (const v of owner.answer.verdicts) {
-      // Clear the links of an earlier round before re-validating so skipped
-      // merges never leave stale duplicate pointers in verdicts.json.
-      if (isReconcilerLink(v, merges)) v.duplicate_of = null;
       const c = owner.batch.candidates.find((cand) => cand.id === v.id);
       if (!c) continue;
       verdictById.set(v.id, { verdict: v, candidate: c });
-      const item = reconcileItem(c, v, opts.instructionFiles);
+      const item = reconcileItem(c, v, rules);
       if (item) currentItems.push(item);
     }
   }
-  const validated = validateReconcileMerges(merges, currentItems, opts);
+  const validated = validateReconcileMerges(merges, currentItems);
   const applied = new Map<string, { keep: string; reason: string; file_path: string; line_number: number }>();
   for (const merge of validated) {
     const keepEntry = verdictById.get(merge.keep);
@@ -1958,11 +1956,21 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
       ...requiredScanners.map((c) => ({ id: c.id, kind: "scanner" as const, candidate: c })),
     ];
     verified.sort((a, b) => compareRunOrder(a.order, b.order));
+    const manifestLenses = [...args.manifest.lenses];
+    const manifestLensNames = new Set(manifestLenses.map((l) => l.name));
+    for (const lens of unitLenses.values()) {
+      if (!manifestLensNames.has(lens.name)) {
+        manifestLensNames.add(lens.name);
+        manifestLenses.push(lens);
+      }
+    }
+    const effectiveManifest: RunManifest = manifestLenses.length === args.manifest.lenses.length ? args.manifest : { ...args.manifest, lenses: manifestLenses };
+    const reconcileRules: ReconcileRules = { floorOf: findingRules({ scan, manifest: effectiveManifest, config, confidenceFloor: args.confidenceFloor }).floorOf, instructionFiles: args.instructionFiles };
     const reconcileItems: ReconcileItem[] = [];
     for (const owner of verified) {
       for (const v of owner.answer.verdicts) {
         const c = owner.batch.candidates.find((cand) => cand.id === v.id);
-        const item = c && !unverified.has(c.id) ? reconcileItem(c, v, args.instructionFiles) : null;
+        const item = c && !unverified.has(c.id) ? reconcileItem(c, v, reconcileRules) : null;
         if (item) reconcileItems.push(item);
       }
     }
@@ -1971,7 +1979,7 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
     const runReconcilePass = async (items: readonly ReconcileItem[]): Promise<ReconcileMerge[]> => {
       const bounded = items.slice(0, RECONCILE_MAX_ITEMS);
       if (!shouldRunReconciliation(bounded) || stopped("verify") || breach !== null || args.deadline - args.now() <= RECONCILE_HEADROOM_MS) return [];
-      const brief = buildReconcileBrief(citationChange.shortId, bounded, args.secrets, args.confidenceFloor ?? GLOBAL_CONFIDENCE_FLOOR);
+      const brief = buildReconcileBrief(citationChange.shortId, bounded, args.secrets);
       let run: Run | null = null;
       const release = args.acquireSession ? await args.acquireSession() : null;
       try {
@@ -2024,7 +2032,7 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
           return [];
         }
         run.talk.submission = parsed;
-        const valid = validateReconcileGroups(parsed.groups, bounded, { confidenceFloor: args.confidenceFloor ?? GLOBAL_CONFIDENCE_FLOOR });
+        const valid = validateReconcileGroups(parsed.groups, bounded);
         if (valid.length > 0) {
           say(`Reconciler grouped ${valid.length} repeated ${valid.length === 1 ? "finding" : "findings"}`);
         }
@@ -2040,22 +2048,12 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
         release?.();
       }
     };
-    const reconcileOpts = { confidenceFloor: args.confidenceFloor ?? GLOBAL_CONFIDENCE_FLOOR, instructionFiles: args.instructionFiles };
     const reconciledMerges = await runReconcilePass(reconcileItems);
     ledger.reconciled(reconciledMerges);
-    let reconciledDrops = breach === null && reconciledMerges.length > 0 ? applyReconcileMerges(verified, reconciledMerges, reconcileOpts) : new Map<string, { keep: string; reason: string; file_path: string; line_number: number }>();
+    let reconciledDrops = breach === null && reconciledMerges.length > 0 ? applyReconcileMerges(verified, reconciledMerges, reconcileRules) : new Map<string, { keep: string; reason: string; file_path: string; line_number: number }>();
     // Files with no hunk (a binary, a rename or a mode change) are left out, so
     // they never add "It also changes 1 other file." to a one-topic review.
     const summary = synthesizeSummary({ units, findings, changedFiles: [...new Set(units.flatMap((u) => u.hunks.map((h) => h.path)))] });
-    const manifestLenses = [...args.manifest.lenses];
-    const manifestLensNames = new Set(manifestLenses.map((l) => l.name));
-    for (const lens of unitLenses.values()) {
-      if (!manifestLensNames.has(lens.name)) {
-        manifestLensNames.add(lens.name);
-        manifestLenses.push(lens);
-      }
-    }
-    const effectiveManifest: RunManifest = manifestLenses.length === args.manifest.lenses.length ? args.manifest : { ...args.manifest, lenses: manifestLenses };
     // Only finder runs whose unit completed an accepted pass credit coverage.
     // A finder that started and then timed out or failed never examined its
     // ranges, so crediting its briefCarried would undercount unread ranges.
@@ -2171,15 +2169,18 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
           }
         }
       });
-      if (breach === null && reconciledMerges.length > 0) {
-        // A problem that moved or got another fix since may be another mistake,
-        // so its group lets go of it. Every link of the reconciler's goes first,
-        // for an answer nobody corrected still holds the old ones.
+      if (reconciledMerges.length > 0) {
+        // A problem that moved since, or whose verifier now says that something
+        // else is wrong or needs another fix, may be another mistake, so its group
+        // lets go of it. Every link of the reconciler's goes first, for an answer
+        // nobody corrected still holds the old ones. A link in a corrected answer
+        // is the verifier's own, and stays.
         for (const v of linked) v.duplicate_of = null;
         const now = placesAndFixes(verified);
-        standing = reconciledMerges.filter((m) => [m.keep, m.drop].every((id) => now.get(id) === compared.get(id)));
+        const unchanged = reconciledMerges.filter((m) => [m.keep, m.drop].every((id) => now.get(id) === compared.get(id)));
+        reconciledDrops = applyReconcileMerges(verified, unchanged, reconcileRules);
+        standing = unchanged.filter((m) => reconciledDrops.has(m.drop));
         ledger.reconciled(standing);
-        reconciledDrops = applyReconcileMerges(verified, standing, reconcileOpts);
       }
       for (const owner of verified) ledger.verdicts({ ...owner.answer, verdicts: owner.answer.verdicts.filter((v) => !unverified.has(v.id)) }, owner.session);
       built = assemble();
