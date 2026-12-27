@@ -26,6 +26,15 @@
 // 15. A place of a repeated mistake is lost: only the version of the finding
 //     that gives way names it, and no finding of its own does. Or the line
 //     where another seat puts one scanner's candidate is called a repeat.
+// 16. What one seat reports where another names a repeat of its mistake is
+//     listed again: because the other seat comes later, because one of them
+//     lists several of the places apart, or because it is the third seat. Or
+//     the finding that stands gets the lines of another place, names a seat or
+//     a line twice, or no longer cites the scanner's candidate. Or two defects
+//     become one: of another category, lens or candidate, or when a seat has
+//     two at that place.
+// 17. A finding is listed again because another of its seat, joined before it,
+//     gave the finding beside its own more lines.
 import { DEFAULT_CONFIG } from "@openqodex/core";
 import type { Candidate, Report, ReportFinding, Severity } from "@openqodex/core";
 import { describe, expect, it } from "vitest";
@@ -294,7 +303,128 @@ describe("mergeSeats: the places of a repeated mistake", () => {
   });
 });
 
+describe("mergeSeats: what a seat reports where another names a repeat of its mistake", () => {
+  const at = (place: string, over: Partial<ReportFinding> = {}): ReportFinding => {
+    const [, file_path, first, last] = /^(.+):(\d+)(?:-(\d+))?$/.exec(place)!;
+    return finding({ file_path, line_number: Number(first), line_end: Number(last ?? first), title: `Seen at ${place}`, ...over });
+  };
+  const major = { severity: "major" } as const;
+  const scanned = { source: "semgrep", candidate: "C1" } as const;
+  // One mistake of one seat, at four places in two files.
+  const repeated = (over: Partial<ReportFinding> = {}) => at("src/a.ts:10-12", { notes: ["Also at lines 20, 30", "Also at src/b.ts:5"], ...over });
+  const elsewhere = ["Also at lines 20, 30", "Also at src/b.ts:5"];
+  const same = { title: "Missing await" };
+  const loop = at("src/a.ts:18-24", { title: "Unbounded loop" });
+  const report = (...seats: ReportFinding[][]) => merge(...seats.map((findings, i) => seat(i + 1, "ABC"[i]!, { findings }))).report.findings;
+  const shown = (fs: ReportFinding[]) => fs.map((f) => [`${f.severity} at ${f.file_path}:${f.line_number}-${f.line_end}`, ...f.notes]);
+
+  it.each<{ name: string; seats: ReportFinding[][]; one: string[] }>([
+    { name: "on a line of the same file", seats: [[repeated()], [at("src/a.ts:30")]], one: ["minor at src/a.ts:10-12", ...elsewhere] },
+    { name: "on a line of another file", seats: [[repeated()], [at("src/b.ts:5")]], one: ["minor at src/a.ts:10-12", ...elsewhere] },
+    // The lines of that place are never those of the finding that stands.
+    { name: "on more lines of the same file", seats: [[repeated()], [at("src/a.ts:18-22")]], one: ["minor at src/a.ts:10-12", ...elsewhere] },
+    { name: "on more lines of another file", seats: [[repeated()], [at("src/b.ts:3-14")]], one: ["minor at src/a.ts:10-12", ...elsewhere] },
+    { name: "on more lines of the same file, more severe", seats: [[repeated()], [at("src/a.ts:18-22", major)]], one: ["major at src/a.ts:18-22", "Also at lines 10, 30", "Also at src/b.ts:5"] },
+    { name: "on more lines of another file, more severe", seats: [[repeated()], [at("src/b.ts:3-14", major)]], one: ["major at src/b.ts:3-14", "Also at src/a.ts:10", "Also at src/a.ts:20", "Also at src/a.ts:30"] },
+    // The later seat is the one that names the repeats.
+    { name: "before the seat that names it", seats: [[at("src/b.ts:3-14")], [repeated()]], one: ["minor at src/b.ts:3-14", "Also at src/a.ts:10", "Also at src/a.ts:20", "Also at src/a.ts:30"] },
+    { name: "before the seat that names it, less severe", seats: [[at("src/b.ts:3-14")], [repeated(major)]], one: ["major at src/a.ts:10-12", ...elsewhere] },
+    { name: "with repeats of its own", seats: [[repeated()], [at("src/a.ts:20", { notes: ["Also at lines 11, 40"] })]], one: ["minor at src/a.ts:10-12", ...elsewhere, "Also at line 40"] },
+    // One of the two seats lists places apart. Where both stand, the lines are still the span of both.
+    { name: "as one of several", seats: [[repeated()], [at("src/a.ts:20"), at("src/b.ts:5"), at("src/a.ts:11-14")]], one: ["minor at src/a.ts:10-14", ...elsewhere] },
+    { name: "as one of several, the more severe first", seats: [[repeated()], [at("src/a.ts:20-22", major), at("src/a.ts:11-14")]], one: ["major at src/a.ts:20-22", "Also at lines 10, 30", "Also at src/b.ts:5"] },
+    { name: "as one of several, the more severe with its exact key", seats: [[repeated(same)], [at("src/a.ts:20", { ...same, ...major }), at("src/a.ts:11-14")]], one: ["major at src/a.ts:20-20", "Also at lines 10, 30", "Also at src/b.ts:5"] },
+    { name: "as one of several, each more severe, one with a line of the place", seats: [[at("src/a.ts:10-14", { notes: ["Also at src/b.ts:4"] })], [at("src/b.ts:4-8", { severity: "critical" }), at("src/a.ts:11", { ...major, notes: ["Also at line 10"] })]], one: ["critical at src/b.ts:4-8", "Also at src/a.ts:10"] },
+    { name: "as one of several, before the seat that names them", seats: [[at("src/a.ts:20"), at("src/b.ts:5"), at("src/a.ts:11-14")], [repeated()]], one: ["minor at src/a.ts:20-20", "Also at lines 10, 30", "Also at src/b.ts:5"] },
+    { name: "as one of several, one more severe, before the seat that names them", seats: [[at("src/b.ts:5", major), at("src/a.ts:20")], [repeated()]], one: ["major at src/b.ts:5-5", "Also at src/a.ts:20", "Also at src/a.ts:10", "Also at src/a.ts:30"] },
+  ])("16. is one finding with it: $name", ({ seats, one }) => {
+    const findings = report(...seats);
+    expect(shown(findings)).toEqual([one]);
+    expect(names(findings)).toEqual([["A", "B"]]);
+  });
+
+  it.each<{ name: string; seats: ReportFinding[][]; one: string[] }>([
+    { name: "each stands at another place", seats: [[repeated()], [at("src/a.ts:20", { notes: ["Also at line 10"] })], [at("src/b.ts:5", { notes: ["Also at src/a.ts:20"] })]], one: ["minor at src/a.ts:10-12", ...elsewhere] },
+    { name: "only the last groups them", seats: [[at("src/b.ts:5")], [at("src/a.ts:11")], [repeated()]], one: ["minor at src/b.ts:5-5", "Also at src/a.ts:10", "Also at src/a.ts:20", "Also at src/a.ts:30"] },
+    // The third is on lines where the first stood, but not on the one that is named.
+    { name: "the second is the most severe", seats: [[repeated()], [at("src/b.ts:5", major)], [at("src/a.ts:11-12")]], one: ["major at src/b.ts:5-5", "Also at src/a.ts:10", "Also at src/a.ts:20", "Also at src/a.ts:30"] },
+    { name: "the last makes the second's one with the first's", seats: [[at("src/a.ts:10", { notes: ["Also at line 40"] })], [at("src/a.ts:20")], [at("src/a.ts:10-12"), at("src/a.ts:40", { notes: ["Also at line 20"] })]], one: ["minor at src/a.ts:10-12", "Also at line 40", "Also at line 20"] },
+    // A scanner's candidate keeps the lines its seat gave it, whatever lines of the others reach them.
+    { name: "the second is a scanner's, beside the two others", seats: [[at("src/a.ts:11-12")], [at("src/a.ts:7-9", { ...scanned, notes: ["Also at line 12"] })], [at("src/a.ts:9-11")]], one: ["minor at src/a.ts:7-9", "Also at line 12"] },
+    { name: "the last two cite a scanner's candidate, the worse on the lines of the first", seats: [[at("src/a.ts:11-16")], [at("src/a.ts:7-9", { ...scanned, notes: ["Also at line 12"] })], [at("src/a.ts:11-12", { ...scanned, ...major }), at("src/a.ts:15-17")]], one: ["major at src/a.ts:11-12"] },
+  ])("16. is one finding of three seats, named in config order: $name", ({ seats, one }) => {
+    const findings = report(...seats);
+    expect(shown(findings)).toEqual([one]);
+    expect(names(findings)).toEqual([["A", "B", "C"]]);
+  });
+
+  it.each<{ name: string; a?: ReportFinding[]; b: ReportFinding[] }>([
+    { name: "on the line beside it", b: [at("src/a.ts:21")] },
+    { name: "on the same line of a third file", b: [at("src/c.ts:20")] },
+    { name: "of another category", b: [at("src/a.ts:20", { category: "performance" })] },
+    { name: "of another lens", a: [repeated({ source: "lens:money" })], b: [at("src/a.ts:20", { source: "lens:security" })] },
+    { name: "that cites a scanner's candidate", b: [at("src/a.ts:20", scanned)] },
+    // Which of the two it repeats is anybody's guess.
+    { name: "when the later seat reports two there", b: [at("src/a.ts:20"), at("src/a.ts:19-20")] },
+    { name: "when the earlier seat reports two there", a: [at("src/a.ts:20"), at("src/a.ts:19-20")], b: [repeated()] },
+    { name: "when the earlier seat names two there", a: [repeated(), at("src/a.ts:40", { notes: ["Also at line 20"] })], b: [at("src/a.ts:20")] },
+    { name: "when both only name it", b: [at("src/c.ts:7", { notes: ["Also at line 40", "Also at src/a.ts:20"] })] },
+  ])("16. stays a finding of its own $name", ({ a = [repeated()], b }) => {
+    expect(report(a, b)).toEqual([...a.map((f) => ({ ...f, found_by: ["A"] })), ...b.map((f) => ({ ...f, found_by: ["B"] }))]);
+  });
+
+  it("16. leaves the scanner's candidate standing, as severe as the worst of them, though its seat reports a repeat too", () => {
+    const scanners = repeated(scanned);
+    const stands = [{ ...scanners, severity: "major", found_by: ["A", "B"] }];
+    expect(report([scanners], [at("src/b.ts:5", major)])).toEqual(stands);
+    expect(report([at("src/b.ts:5", major)], [scanners])).toEqual(stands);
+    expect(report([scanners], [at("src/b.ts:5", { ...major, source: "lens:money" }), at("src/a.ts:10-12", scanned)])).toEqual(stands);
+  });
+
+  it("16. never takes two lenses into one with no source, whichever seat comes first", () => {
+    const lenses = [at("src/a.ts:20", { source: "lens:security" }), at("src/b.ts:5", { source: "lens:money" })];
+    expect(report([repeated()], lenses).map((f) => [f.title, f.found_by])).toEqual([["Seen at src/a.ts:10-12", ["A", "B"]], ["Seen at src/b.ts:5", ["B"]]]);
+    expect(report(lenses, [repeated()]).map((f) => [f.title, f.found_by])).toEqual([["Seen at src/a.ts:20", ["A", "B"]], ["Seen at src/b.ts:5", ["A"]]]);
+  });
+
+  it("16. never takes two scanner candidates into one that repeats the mistake of both", () => {
+    const scanners = [at("src/a.ts:10", { candidate: "C1", notes: ["Also at line 20"] }), at("src/a.ts:50", { candidate: "C2", notes: ["Also at line 60"] })];
+    expect(report(scanners, [at("src/a.ts:60")], [at("src/a.ts:20", { notes: ["Also at line 60"] })]).map((f) => [f.candidate, f.found_by])).toEqual([["C1", ["A", "C"]], ["C2", ["A", "B"]]]);
+  });
+
+  it("16. is not matched at a line that a finding names within its own lines, as if that were another place", () => {
+    expect(names(report([at("src/a.ts:10-15", { notes: ["Also at line 12"] })], [at("src/a.ts:11-12"), at("src/a.ts:14")]))).toEqual([["A"], ["B"], ["B"]]);
+  });
+
+  it("16. never makes one of two that a seat has at one place, whatever another says of their other places", () => {
+    const both = [at("src/a.ts:10", { notes: ["Also at line 50"] }), at("src/a.ts:20", { notes: ["Also at line 50"] })];
+    const groups = [at("src/a.ts:10", { title: "One mistake", notes: ["Also at line 20"] })];
+    expect(report(groups, both).map((f) => [f.title, f.found_by])).toEqual([["One mistake", ["A", "B"]], ["Seen at src/a.ts:20", ["B"]]]);
+    expect(report(both, groups).map((f) => [f.title, f.found_by])).toEqual([["Seen at src/a.ts:10", ["A", "B"]], ["Seen at src/a.ts:20", ["A"]]]);
+  });
+
+  it.each(["possible", "observations", "outside_change", "pre_existing"] as const)("16. is one with it in the list %s too", (list) => {
+    const m = merge(seat(1, "A", { [list]: [repeated()] }), seat(2, "B", { [list]: [at("src/a.ts:20")] }));
+    expect(names(m.report[list]!)).toEqual([["A", "B"]]);
+  });
+
+  // Which finding of A is one with which of B, when several could be.
+  it.each<{ name: string; a: ReportFinding[]; b: ReportFinding[]; findings: [number, string[]][] }>([
+    { name: "with its exact key, before one that only overlaps", a: [loop, repeated(same)], b: [at("src/a.ts:20", same)], findings: [[18, ["A"]], [10, ["A", "B"]]] },
+    { name: "that names its exact key, before one that only overlaps", a: [at("src/a.ts:20", same)], b: [repeated(same), loop], findings: [[20, ["A", "B"]], [18, ["B"]]] },
+    { name: "that stands there, before one that names it, both with its exact key", a: [at("src/a.ts:20", same)], b: [at("src/a.ts:40", { ...same, ...major, notes: ["Also at line 20"] }), at("src/a.ts:20", same)], findings: [[20, ["A", "B"]], [40, ["B"]]] },
+    { name: "that comes first, of two that name its exact key", a: [repeated(same), at("src/a.ts:40", { ...same, notes: ["Also at line 20"] })], b: [at("src/a.ts:20", same)], findings: [[10, ["A", "B"]], [40, ["A"]]] },
+  ])("16. is one with the finding $name", ({ a, b, findings }) => {
+    expect(report(a, b).map((f) => [f.line_number, f.found_by])).toEqual(findings);
+  });
+});
+
 describe("mergeSeats: the counts each seat's line gives", () => {
+  it("16. counts a repeated mistake once for a seat that lists two of its places apart", () => {
+    const m = merge(seat(1, "A", { findings: [finding({ notes: ["Also at line 20"] })] }), seat(2, "B", { findings: [finding({ line_number: 20, line_end: 20 }), finding({ title: "Other words" })] }));
+    expect(m.tallies).toEqual([{ name: "A", findings: 1, alone: 0, merged: true }, { name: "B", findings: 1, alone: 0, merged: true }]);
+  });
+
   it("names how many findings each seat raised and how many only it found", () => {
     const m = merge(seat(1, "A", { findings: [finding(), finding({ title: "X", file_path: "src/x.ts" })] }), seat(2, "B", { findings: [finding()] }));
     expect(m.tallies).toEqual([{ name: "A", findings: 2, alone: 1, merged: true }, { name: "B", findings: 1, alone: 0, merged: true }]);
@@ -347,6 +477,19 @@ describe("mergeSeats: the counts each seat's line gives", () => {
       seat(2, "B", { findings: [finding({ line_number: 10, line_end: 12, title: "One" }), finding({ line_number: 11, line_end: 15, title: "Wide" })] }),
     );
     expect(names(m.report.findings)).toEqual([["A", "B"], ["A"], ["B"]]);
+  });
+
+  it("17. two findings of a seat are each one with the one they overlap, though the first of them reaches the second's", () => {
+    const m = merge(
+      seat(1, "A", { findings: [finding({ line_number: 10, line_end: 12, title: "One" }), finding({ line_number: 14, line_end: 16, title: "Two" })] }),
+      seat(2, "B", { findings: [finding({ line_number: 11, line_end: 13, title: "First" }), finding({ line_number: 13, line_end: 15, title: "Second" })] }),
+    );
+    expect(m.report.findings.map((f) => [f.title, f.line_number, f.line_end, f.found_by])).toEqual([["One", 10, 13, ["A", "B"]], ["Two", 13, 16, ["A", "B"]]]);
+  });
+
+  it("7. two findings of a third seat are their own, though each is on the lines of only one of two that joined", () => {
+    const m = merge(seat(1, "A", { findings: [finding({ line_number: 10, line_end: 12 })] }), seat(2, "B", { findings: [finding({ line_number: 12, line_end: 16, title: "Other words" })] }), seat(3, "C", { findings: [finding({ line_number: 10, line_end: 11, title: "First" }), finding({ line_number: 15, line_end: 16, title: "Second" })] }));
+    expect(names(m.report.findings)).toEqual([["A", "B"], ["C"], ["C"]]);
   });
 
   it("review finding 43: an item of another lens on the same lines does not stop a unique join", () => {

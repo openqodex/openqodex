@@ -93,9 +93,9 @@ function joinVersions(was: ReportFinding, f: ReportFinding): ReportFinding {
   const named = atEachPlace(kept);
   // Two that cite one candidate are at one place, whatever line each gives it.
   const more = atEachPlace(left).slice(sameCandidate(kept, left) ? 1 : 0).filter((at) => !named.some((n) => overlap(n, at)));
-  const beside = more.filter((at) => at.file_path === kept.file_path);
-  const elsewhere = more.filter((at) => at.file_path !== kept.file_path);
-  return { ...kept, severity, notes: [...kept.notes, ...repeatNotes(beside.map((at) => at.line_number), elsewhere.map((at) => `${at.file_path}:${at.line_number}`))] };
+  const beside = new Set(more.filter((at) => at.file_path === kept.file_path).map((at) => at.line_number));
+  const elsewhere = new Set(more.filter((at) => at.file_path !== kept.file_path).map((at) => `${at.file_path}:${at.line_number}`));
+  return { ...kept, severity, notes: [...kept.notes, ...repeatNotes([...beside], [...elsewhere])] };
 }
 
 // The two answers' findings as one list, the primary's first, each with the
@@ -178,11 +178,16 @@ export function withSecondReviewer(record: ModelCompletionRecord, disagreements:
 //   3. one defect: neither cites a candidate, same file and category,
 //      overlapping lines, sources equal or one of them none, and each is the
 //      other's only such match across the two seats
+// Rules 2 and 3 also hold at a place where only one of the two stands and the
+// other names a repeat of its mistake, each after the same rule where both
+// stand. So an item can be one with several of another seat, each at another
+// place, and then all of them are one. Two items of one seat are joined in no
+// other way, for its list is already deduplicated, and never when they share a
+// place: the seat said that they are two.
 // Then the higher severity wins: a later seat's text takes over only with
 // a higher severity, keeping the earlier evidence and rule citation when it
 // has none, and every place of a repeated mistake that either names. By rule
-// 3 the lines become the span of both. Two items of one seat are never joined
-// here: each seat's list is already deduplicated.
+// 3 the lines become the span of both, but never those of a repeat's place.
 // Two findings of different seats a few lines apart that did not join are
 // both kept, and the later one carries a note naming the other.
 
@@ -193,9 +198,20 @@ export type SeatReport = { index: number; name: string; status: SeatStatus; repo
 // other seat raised, and whether its report joined the merge.
 export type SeatTally = { name: string; findings: number; alone: number; merged: boolean };
 
-// `sources`: every source of the findings joined, so a later finding of
-// another lens never joins through one with no source.
-type Group = { finding: ReportFinding; foundBy: string[]; seats: Set<number>; sources: Set<string> };
+// `versions`: every item joined, as its seat gave it. `into`: the group this
+// one became part of.
+type Group = { finding: ReportFinding; versions: { seat: number; name: string; item: ReportFinding }[]; into?: Group };
+const current = (g: Group): Group => (g.into ? current(g.into) : g);
+
+// A place of a group. `stands`: an item stands there, else one only names it as
+// a repeat of its mistake.
+type Place = { group: Group; at: ReportFinding; stands: boolean };
+// Where the group stands, then every other place of its items, with all its
+// lines: a note keeps only the first.
+const placesOf = (group: Group): Place[] => [
+  { group, at: group.finding, stands: true },
+  ...group.versions.flatMap(({ item }) => atEachPlace(item).map((at) => ({ group, at, stands: at === item }))).filter(({ at }) => !overlap(at, group.finding)),
+];
 
 const sameCandidate = (a: ReportFinding, b: ReportFinding): boolean => a.candidate !== null && a.candidate === b.candidate;
 const sourcesAgree = (a: string | null, b: string | null): boolean => a === b || a === null || b === null;
@@ -206,41 +222,50 @@ const oneDefect = (a: ReportFinding, b: ReportFinding): boolean =>
 const NEAR_LINES = 3;
 const near = (a: ReportFinding, b: ReportFinding): boolean => a.file_path === b.file_path && a.line_number <= b.line_end + NEAR_LINES && b.line_number <= a.line_end + NEAR_LINES;
 
+// The sources of a group's items. A scanner's own is not one: it says nothing
+// of the places where its mistake is repeated.
+const sourcesOf = (g: Group): string[] => g.versions.flatMap(({ item }) => (item.candidate === null && item.source !== null ? [item.source] : []));
+const candidatesOf = (g: Group): string[] => g.versions.flatMap(({ item }) => item.candidate ?? []);
+// By every item of two groups, not only the two that stand: an item with no
+// source or no candidate never takes two lenses or two candidates into one.
+const agree = (a: Group, b: Group): boolean => [sourcesOf, candidatesOf].every((of) => new Set([...of(a), ...of(b)]).size <= 1);
+const sharePlace = (a: ReportFinding, b: ReportFinding): boolean => atEachPlace(a).some((x) => atEachPlace(b).some((y) => overlap(x, y)));
+const twoOfOneSeat = (a: Group, b: Group): boolean => a !== b && a.versions.some((v) => b.versions.some((w) => v.seat === w.seat && sharePlace(v.item, w.item)));
+
 // The seats' lists of one kind (findings, possible issues, observations,
 // outside findings) as one list, each item with the seats that raised it.
 function joinSeats(lists: { seat: number; name: string; items: readonly ReportFinding[] }[]): Group[] {
-  const groups: Group[] = [];
-  // One defect, by the group's every source, not only its representative's.
-  const fits = (x: Group, f: ReportFinding) => oneDefect(x.finding, f) && (f.source === null || [...x.sources].every((src) => src === f.source));
+  let groups: Group[] = [];
+  const ofOne = (places: Place[]) => new Set(places.map((p) => p.group)).size === 1;
   for (const { seat, name, items } of lists) {
-    const claimed = new Set<Group>();
-    const open = (g: Group) => !claimed.has(g) && !g.seats.has(seat);
-    // Overlaps count against the groups as they stood before this seat, so
-    // an earlier exact match of the seat never makes a later overlap look
-    // unique.
-    const before = groups.length;
-    for (const f of items) {
-      let defect = false;
-      let g = groups.find((x) => open(x) && sameCandidate(x.finding, f)) ?? groups.find((x) => open(x) && findingKey(x.finding) === findingKey(f));
-      if (g === undefined) {
-        const matches = groups.slice(0, before).filter((x) => fits(x, f));
-        if (matches.length === 1 && open(matches[0]!) && items.filter((y) => fits(matches[0]!, y)).length === 1) {
-          g = matches[0];
-          defect = true;
+    // Matches count against the groups as they stood before this seat, so an
+    // item of the seat that joined one never makes a later match of another
+    // look unique, nor hides where the group stood.
+    const theirs = groups.flatMap(placesOf);
+    const own = items.map((item): Group => ({ finding: item, versions: [{ seat, name, item }] }));
+    const ours = own.flatMap(placesOf);
+    groups.push(...own);
+    for (const exact of [true, false]) for (const bothStand of [true, false]) {
+      const match = (p: Place, q: Place) =>
+        (!bothStand || (p.stands && q.stands)) && (exact ? sameCandidate(p.at, q.at) || findingKey(p.at) === findingKey(q.at) : oneDefect(p.at, q.at)) && agree(current(p.group), current(q.group));
+      for (const q of ours) {
+        const there = theirs.filter((p) => match(p, q));
+        const p = there.find((p) => (p.stands || q.stands) && !twoOfOneSeat(current(p.group), current(q.group)) && (exact || (ofOne(there) && ofOne(ours.filter((o) => match(p, o))))));
+        if (p === undefined) continue;
+        // The lines of both, for a finding that itself stands there.
+        if (!exact && bothStand) for (const { group, at } of [p, q]) {
+          const g = current(group);
+          if (g.finding.candidate === null && overlap(g.finding, at)) g.finding = { ...g.finding, line_number: Math.min(p.at.line_number, q.at.line_number), line_end: Math.max(p.at.line_end, q.at.line_end) };
         }
+        // The first of the two in the list takes the other in.
+        const [g, other] = [current(p.group), current(q.group)].sort((a, b) => groups.indexOf(a) - groups.indexOf(b)) as [Group, Group];
+        if (g === other) continue;
+        g.finding = joinVersions(g.finding, other.finding);
+        g.versions.push(...other.versions);
+        other.into = g;
       }
-      if (g === undefined) {
-        groups.push({ finding: f, foundBy: [name], seats: new Set([seat]), sources: new Set(f.source === null ? [] : [f.source]) });
-        continue;
-      }
-      claimed.add(g);
-      g.foundBy.push(name);
-      g.seats.add(seat);
-      if (f.source !== null) g.sources.add(f.source);
-      const was = g.finding;
-      g.finding = joinVersions(was, f);
-      if (defect) g.finding = { ...g.finding, line_number: Math.min(was.line_number, f.line_number), line_end: Math.max(was.line_end, f.line_end) };
     }
+    groups = groups.filter((g) => g.into === undefined);
   }
   return groups;
 }
@@ -250,8 +275,8 @@ function joinSeats(lists: { seat: number; name: string; items: readonly ReportFi
 const groupSources = new WeakMap<ReportFinding, Set<string>>();
 const named = (groups: Group[]): ReportFinding[] =>
   groups.map((g) => {
-    const f = { ...g.finding, found_by: [...g.foundBy] };
-    groupSources.set(f, g.sources);
+    const f = { ...g.finding, found_by: [...new Set([...g.versions].sort((a, b) => a.seat - b.seat).map((v) => v.name))] };
+    groupSources.set(f, new Set(sourcesOf(g)));
     return f;
   });
 
