@@ -784,6 +784,7 @@ describe("the effect the verifier gives a true claim", () => {
       const text = buildVerifyBrief(args(over), batch).text;
       expect(text).toContain("Never use `none`, `reader_only` or `weak_check` to wave away a real bug (a leak, a race, a missing filter, a broken cache, an uncancelled task, a swapped file or a violated contract) by arguing that it is small, that it is rare, or that only one caller uses it today.");
       expect(text).toContain("When an upstream guard or a caller really stops the failure, refute the claim as above, with `disproved_step` and the path:line you checked. Do not confirm it with `effect` `none`.");
+      expect(text).toContain("With `effect` `weak_check`, `reader_only` or `none`, say in `reason` which of those three applies (weak test check, reader-only remark, pure style or declared design).");
     }
   });
 

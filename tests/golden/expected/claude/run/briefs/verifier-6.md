@@ -130,7 +130,7 @@ Fields:
 - `line_end`: optional end of the range, at least `line_number`. It must exist and span at most 200 lines.
 - `title`: a short noun phrase naming the problem.
 - `problem`: at most 2 concise sentences on the mechanism for this one violated invariant, trigger and causal path (never list secondary unrelated symptoms or speculative side effects). `consequence`: 1 concise sentence on the single observable impact, without restating `problem`. `fix`: 1 concise sentence on the single minimal edit, without restating `problem`.
-  With `effect` `weak_check`, `reader_only` or `none`, say in `reason` why nobody has to act. `consequence` and `fix` may then be empty, except for a `declared design:` or with `cause` `already_there`.
+  With `effect` `weak_check`, `reader_only` or `none`, say in `reason` which of those three applies (weak test check, reader-only remark, pure style or declared design). `consequence` and `fix` may then be empty, except for a `declared design:` or with `cause` `already_there`.
   When you confirm, keep the candidate's cause and consequence as its claim and evidence show them.
   Name each step by its code: the call, the exception, the keyword, the field.
   Correct a detail only when you cite the line that refutes it, and say so in `reason`.
