@@ -730,10 +730,13 @@ it("puts reason before verdict in verify brief JSON and Fields", () => {
 // disprove it leaves an open question, or it is confirmed like a real bug; the
 // verifier is not told what one of the effects means, or is offered a written
 // rule with no file to cite; a rare bug, a public API's, one in test code, a
-// severe or a security one is called harmless; what the owners asked for is.
+// severe or a security one is called harmless; what the owners asked for is. A
+// real bug is hidden on the verifier's word alone: as small, as rare, as one
+// caller's, or as stopped by a guard, which a refutation must prove by a line.
 describe("the effect the verifier gives a true claim", () => {
   const STYLE = { instructionFiles: [{ path: "STYLE.md", text: "Use clear names." }] };
   const defined = (text: string) => [...text.matchAll(/^- `(wrong_result|written_rule|weak_check|reader_only|none)`: /gm)].map((m) => m[1]);
+  const meaning = (effect: string) => new RegExp(`^- \`${effect}\`: (.*)$`, "m").exec(buildVerifyBrief(args(), batch).text)?.[1];
 
   it("asks for it apart from whether the claim is true, and says once what each one means", () => {
     const text = buildVerifyBrief(args(), batch).text;
@@ -754,8 +757,34 @@ describe("the effect the verifier gives a true claim", () => {
   it("keeps rare, public, severe and security bugs, and bugs in test code, a wrong result", () => {
     const text = buildVerifyBrief(args(), batch).text;
     expect(text).toContain("A real bug is `wrong_result`, and never refuted, however rarely it surfaces (severity `minor`). So is a real defect in a public API, exported symbol, interface contract, feature-flag branch or test double that no caller in this snapshot triggers today.");
-    expect(text).toContain("A test that hides a real regression is one too: a wrong route or HTTP verb, a swapped fixture, an inverted assertion.");
+    expect(text).toContain("A test that hides a real regression is one too: a wrong route or HTTP verb, an inverted assertion.");
     expect(text).toContain("A `security` problem never has `weak_check`, `reader_only` or `none`. Neither has one of severity `critical` or `major`");
+  });
+
+  // One row per kind of real bug that is easy to call harmless.
+  it.each([
+    "wrong data or a missing query filter",
+    "a slowdown people notice, a broken cache or unbounded redundant work",
+    "a resource or memory leak, an uncancelled task or token",
+    "a lock or thread race (including an unjoined thread or a race in a test)",
+    "a broken public or internal API or interface contract",
+    "a swapped file or fixture",
+  ])("names %s as a wrong result", (bug) => {
+    expect(meaning("wrong_result")).toContain(bug);
+  });
+
+  it("leaves the effects that hide a problem to what breaks nothing", () => {
+    expect(meaning("weak_check")).toBe("only a passing test with no race in it, or a defensive check, that breaks nothing today and merely proves less than its name or docstring promises, such as a concurrency test that checks only a count. A request for extra test coverage is one too.");
+    expect(meaning("reader_only")).toBe("only a person reading the code is misled, by a comment, a TODO, a docstring, dead code, an unused local or catch variable, or an orphaned style rule. Use it only when what runs, what files and fixtures contain, what tests report and what users type all stay the same.");
+    expect(meaning("none")).toBe("only a matter of pure style, naming, formatting or maintainability preference with no broken behaviour, or a verified `declared design:`.");
+  });
+
+  it("lets nobody wave a real bug away as small, rare or one caller's, and has a claim that a guard stops refuted by its line", () => {
+    for (const over of [{}, STYLE]) {
+      const text = buildVerifyBrief(args(over), batch).text;
+      expect(text).toContain("Never use `none`, `reader_only` or `weak_check` to wave away a real bug (a leak, a race, a missing filter, a broken cache, an uncancelled task, a swapped file or a violated contract) by arguing that it is small, that it is rare, or that only one caller uses it today.");
+      expect(text).toContain("When an upstream guard or a caller really stops the failure, refute the claim as above, with `disproved_step` and the path:line you checked. Do not confirm it with `effect` `none`.");
+    }
   });
 
   it("keeps what the owners' instructions ask for in front of the developer, when there are any", () => {

@@ -1129,16 +1129,20 @@ function verifyCandidatesBlock(batch: VerifyBatch, lenses: SelectedLens[]): stri
 
 // Whether a true claim is worth the developer's time, asked apart from whether
 // it is true. assemble.ts (isActionableVerdict) hides what the answer says
-// matters to nobody. `rules`: there is a convention file to cite. `asked`: the
-// owners wrote instructions, which no citation can name.
+// matters to nobody. A refutation has to cite the line that proves it, and an
+// effect does not, so the rules say which bugs may never be hidden by one.
+// `rules`: there is a convention file to cite. `asked`: the owners wrote
+// instructions, which no citation can name.
 const effectRules = (rules: boolean, asked: boolean) => [
   "A claim can be true and still ask nothing of the developer. Never refute a true claim for that. Confirm it, and say in `effect` what happens when the developer ignores it.",
   "Set `effect` for every confirmed finder candidate that is no duplicate:",
-  "- `wrong_result`: something breaks or comes out wrong in a situation that can happen: wrong data, a crash, a slowdown people notice, a security flaw, a resource leak, a failed build or deploy, a broken public or API contract, a failing or flaky test, or a wrong command, flag, default, path or example in a user-facing doc. A test that hides a real regression is one too: a wrong route or HTTP verb, a swapped fixture, an inverted assertion.",
+  "- `wrong_result`: something breaks or comes out wrong in a situation that can happen: wrong data or a missing query filter, a crash, a slowdown people notice, a broken cache or unbounded redundant work, a security flaw, a resource or memory leak, an uncancelled task or token, a lock or thread race (including an unjoined thread or a race in a test), a failed build or deploy, a broken public or internal API or interface contract, a swapped file or fixture, a failing or flaky test, or a wrong command, flag, default, path or example in a user-facing doc. A test that hides a real regression is one too: a wrong route or HTTP verb, an inverted assertion.",
   ...(rules ? ["- `written_rule`: the change breaks an explicit rule of a convention file below, and nothing else breaks. Cite the rule in `rule`."] : []),
-  "- `weak_check`: a passing test or a defensive check breaks nothing today. It only proves less than its name or docstring says, as a concurrency test that checks nothing but a count. A request for more test coverage is one too.",
-  "- `reader_only`: only a person reading the code is misled, by a comment, a TODO, a docstring, dead code, an unused local or catch variable, or an orphaned style rule. What runs and what users type stay the same.",
-  "- `none`: nothing realistic fails: a contrived edge case that something upstream blocks, internal code that nothing can reach today, a matter of style or upkeep, or a `declared design:`. When you can cite the line that stops the failure, refute the claim instead.",
+  "- `weak_check`: only a passing test with no race in it, or a defensive check, that breaks nothing today and merely proves less than its name or docstring promises, such as a concurrency test that checks only a count. A request for extra test coverage is one too.",
+  "- `reader_only`: only a person reading the code is misled, by a comment, a TODO, a docstring, dead code, an unused local or catch variable, or an orphaned style rule. Use it only when what runs, what files and fixtures contain, what tests report and what users type all stay the same.",
+  "- `none`: only a matter of pure style, naming, formatting or maintainability preference with no broken behaviour, or a verified `declared design:`.",
+  "Never use `none`, `reader_only` or `weak_check` to wave away a real bug (a leak, a race, a missing filter, a broken cache, an uncancelled task, a swapped file or a violated contract) by arguing that it is small, that it is rare, or that only one caller uses it today.",
+  "When an upstream guard or a caller really stops the failure, refute the claim as above, with `disproved_step` and the path:line you checked. Do not confirm it with `effect` `none`.",
   "For `wrong_result`, name in `consequence` who hits it and what failure they see. When you can only name a person reading the code, the `effect` is `reader_only`.",
   "A real bug is `wrong_result`, and never refuted, however rarely it surfaces (severity `minor`). So is a real defect in a public API, exported symbol, interface contract, feature-flag branch or test double that no caller in this snapshot triggers today.",
   "A `security` problem never has `weak_check`, `reader_only` or `none`. Neither has one of severity `critical` or `major`, unless it is a `declared design:`. Lower its severity, or name the wrong result.",

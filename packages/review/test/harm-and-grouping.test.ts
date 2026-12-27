@@ -31,6 +31,8 @@
 // 13. The report, verdicts.json and the ledger tell different stories of a
 //     harmless problem, or of a repeated one.
 // 14. A review goes on from progress whose verdicts name no effect.
+// 15. The reconciler takes two bugs of one kind for one mistake: two that share
+//     a file or a theme, or wrong text in two locale files.
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
@@ -211,6 +213,14 @@ describe("the answer that groups repeats", () => {
     for (const old of [{ merges: [{ keep: "k1", drop: "k2", reason: "Same." }] }, { groups: [group] }]) {
       expect(parseReconcileAnswer(JSON.stringify({ version: "reconcile-1", change_id: change.id, ...old }), change)).toBeNull();
     }
+  });
+
+  it("is asked for one repeated code mistake, and never for bugs of one theme or for wrong text in two locale files", () => {
+    const rule = /^2\. (.*)$/m.exec(buildReconcileBrief(change.shortId, [item("k1"), item("k2")]))?.[1];
+    expect(rule).toContain("Never group distinct bugs that merely share a file, a function, a feature area or a broad theme.");
+    expect(rule).toContain("Never group separate errors in the data, content, copy or translations of different files either: wrong text in two locale files is two separate bugs.");
+    expect(rule).toContain("Group only what rule 1 allows: the exact same broken code mechanism, missing check, missing argument or copied code bug.");
+    expect(rule).toContain("When unsure, keep them separate");
   });
 
   // What becomes of each group: "k2 > k1" says k2 is folded into k1.
