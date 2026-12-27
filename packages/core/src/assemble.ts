@@ -252,7 +252,7 @@ function itemsOf(confirmed: readonly Pick<Item, "candidate" | "verdict" | "recon
   for (const item of items) {
     const lead = item.reconciled && byId.get(item.reconciled.keep);
     const { severity } = item.finding;
-    if (!lead || !sound(item) || !sound(lead) || isObservation(item) !== isObservation(lead) || severityRank(severity) <= severityRank(lead.finding.severity)) continue;
+    if (!lead || !sound(item) || !sound(lead) || isObservation(item) !== isObservation(lead) || severityRank(severity) <= severityRank(lead.entry.severity)) continue;
     lead.entry = { ...lead.entry, severity };
     // The saved answer has no tier, so a replay takes a scanner's note for a
     // finding: it keeps its own severity there.
