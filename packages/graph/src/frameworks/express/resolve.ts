@@ -104,6 +104,7 @@ type FileIndex = {
   params: Map<string, Fact<"param">[]>;
   cjs: Map<string, Fact<"cjs-export">>;
   cjsTwice: Set<string>; // export names written more than once
+  cjsDefaults: Fact<"cjs-export">[]; // every write under "default", in file order
   functions: Map<string, Fact<"function">[]>;
   calls: Fact<"call">[];
   servers: Fact<"server">[];
@@ -186,7 +187,7 @@ function run(index: PluginIndex<ExpressFact>): Analysis {
   const fx = (file: string): FileIndex => {
     let f = fileIndexes.get(file);
     if (f) return f;
-    f = { values: new Map(), params: new Map(), cjs: new Map(), cjsTwice: new Set(), functions: new Map(), calls: [], servers: [], testBlocks: 0, tooLarge: null, syntaxError: null, scopes: new Map(), unread: false };
+    f = { values: new Map(), params: new Map(), cjs: new Map(), cjsTwice: new Set(), cjsDefaults: [], functions: new Map(), calls: [], servers: [], testBlocks: 0, tooLarge: null, syntaxError: null, scopes: new Map(), unread: false };
     fileIndexes.set(file, f);
     const list = index.factsOf(file);
     if (!take("facts", list.length)) {
@@ -202,6 +203,7 @@ function run(index: PluginIndex<ExpressFact>): Analysis {
           push(f.params, fact.name, fact);
           break;
         case "cjs-export":
+          if (fact.name === "default") f.cjsDefaults.push(fact);
           if (f.cjs.has(fact.name)) f.cjsTwice.add(fact.name);
           else f.cjs.set(fact.name, fact);
           break;
@@ -420,10 +422,15 @@ function run(index: PluginIndex<ExpressFact>): Analysis {
     if (!imp || imported === undefined || !take("lookups")) return null;
     const mod = index.module(file, imp.spec);
     if (mod.kind !== "module") return null;
-    let entry = cjsEntry(mod.file, imported);
+    const [first, second, ...others] = imported === "default" ? fx(mod.file).cjsDefaults : [];
+    // `const n = require(...)` binds the object, not a `default` property written on it.
+    if (imp.namespace === name && imported === "default" && first?.bare) return null;
+    // `module.exports = { ... }` then `module.exports.default = x`: a destructured `default` reads `x`.
+    const written = imp.namespace !== name && first && !first.bare && first.value.t === "object" && second?.onModule && others.length === 0 ? second : null;
+    let entry = written ?? cjsEntry(mod.file, imported);
     // `const { default: n } = require(...)` reads the property `default` of what
     // `module.exports` holds, unless the file writes that property itself (`bare`).
-    if (imp.namespace !== name && imported === "default" && entry && entry !== "competing" && entry !== "replaced" && !fx(mod.file).cjs.get("default")?.bare) {
+    if (imp.namespace !== name && imported === "default" && !written && entry && entry !== "competing" && entry !== "replaced" && !fx(mod.file).cjs.get("default")?.bare) {
       const held = entry.value.t === "object" && !entry.value.more ? entry.value.props.filter((p) => p.key === "default") : [];
       entry = held.length === 1 ? { value: (held[0] as (typeof held)[number]).value, line: entry.line, column: entry.column } : null;
     }

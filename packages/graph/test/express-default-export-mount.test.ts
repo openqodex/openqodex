@@ -93,4 +93,41 @@ describe("a mount prefix exported by another file (issue 652)", () => {
     const a = await read(cjs(`module.exports = "/z";\n`, defaultRead));
     expect(a.patterns).not.toContain("/z/a");
   });
+
+  // Second review of pull request 654: `module.exports.default = x` writes a
+  // property of the object `module.exports` holds, it does not replace it.
+  const bothWrites = `module.exports = {};
+module.exports.default = "/z";
+`;
+
+  it("puts the route under a default written after module.exports", async () => {
+    const a = await read(cjs(bothWrites, defaultRead));
+    expect(a.patterns).toEqual(["/z/a"]);
+    expect(a.gaps).toEqual([]);
+  });
+
+  const notRead: [string, string][] = [
+    ["module.exports.default written before module.exports is replaced", `module.exports.default = "/z";
+module.exports = {};
+`],
+    ["exports.default written after module.exports is replaced", `module.exports = {};
+exports.default = "/z";
+`],
+  ];
+  it.each(notRead)("does not read a default that module.exports does not hold: %s", async (_name, config) => {
+    const a = await read(cjs(config, defaultRead));
+    expect(a.patterns).not.toContain("/z/a");
+  });
+
+  const wholeObject: [string, string][] = [
+    ["module.exports.default", `module.exports.default = "/z";
+`],
+    ["exports.default", `exports.default = "/z";
+`],
+  ];
+  it.each(wholeObject)("does not take the exports object for its default property: %s", async (_name, config) => {
+    const a = await read(cjs(config, `const prefix = require("./config");`));
+    expect(a.patterns).not.toContain("/z/a");
+    expect(a.gaps.length).toBeGreaterThan(0);
+  });
 });

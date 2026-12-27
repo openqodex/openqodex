@@ -37,7 +37,7 @@ export type ExpressFact =
   // `decl`: how the name got the value (a declaration, or an assignment).
   | (FrameworkFactBase & { kind: "value"; name: string; value: Expr; scope: number; top: boolean; exported: boolean; decl: "const" | "let" | "var" | "assign" })
   // `module.exports = x` (name "default") or `module.exports.n = x`, `exports.n = x`.
-  | (FrameworkFactBase & { kind: "cjs-export"; name: string; value: Expr; bare?: true })
+  | (FrameworkFactBase & { kind: "cjs-export"; name: string; value: Expr; bare?: true; onModule?: true })
   // A parameter of a function with a type written as a name: `(app: Express)`.
   | (FrameworkFactBase & { kind: "param"; name: string; type: string[]; scope: number })
   // A top-level function and how many parameters it takes.
@@ -293,7 +293,7 @@ export function reader(root: Node): FactReader<ExpressFact> {
         const path = namePath(left);
         if (!path) return;
         if (path[0] === "module" && path[1] === "exports") {
-          out.push({ kind: "cjs-export", ...pos(node), name: path.length === 2 ? "default" : (path[2] as string), value: exportsValue(right), ...(path[2] === "default" ? { bare: true as const } : {}) });
+          out.push({ kind: "cjs-export", ...pos(node), name: path.length === 2 ? "default" : (path[2] as string), value: exportsValue(right), ...(path[2] === "default" ? { bare: true as const, onModule: true as const } : {}) });
           return;
         }
         if (path[0] === "exports" && path.length === 2) {
