@@ -677,7 +677,8 @@ describe("the FastAPI plugin on a hostile repository", () => {
     return files;
   }
   const files = hostile(4);
-  const build = (repoRoot: string) => () => buildGraph({ repoRoot, store: null, maxFileBytes: 2 * 1024 * 1024, budgetMs: 120_000 });
+  // The parse limit is lifted with the budget: a loaded machine must not leave a large file unread (#470).
+  const build = (repoRoot: string) => () => buildGraph({ repoRoot, store: null, maxFileBytes: 2 * 1024 * 1024, budgetMs: 120_000, maxParseMs: 120_000 });
   // The sources the reader is timed on: the file over the byte cap is the same
   // at both scales and the plugin never reads it, so it is left out.
   const sources = (of: Record<string, string>) => Object.entries(of).filter(([path, content]) => path.endsWith(".py") && Buffer.byteLength(content) <= MAX_SOURCE_BYTES).map(([, content]) => content);
@@ -790,7 +791,8 @@ describe("the FastAPI plugin on a repository of many model classes", () => {
     }
     return files;
   }
-  const build = (repoRoot: string) => () => buildGraph({ repoRoot, store: null, maxFileBytes: 4 * 1024 * 1024, budgetMs: 120_000 });
+  // The parse limit is lifted with the budget: a loaded machine must not leave a large file unread (#470).
+  const build = (repoRoot: string) => () => buildGraph({ repoRoot, store: null, maxFileBytes: 4 * 1024 * 1024, budgetMs: 120_000, maxParseMs: 120_000 });
 
   beforeAll(async () => {
     root = mkdtempSync(join(tmpdir(), "oq-fastapi-models-"));

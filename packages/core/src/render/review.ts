@@ -45,6 +45,7 @@ import {
   seatsHeading,
   sentToPhrase,
   severityBreakdown,
+  turnsUnit,
   verdictLine,
   wholeRepoCoverageSummary,
 } from "./common.js";
@@ -63,7 +64,7 @@ export function reviewerLine(r: ReviewerRecord | null): string {
   const parts = [`${r.driver} ${r.version}`];
   if (r.model !== undefined) parts.push(`model ${r.model}`);
   if (r.effort !== undefined) parts.push(`effort ${r.effort}`);
-  parts.push(`${Math.round(r.duration_ms / 1000)} s`, plural(r.usage.turns, "turn", "turns"));
+  parts.push(`${Math.round(r.duration_ms / 1000)} s`, plural(r.usage.turns, ...turnsUnit(r.driver)));
   const corrections = correctionRounds(r);
   if (corrections > 0) parts.push(plural(corrections, "correction round", "correction rounds"));
   const tokens = formatTokenUsage(r.usage.input_tokens, r.usage.output_tokens);
@@ -235,7 +236,7 @@ export function receiptUsage(report: Report): string | null {
   if (!r) return null;
   const count = r.sessions && r.sessions.length > 0
     ? plural(r.sessions.length, "session", "sessions")
-    : isFiniteNumber(r.usage?.turns) ? plural(r.usage.turns, "turn", "turns") : null;
+    : isFiniteNumber(r.usage?.turns) ? plural(r.usage.turns, ...turnsUnit(r.driver)) : null;
   const parts = formatUsageParts({
     durationMs: isFiniteNumber(r.duration_ms) && r.duration_ms >= 0 ? r.duration_ms : null,
     count,

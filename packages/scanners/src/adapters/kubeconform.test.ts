@@ -65,7 +65,7 @@ describe("parseKubeconformJson", () => {
   it("a schema that could not be downloaded fails the scan instead of reading clean (5)", () => {
     const { findings, failed } = parse(fixture("unreachable.json"));
     expect(findings).toEqual([]);
-    expect(failed).toMatch(/^failed downloading schema at https:\/\/127\.0\.0\.1:9\//);
+    expect(failed).toMatch(/^could not read a Kubernetes schema: failed downloading schema at https:\/\/127\.0\.0\.1:9\//);
   });
 
   it("empty output and a report with no resources yield nothing, not an error (6)", () => {

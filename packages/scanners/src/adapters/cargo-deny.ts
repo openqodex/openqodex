@@ -281,7 +281,7 @@ export async function runCargoDeny(args: { repoDir: string; changedPaths: string
           // Unreadable: its findings land on line 1.
         }
         const parsed = parseCargoDenyOutput(checked.stderr, { lockPath: project.lock, lockText });
-        if (parsed.failure !== null) notes.push(`${project.lock}: ${parsed.failure}`);
+        if (parsed.failure !== null) notes.push(parsed.failure);
         out.push(...parsed.findings);
       }
       return out;
@@ -427,7 +427,7 @@ export function parseCargoDenyOutput(
     findings.push(finding);
   }
   const failure = logError(stderr) ?? (summary ? null : "cargo-deny printed no result");
-  return { findings, failure };
+  return { findings, failure: failure === null ? null : `cargo-deny stopped on ${opts.lockPath}: ${failure}` };
 }
 
 function trimMessage(m: string): string {

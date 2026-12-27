@@ -56,7 +56,7 @@ import type {
 } from "@openqodex/core";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { describeFailure, execTool, runInChunks, stderrTail } from "../exec.js";
+import { execTool, runInChunks, stderrTail, throwIfFailed } from "../exec.js";
 import { safeFileArgs } from "../safe-args.js";
 import { withStage } from "./iac.js";
 import type { Scratch } from "../scratch.js";
@@ -130,6 +130,7 @@ export async function runSqlfluff(args: {
     const present = files.filter((f) => staged.has(f));
     // One process per chunk of files, so a whole-repo file list stays under
     // the argument limit; the findings of every chunk are merged.
+    const completed: StaticFinding[] = [];
     try {
       const findings = await runInChunks("sqlfluff", present, SQLFLUFF_TIMEOUT_MS, async (chunk, left) => {
         const stdout = await execSqlfluff(tool, cliArgs(chunk), stage.tree, left, stage.home);
@@ -139,11 +140,11 @@ export async function runSqlfluff(args: {
           const message = err instanceof Error ? err.message : String(err);
           throw new Error(`parse: ${message.slice(0, 200)}`);
         }
-      });
+      }, completed);
       return { findings, error: null };
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
-      return { findings: [], error: message };
+      return { findings: completed, error: message, failed: true };
     }
   });
 }
@@ -155,8 +156,7 @@ async function execSqlfluff(tool: ResolvedTool, cliArgs: string[], cwd: string, 
     maxBytes: SQLFLUFF_OUTPUT_MAX_BYTES,
     env: { ...tool.env, HOME: home },
   });
-  const failed = describeFailure("sqlfluff", result, SQLFLUFF_TIMEOUT_MS);
-  if (failed) throw new Error(failed);
+  throwIfFailed("sqlfluff", result, SQLFLUFF_TIMEOUT_MS);
   const printed = result.stdout.trim().startsWith("[");
   if ((result.exitCode === 0 || result.exitCode === 1) && printed) return result.stdout;
   // Every file was left out by a .sqlfluffignore: nothing to check.

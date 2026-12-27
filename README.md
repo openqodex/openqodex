@@ -139,6 +139,7 @@ The chart shows one accepted run: Claude Code with claude-opus-5-5 on openqodex 
 | Codex (codex-graph-on) | gpt-6.1-sol | Planted bugs, dev split, scoring rules 7 | 115/153 (75.2%) | 125/146 (85.6%) to 146/146 (100.0%) | 6/6 (100.0%) | not measured | 0.12.0 | 2026-10-12 |
 | Scanner only (scan) | no model | Planted bugs, dev split, scoring rules 1 | 32/51 (62.7%) | 35/45 (77.8%) to 40/45 (88.9%) | 1/2 (50.0%) | not measured | 0.12.0 | 2026-10-11 |
 | Scanner only (scan) | no model | Planted bugs, dev split, scoring rules 2 | 32/51 (62.7%) | 36/41 (87.8%) to 41/41 (100.0%) | 2/2 (100.0%) | not measured | 0.19.0 | 2026-11-17 |
+| Scanner only (scan) | no model | Planted bugs, dev split, scoring rules 3 | 32/51 (62.7%) | 36/41 (87.8%) to 41/41 (100.0%) | 2/2 (100.0%) | not measured | 0.31.1 | 2026-12-24 |
 
 AACR-Bench is a set of real pull requests. Its own evaluator gives the board numbers below.
 

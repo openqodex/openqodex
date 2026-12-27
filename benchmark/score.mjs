@@ -711,6 +711,10 @@ function main() {
     console.error(`${older.name} is a ${older.manifest.mode ?? "review"} run and ${run.name} a ${score.mode} run; compare runs of one mode`);
     process.exit(2);
   }
+  if (older && (older.manifest.review?.effort ?? null) !== (run.manifest.review?.effort ?? null)) {
+    console.error(`${older.name} used reviewer effort ${older.manifest.review?.effort ?? "default"} and ${run.name} used ${run.manifest.review?.effort ?? "default"}; compare runs of one reviewer effort`);
+    process.exit(2);
+  }
   const regs = older ? (scanOnly ? scanRegressions(olderScored.jobs, jobs) : regressions(olderScored.jobs, jobs)) : [];
   const boardOnly = outside.length > 0 && against === null && specsDir === null && judgeFile === null && outDir === null && decisionsFile === decisionsPath && existsSync(join(dest, "score.json"));
   const doc = boardOnly ? readJson(join(dest, "score.json")) : { ...score, comparedWith: older ? { run: older.name, build: older.manifest.build, differences: differences(older, run), regressions: regs } : null };

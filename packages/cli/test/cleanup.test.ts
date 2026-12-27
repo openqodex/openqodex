@@ -25,13 +25,20 @@
 //     reviewed, thrown error, or two-step review --agent / --finalize); or a
 //     cleanup failure replaces the thrown error; or a failed review writes
 //     findings counts instead of null.
+//  8. The daily sweep leaves the code graph's record of a repository that was
+//     deleted or replaced, so the home grows with every worktree and temporary
+//     folder; or it removes the record of a repository that is there, of one it
+//     could not look at, or of one gone for less than 30 days (an unplugged
+//     drive); or it removes a file that is not such a record, follows a link,
+//     or stops at the first bad entry.
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { chmodSync, copyFileSync, existsSync, lutimesSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { basename, dirname, join } from "node:path";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DEPTH_ENV } from "@openqodex/review";
 import type { ReviewerDriver, ReviewerSession, Turn } from "@openqodex/review";
 import { cleanup, preparedStampPath, readPreparedStamp, writePreparedStamp } from "../src/cleanup.js";
+import { run as runGraphCommand } from "../src/commands/graph.js";
 import { run as runReviewCommand } from "../src/commands/review.js";
 import { parseFlags } from "../src/flags.js";
 import { parseHistoryLine } from "../src/history.js";
@@ -480,5 +487,111 @@ describe("6 and 7. cleanup runs on every review outcome and failures warn once w
       expect(parsed.mode).toBe("one-step");
       expect(parsed.counts).toEqual({ critical: 0, major: 0, minor: 0, nitpick: 0, info: 0 });
     }
+  });
+});
+
+describe("8. the daily sweep and the code graph's records", () => {
+  // The record `openqodex graph build` writes for the repository at `dir`.
+  async function graphRecord(dir: string): Promise<string> {
+    expect(await runGraphCommand(["build", "--cwd", dir])).toBe(0);
+    // Named by the same repository id as the receipts folder.
+    const file = join(home, "graph", `${basename(dirname(homeReceiptPath(home, dir, "latest")))}.json`);
+    expect(JSON.parse(readFileSync(file, "utf8"))).toMatchObject({ repo: { path: dir, ino: statSync(dir, { bigint: true }).ino.toString() } });
+    return file;
+  }
+
+  it("removes the records of deleted and replaced repositories and keeps every other file as it was (failure 8)", async () => {
+    const now = Date.now();
+    const old = new Date(now - 45 * DAY_MS);
+    const graphDir = join(home, "graph");
+
+    const live = await graphRecord(makeRepo("live"));
+
+    const deletedRepo = makeRepo('deleted "é" ');
+    const deleted = await graphRecord(deletedRepo);
+    // As large as the records of real repositories: past what one short read holds.
+    const big = JSON.parse(readFileSync(deleted, "utf8")) as { facts: Record<string, string> };
+    for (let i = 0; i < 5_000; i++) big.facts[i.toString(16).padStart(64, "0")] = "a".repeat(64);
+    writeFileSync(deleted, `${JSON.stringify(big)}\n`);
+    rmSync(deletedRepo, { recursive: true });
+
+    // Another folder now stands where the repository was.
+    const replacedRepo = makeRepo("replaced");
+    const replaced = await graphRecord(replacedRepo);
+    renameSync(replacedRepo, join(tempDir("oq-p1-moved-"), "repo"));
+    mkdirSync(replacedRepo);
+
+    // Its folder is there, in a folder this user cannot look into.
+    const closedParent = realpathSync(tempDir("oq-p1-closed-"));
+    renameSync(makeRepo("closed"), join(closedParent, "repo"));
+    const closed = await graphRecord(join(closedParent, "repo"));
+
+    // Not there now, but its graph was built this month: a drive can come back.
+    const awayRepo = makeRepo("away");
+    const away = await graphRecord(awayRepo);
+    rmSync(awayRepo, { recursive: true });
+
+    // A record the sweep cannot read, and one that is a link to a file outside.
+    const lockedRepo = makeRepo("locked");
+    const locked = await graphRecord(lockedRepo);
+    rmSync(lockedRepo, { recursive: true });
+    const linkedRepo = makeRepo("linked");
+    const linked = await graphRecord(linkedRepo);
+    rmSync(linkedRepo, { recursive: true });
+    const outside = join(realpathSync(tempDir("oq-p1-outside-")), "record.json");
+    renameSync(linked, outside);
+    symlinkSync(outside, linked);
+
+    // Files that are not records: a folder and a text under a record's name,
+    // a record under a name that is not its repository's, and an odd name.
+    const folder = join(graphDir, `${"0".repeat(64)}.json`);
+    mkdirSync(folder);
+    const text = join(graphDir, `${"1".repeat(64)}.json`);
+    writeFileSync(text, "not a record\n", { mode: 0o600 });
+    const misnamed = join(graphDir, `${"2".repeat(64)}.json`);
+    copyFileSync(deleted, misnamed);
+    const odd = join(graphDir, "notes.json");
+    copyFileSync(deleted, odd);
+
+    for (const p of [live, deleted, replaced, closed, locked, outside, folder, text, misnamed, odd]) utimesSync(p, old, old);
+    lutimesSync(linked, old, old);
+    const kept = [live, closed, away, locked, outside, text, misnamed, odd];
+    const before = kept.map((p) => readFileSync(p));
+
+    const root = process.getuid?.() === 0;
+    const warnings: string[] = [];
+    chmodSync(locked, 0o000);
+    chmodSync(closedParent, 0o000);
+    try {
+      await cleanup({ repoRoot: makeRepo("sweeper"), home, now, warn: (m) => warnings.push(m) });
+    } finally {
+      chmodSync(closedParent, 0o700);
+      if (existsSync(locked)) chmodSync(locked, 0o600);
+    }
+
+    expect(warnings).toEqual([]);
+    expect(existsSync(deleted), "the record of a deleted repository").toBe(false);
+    expect(existsSync(replaced), "the record of a replaced repository").toBe(false);
+    // Root reads a file whatever its mode says.
+    const names = [live, closed, away, linked, folder, text, misnamed, odd, ...(root ? [] : [locked])].map((p) => basename(p));
+    expect(readdirSync(graphDir).sort()).toEqual(names.sort());
+    kept.forEach((p, i) => {
+      if (!(root && p === locked)) expect(readFileSync(p).equals(before[i]!), p).toBe(true);
+    });
+  }, 120_000);
+
+  it("graph/ as a link to a folder outside: the record of a deleted repository in there stays", async () => {
+    const now = Date.now();
+    const repo = makeRepo("outside-graph");
+    const record = await graphRecord(repo);
+    rmSync(repo, { recursive: true });
+    utimesSync(record, new Date(now - 45 * DAY_MS), new Date(now - 45 * DAY_MS));
+    const outside = join(realpathSync(tempDir("oq-p1-graph-away-")), "graph");
+    renameSync(join(home, "graph"), outside);
+    symlinkSync(outside, join(home, "graph"));
+
+    await cleanup({ repoRoot: makeRepo("sweeper"), home, now });
+
+    expect(readdirSync(outside)).toEqual([basename(record)]);
   });
 });

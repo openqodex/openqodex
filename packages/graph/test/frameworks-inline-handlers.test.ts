@@ -22,6 +22,13 @@
 //     reaching the function around it and that function's callers.
 //  9. A changed file with such a callback reports the callback's
 //     definition as a removed symbol.
+// 10. An edit of the route's path alone reports every helper defined inside
+//     the handler as removed, since they carry the path in their name
+//     (issue #393).
+// 11. A function deleted from the top of the file is hidden by a helper of
+//     the same name inside a handler, so its broken callers are not told.
+// 12. A function deleted from the top of the file is said to be renamed to a
+//     helper inside a handler that has the same body.
 import { afterAll, describe, expect, it } from "vitest";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -228,5 +235,80 @@ describe("callbacks no route binds", () => {
     const g = await buildGraph({ repoRoot: root, store: null, files: change.changedPaths, base: { sha: change.baseSha, files: change.files } });
     const impact = detectImpact(g, change);
     expect(impact.symbols.filter((s) => impact.removed.includes(s.id)).map((s) => s.name)).toEqual([]);
+  }, 60_000);
+});
+
+describe("helpers defined inside an inline handler", () => {
+  // The names a change of one file reports as removed, and the names defined in the file after it.
+  const removedBy = async (files: Record<string, string>, file: string, edit: (text: string) => string) => {
+    const root = makeRepo(files);
+    commitAll(root);
+    writeFileSync(join(root, file), edit(files[file] as string));
+    const change = await getChange({ repoRoot: root, scope: { uncommitted: true }, exclude: [] });
+    const g = await buildGraph({ repoRoot: root, store: null, files: change.changedPaths, base: { sha: change.baseSha, files: change.files } });
+    const impact = detectImpact(g, change);
+    return { g, removed: impact.symbols.filter((s) => impact.removed.includes(s.id)).map((s) => s.name) };
+  };
+  const express = (body: string[]): Record<string, string> => ({
+    "package.json": '{ "name": "web", "dependencies": { "express": "4.19.2" } }\n',
+    "src/app.ts": ['import express from "express";', "const app = express();", ...body, "app.listen(3000);", ""].join("\n"),
+  });
+
+  it("reports none removed when only the route's path changes (10)", async () => {
+    const inFactory = [
+      "export function register() {",
+      '  app.get("/items", (req, res) => {',
+      "    const load = () => 1;",
+      "    function show(n: number) {",
+      "      return String(n);",
+      "    }",
+      "    res.send(show(load()));",
+      "  });",
+      "}",
+    ];
+    const { g, removed } = await removedBy(express(inFactory), "src/app.ts", (t) => t.replace('"/items"', '"/things"'));
+    expect(handlesOf(g, regAt(g, "express", "src/app.ts:4")).map((n) => n.name)).toEqual(["<get /things>"]);
+    expect(removed).toEqual([]);
+  }, 60_000);
+
+  it("reports none removed for a handler at the top of the file (10)", async () => {
+    const atTop = ['app.get("/items", (req, res) => {', "  const load = () => 1;", "  res.send(String(load()));", "});"];
+    const { removed } = await removedBy(express(atTop), "src/app.ts", (t) => t.replace('"/items"', '"/things"'));
+    expect(removed).toEqual([]);
+  }, 60_000);
+
+  it("reports none removed in a gin handler, whose nested route and local type stay (10)", async () => {
+    const files = {
+      "go.mod": "module example.com/svc\n\ngo 1.22\n\nrequire github.com/gin-gonic/gin v1.10.0\n",
+      "main.go": ["package main", "", 'import "github.com/gin-gonic/gin"', "", "func main() {", "\tr := gin.Default()", '\tr.GET("/ping", func(c *gin.Context) {', "\t\ttype reply struct{ N int }", "\t\tc.JSON(200, reply{N: 1})", "\t})", '\tr.Run(":8080")', "}", ""].join("\n"),
+    };
+    const { removed } = await removedBy(files, "main.go", (t) => t.replace('"/ping"', '"/pong"'));
+    expect(removed).toEqual([]);
+  }, 60_000);
+
+  it("still reports a function deleted from the top of the file when a handler has a helper of its name (11)", async () => {
+    const files = express(["export function load() {", "  return 1;", "}", 'app.get("/items", (req, res) => {', "  res.send(String(load()));", "});"]);
+    files["src/use.ts"] = 'import { load } from "./app";\nexport const n = load();\n';
+    const { removed } = await removedBy(files, "src/app.ts", (t) => t.replace("export function load() {\n  return 1;\n}\n", "").replace("  res.send(", "  const load = () => 1;\n  res.send("));
+    expect(removed).toEqual(["load"]);
+  }, 60_000);
+
+  it("does not say a deleted function was renamed to a handler's helper with the same body (12)", async () => {
+    const body = "{\n  const rows = [1, 2, 3].map((n) => n * 2);\n  return rows.filter((n) => n > 2).length;\n}";
+    const files = { ...express(['app.get("/items", (req, res) => {', "  res.send(String(1));", "});"]), "src/load.ts": `function load() ${body}\nexport const total = load();\n` };
+    const root = makeRepo(files);
+    commitAll(root);
+    const movedTo = async (app: string) => {
+      writeFileSync(join(root, "src/load.ts"), "export const total = 2;\n");
+      writeFileSync(join(root, "src/app.ts"), app);
+      const change = await getChange({ repoRoot: root, scope: { uncommitted: true }, exclude: [] });
+      const g = await buildGraph({ repoRoot: root, store: null, files: change.changedPaths, base: { sha: change.baseSha, files: change.files } });
+      const load = [...g.removed.values()].flat().find((n) => n.name === "load");
+      expect(load).toBeDefined();
+      return load?.movedTo?.file ?? null;
+    };
+    const app = files["src/app.ts"] as string;
+    expect(await movedTo(`${app}function count() ${body}\n`)).toBe("src/app.ts");
+    expect(await movedTo(app.replace("  res.send(String(1))", `  function count() ${body}\n  res.send(String(count()))`))).toBeNull();
   }, 60_000);
 });

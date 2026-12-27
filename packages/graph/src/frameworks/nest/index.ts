@@ -13,7 +13,8 @@ import { analyse, PLUGIN, RULE_VERSION } from "./resolve.js";
 
 // 7: a tagged template with type arguments and a cast to an import type with an array suffix are read, not a region the parser could not read.
 // 8: a file past the shadow-check steps says so with a "shadow-cut" fact.
-export const VERSION = 8;
+// 9: a key of a decorator's options that a spread or a computed key may write or overwrite is an unknown, and one written after it is read.
+export const VERSION = 9;
 const SUPPORTED = "Nest 8 to 11";
 
 const app = "nest-app";

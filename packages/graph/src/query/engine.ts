@@ -256,8 +256,9 @@ function walkJob(s: Session, req: Request, tiers: ReadonlySet<Tier>): Job | Answ
       if (!m || m.kind === "file") continue;
       const floor = floorOf(g, { id: m.id, name: m.name, file: m.file, kind: m.kind }, new Set());
       const fw = frameworkCallerGaps(g, m.file, m.id);
-      const why = [...floor.reasons, ...fw.reasons];
-      if (why.length > 0) floored.push({ name: m.name, file: m.file, line: m.startLine, reasons: why, gaps: joinGaps(floor.gaps, fw.gaps) });
+      const symReasons = [...floor.reasons.filter((r) => !floor.general.has(r)), ...fw.reasons];
+      const genReasons = floor.reasons.filter((r) => floor.general.has(r));
+      if (symReasons.length + genReasons.length > 0) floored.push({ name: m.name, file: m.file, line: m.startLine, reasons: symReasons, general: genReasons, gaps: joinGaps(floor.gaps, fw.gaps) });
     }
     let reasons: string[];
     let causes: Record<string, number | null> = {};
@@ -288,7 +289,9 @@ function walkJob(s: Session, req: Request, tiers: ReadonlySet<Tier>): Job | Answ
     }
     if (floored.length > 0) {
       const deep = throughFloors(floored);
-      reasons = [...reasons, ...deep.reasons];
+      const existing = new Set(reasons);
+      const deepGeneral = deep.general.filter((t) => !existing.has(t)).map((t) => `callers of a caller this answer walks through may be missing: ${t}`);
+      reasons = [...reasons, ...deep.reasons, ...deepGeneral];
       gaps = joinGaps(gaps, deep.gaps);
     }
     const partial = g.status.status === "partial";

@@ -1,17 +1,16 @@
 // The shared clone helper of the trueforge and Nest end-to-end tests. A run
 // killed half way through a clone must not poison the cache for every later
 // run, so these tests build the broken caches by hand from a local source.
-import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { removeTempDirs, tempDir } from "../temp-dirs.mjs";
 import { pinnedClone } from "./pinned-clone.js";
+import { git as run } from "./support.js";
 
 afterAll(removeTempDirs);
 
-const git = (cwd: string, ...args: string[]) =>
-  execFileSync("git", ["-c", "user.name=E2E", "-c", "user.email=e2e@openqodex.invalid", "-c", "commit.gpgsign=false", ...args], { cwd, encoding: "utf8" }).trim();
+const git = (cwd: string, ...args: string[]) => run(cwd, ...args).trim();
 
 describe("the pinned clone helper", () => {
   let source: string;

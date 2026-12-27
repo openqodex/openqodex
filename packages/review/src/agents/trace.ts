@@ -14,18 +14,28 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "nod
 import type { TraceEntry } from "@openqodex/core";
 
 // What a driver saw for one tool call: its name, its input as the agent sent
-// it, whether it succeeded, and for a read what was delivered.
-export type ToolCall = { tool: string; input: unknown; ok: boolean; read: { path: string; start: number; lines: number; byteRanges?: { line: number; from: number; to: number }[] } | null };
+// it, whether it succeeded, and for a read what was delivered. `after`: how
+// many results the session had back when the agent asked for this call, for a
+// driver that gives OwnFiles.
+export type ToolCall = { tool: string; input: unknown; ok: boolean; read: { path: string; start: number; lines: number; byteRanges?: { line: number; from: number; to: number }[] } | null; after?: number };
+
+// The ids of one session's tool calls, each with its result's place in the
+// order the results came back, from 0; Infinity until it is back. WEB_PAGES
+// stands for the first WebFetch call that came back.
+export type CallIds = ReadonlyMap<string, number>;
 
 // Where the reviewing agent saves its own output for one session. Claude Code
 // saves a tool result too large to hand the model at
-// <configuration folder>/projects/<its name for the working folder>/<session
-// id>/tool-results/<tool call id>.txt and tells the model to read it back
-// (seen with 2.1.296, which then refused that read under dontAsk). That
-// folder holds only the output of this session's own calls, each checked
-// here already. The rest of the configuration folder (the login, other
-// sessions' transcripts and output) stays outside.
-export type OwnFiles = { configDir: string; sessionId: string };
+// <configuration folder>/projects/<its name for the working folder>/<folder
+// id>/tool-results/<tool call id>.txt and tells the model to read it back.
+// The folder id is the session id up to 2.1.322; from 2.1.323 a session that
+// keeps no transcript gets another, which no event names (seen with 2.1.358),
+// so there only the call id ties a file to the session. Either way the file
+// holds only what one of this session's own calls returned, each checked here
+// already. The rest of the configuration folder (the login, other sessions'
+// transcripts and output) stays outside. `projects`: Claude Code's names for
+// the working folder. `calls`: this session's calls, from the event stream.
+export type OwnFiles = { configDir: string; projects: readonly string[]; sessionId: string; calls: CallIds };
 
 // Input fields that name a path, and those that hold a file pattern. Grep's
 // `pattern` is the expression it searches for, not a path, so for Grep only
@@ -313,15 +323,43 @@ function named(snapshot: string, path: string): boolean {
   }
 }
 
-// A path in this session's own saved output, in every reading of it.
-function savedOutput(own: OwnFiles | null, snapshot: string, raw: string): boolean {
-  if (own === null || !/^[A-Za-z0-9_-]+$/.test(own.sessionId) || !named(snapshot, expanded(raw))) return false;
+// A folder id as Claude Code makes one.
+export const FOLDER_ID = /^[A-Za-z0-9_-]+$/;
+
+// The entry of `calls` for every page WebFetch saves: Claude Code names such
+// a file by the time, not by a call id (its own pattern, read from the code
+// of 2.1.358). A NUL is in no file's name and in no other entry.
+export const WEB_PAGES = "\0WebFetch";
+const WEB_PAGE = /^webfetch-\d{1,16}-[a-z0-9]{0,6}\.[a-z0-9]{1,11}$/;
+
+// The place of the call a saved file came from, or undefined when it is none
+// of `calls`. A file is named `<call id>` or `<call id>.<ext>`, each
+// character of the id other than a letter, a digit, `_`, `-` or `.` written
+// as `%` and its code (`functions.Grep:0` as `functions.Grep%3A0`).
+export function savedBy(calls: CallIds, name: string): number | undefined {
+  if (WEB_PAGE.test(name)) return calls.get(WEB_PAGES);
+  // An encoded NUL would read as the WEB_PAGES entry, which names no file.
+  if (!/^[A-Za-z0-9_.%-]+$/.test(name) || name.includes("%00")) return undefined;
+  try {
+    return calls.get(decodeURIComponent(name)) ?? calls.get(decodeURIComponent(name.replace(/\.[A-Za-z0-9]+$/, "")));
+  } catch {
+    return undefined; // a `%` that starts no character: no name Claude Code writes
+  }
+}
+
+// A path in this session's own saved output, in every reading of it: below
+// the folder named by the session id, or in another folder exactly the file
+// of a call whose result was back when the agent asked for this one (`after`).
+// A `..` step is outside, whatever it leads to.
+function savedOutput(own: OwnFiles | null, after: number, snapshot: string, raw: string): boolean {
+  if (own === null || raw.split(/[\\/]/).includes("..") || !named(snapshot, expanded(raw))) return false;
   const base = realDeep(resolve(own.configDir));
   return pathReadings(raw).every((r) => {
     const real = place(snapshot, r);
     if (real === null) return false;
-    const parts = relative(base, real).split(sep);
-    return parts.length >= 4 && parts[0] === "projects" && parts[2] === own.sessionId && parts[3] === "tool-results";
+    const [top, project, folder, results, name, ...deeper] = relative(base, real).split(sep);
+    if (top !== "projects" || !own.projects.includes(project ?? "") || !FOLDER_ID.test(folder ?? "") || results !== "tool-results") return false;
+    return folder === own.sessionId || (name !== undefined && deeper.length === 0 && (savedBy(own.calls, name) ?? Infinity) < after);
   });
 }
 
@@ -346,6 +384,7 @@ export function classify(snapshotDir: string, call: ToolCall, own: OwnFiles | nu
   }
   const fold = foldsCase(snapshot);
   const inside = (path: string | null) => path !== null && within(snapshot, path, fold);
+  const saved = (raw: string) => savedOutput(own, call.after ?? 0, snapshot, raw);
   const range: [number, number] | null = call.read && call.read.lines > 0 ? [call.read.start, call.read.start + call.read.lines - 1] : null;
   const input = call.input;
   if (input === null || typeof input !== "object" || Array.isArray(input)) {
@@ -374,7 +413,7 @@ export function classify(snapshotDir: string, call: ToolCall, own: OwnFiles | nu
     }
     // Named by the pattern itself in the trace, so the record says what was asked.
     const out = found.flatMap((root) => rootReadings(root)).filter((r) => !inside(place(snapshot, r)));
-    if (out.length > 0 && !out.every((r) => savedOutput(own, snapshot, r))) return { tool: call.tool, path: fields[k] as string, inside: false, range: null, ok: call.ok };
+    if (out.length > 0 && !out.every(saved)) return { tool: call.tool, path: fields[k] as string, inside: false, range: null, ok: call.ok };
     if (out.length > 0) ownPattern ??= fields[k] as string;
     else roots.push(...found);
   }
@@ -384,8 +423,7 @@ export function classify(snapshotDir: string, call: ToolCall, own: OwnFiles | nu
   }
   const outside = paths.filter((raw) => pathReadings(raw).some((r) => !inside(place(snapshot, r))) || !named(snapshot, expanded(raw)));
   if (outside.length > 0) {
-    const saved = outside.every((raw) => savedOutput(own, snapshot, raw));
-    return { tool: call.tool, path: outside[0]!, inside: false, range, ok: call.ok, ...(saved ? { own: true as const } : {}) };
+    return { tool: call.tool, path: outside[0]!, inside: false, range, ok: call.ok, ...(outside.every(saved) ? { own: true as const } : {}) };
   }
   if (ownPattern !== null) return { tool: call.tool, path: ownPattern, inside: false, range, ok: call.ok, own: true };
   const first = paths[0] ?? roots[0] ?? null;

@@ -28,7 +28,7 @@ import type {
   ScannerSeverity as StaticFindingSeverity,
   StaticFinding,
 } from "@openqodex/core";
-import { describeFailure, execTool, stderrTail } from "../exec.js";
+import { execTool, stderrTail, throwIfFailed } from "../exec.js";
 import type { RepoFacts } from "../detect.js";
 import type { Adapter } from "./index.js";
 import { withOwnedConfig } from "./owned-config.js";
@@ -128,11 +128,11 @@ async function execBrakeman(tool: ResolvedTool, cliArgs: string[], cwd: string):
   // with warnings, but some versions / scan errors return
   // non-zero while STILL emitting the JSON report on stdout. So
   // prefer stdout whenever it's present and only treat a missing
-  // binary or an empty-output failure as fatal.
-  const failed = describeFailure("brakeman", result, BRAKEMAN_TIMEOUT_MS);
-  if (result.failure === "not_found" && failed) throw new Error(failed);
+  // binary, a report cut at the output limit or an empty-output
+  // failure as fatal.
+  if (result.failure === "not_found" || result.failure === "overflow") throwIfFailed("brakeman", result, BRAKEMAN_TIMEOUT_MS);
   if (result.stdout.trim()) return result.stdout;
-  if (failed) throw new Error(failed);
+  throwIfFailed("brakeman", result, BRAKEMAN_TIMEOUT_MS);
   if (result.exitCode !== null && result.exitCode !== 0) {
     throw new Error(`brakeman exit ${result.exitCode}: ${stderrTail(result)}`);
   }

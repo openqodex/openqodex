@@ -27,7 +27,7 @@ import type {
   ScannerSeverity as StaticFindingSeverity,
   StaticFinding,
 } from "@openqodex/core";
-import { describeFailure, execTool, runInChunks, stderrTail } from "../exec.js";
+import { execTool, OutputLimitError, runInChunks, stderrTail, throwIfFailed } from "../exec.js";
 import { safeFileArgs } from "../safe-args.js";
 import type { RepoFacts } from "../detect.js";
 import type { Adapter } from "./index.js";
@@ -92,6 +92,9 @@ export async function runOxlint(args: {
   if (!args.tool) return { findings: [], error: "not installed" };
 
   const tool = args.tool;
+  const completed: StaticFinding[] = [];
+  // One group's file over the output limit does not stop the groups after it.
+  const tooLong: string[] = [];
   try {
     // -c <owned> and --disable-nested-config: no repo config is loaded, at
     // the root or in any folder. A repo's .oxlintrc.json can name JavaScript
@@ -104,28 +107,29 @@ export async function runOxlint(args: {
     // of a group, so a whole-repo file list stays under the argument limit;
     // the findings of every run are merged.
     return await withOwnedConfig(args.scratch.temp, "oxlintrc.json", "{}\n", async (configPath) => {
-      const findings: StaticFinding[] = [];
       for (const [key, files] of oxlintGroups(jsFiles, args.facts)) {
         const flags = key === "" ? [] : key.split(",").map((plugin) => `--${plugin}-plugin`);
-        findings.push(
-          ...(await runInChunks("oxlint", files, OXLINT_TIMEOUT_MS, async (chunk, left) => {
-            const cliArgs = ["-c", configPath, "--disable-nested-config", ...flags, "--format=json", "--", ...chunk];
-            const stdout = await execOxlint(tool, cliArgs, args.repoDir, left);
-            try {
-              return parseOxlintJson(stdout);
-            } catch (err) {
-              const message = err instanceof Error ? err.message : String(err);
-              throw new Error(`parse: ${message.slice(0, 200)}`);
-            }
-          })),
-        );
+        await runInChunks("oxlint", files, OXLINT_TIMEOUT_MS, async (chunk, left) => {
+          const cliArgs = ["-c", configPath, "--disable-nested-config", ...flags, "--format=json", "--", ...chunk];
+          const stdout = await execOxlint(tool, cliArgs, args.repoDir, left);
+          try {
+            return parseOxlintJson(stdout);
+          } catch (err) {
+            const message = err instanceof Error ? err.message : String(err);
+            throw new Error(`parse: ${message.slice(0, 200)}`);
+          }
+        }, completed).catch((err: unknown) => {
+          if (!(err instanceof OutputLimitError)) throw err;
+          tooLong.push(err.message);
+        });
       }
+      if (tooLong.length > 0) throw new Error(tooLong.join("; "));
       const react = jsFiles.filter((p) => oxlintPlugins(p, args.facts).includes("react"));
-      return { findings, error: null, checked: react.length > 0 ? [{ token: OXLINT_EXHAUSTIVE_DEPS, files: react }] : [] };
+      return { findings: completed, error: null, checked: react.length > 0 ? [{ token: OXLINT_EXHAUSTIVE_DEPS, files: react }] : [] };
     });
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
-    return { findings: [], error: message };
+    return { findings: completed, error: message, failed: true };
   }
 }
 
@@ -139,12 +143,11 @@ async function execOxlint(tool: ResolvedTool, cliArgs: string[], cwd: string, ti
   // oxlint exit codes: 0 = no deny-level errors (warnings still
   // possible), 1 = lint errors / max-warnings exceeded, higher =
   // usage error. It writes the JSON object to stdout for both 0
-  // and 1. Prefer stdout whenever present; only a missing binary
-  // or an empty-output failure is fatal.
-  const failed = describeFailure("oxlint", result, OXLINT_TIMEOUT_MS);
-  if (result.failure === "not_found" && failed) throw new Error(failed);
+  // and 1. Prefer stdout whenever present; only a missing binary,
+  // a report cut at the output limit or an empty-output failure is fatal.
+  if (result.failure === "not_found" || result.failure === "overflow") throwIfFailed("oxlint", result, OXLINT_TIMEOUT_MS);
   if (result.stdout.trim()) return result.stdout;
-  if (failed) throw new Error(failed);
+  throwIfFailed("oxlint", result, OXLINT_TIMEOUT_MS);
   if (result.exitCode !== null && result.exitCode !== 0) {
     throw new Error(`oxlint exit ${result.exitCode}: ${stderrTail(result)}`);
   }

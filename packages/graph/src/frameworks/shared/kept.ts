@@ -74,8 +74,9 @@ function marker(run: string): string {
   return `${REDACTED.slice(0, -1)}:${createHash("sha256").update(run, "utf8").digest("hex").slice(0, 8)}]`;
 }
 
-// The text with every key-shaped run replaced by its marker.
-function scrub(s: string): string {
+// The text with every key-shaped run, or only those in `only`, replaced by its marker.
+function scrub(s: string, only?: ReadonlySet<string>): string {
+  if (only?.size === 0) return s;
   let out = "";
   let i = 0;
   while (i < s.length) {
@@ -87,7 +88,7 @@ function scrub(s: string): string {
     let j = i;
     while (j < s.length && isTokenChar(s.charCodeAt(j))) j++;
     const run = s.slice(i, j);
-    out += keyShaped(run) ? marker(run) : run;
+    out += (only ? only.has(run) : keyShaped(run)) ? marker(run) : run;
     i = j;
   }
   return out;
@@ -137,9 +138,27 @@ export function redactedWhole(s: string): string {
 
 // A name of the repository (a file path, a template's name under its
 // folder) in the form a kept string has, so the two compare: equal exactly
-// when the kept string was kept from this name.
-export function keptName(s: string): string {
-  return scrub(s);
+// when the kept string was kept from this name. With `only`, just the runs
+// it holds are replaced.
+export function keptName(s: string, only?: ReadonlySet<string>): string {
+  return scrub(s, only);
+}
+
+// The key-shaped runs of a text written on the lines `at` accepts.
+export function keysAt(text: string, at: (line: number) => boolean): Set<string> {
+  const keys = new Set<string>();
+  let line = 1;
+  for (let i = 0; i < text.length; i++) {
+    const c = text.charCodeAt(i);
+    if (c === 10) line++;
+    if (!isTokenChar(c)) continue;
+    let j = i;
+    while (j < text.length && isTokenChar(text.charCodeAt(j))) j++;
+    const run = text.slice(i, j);
+    if (keyShaped(run) && at(line)) keys.add(run);
+    i = j - 1;
+  }
+  return keys;
 }
 
 // A value assembled from kept pieces, such as a route path a concatenation

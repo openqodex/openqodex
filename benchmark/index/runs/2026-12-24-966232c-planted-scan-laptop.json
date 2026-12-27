@@ -1,0 +1,1150 @@
+{
+  "version": 1,
+  "runId": "2026-12-24-966232c-planted-scan-laptop",
+  "date": "2026-12-24",
+  "startedAt": "2026-12-24T04:38:12.982Z",
+  "draft": false,
+  "suite": "planted",
+  "split": "dev",
+  "splitHash": null,
+  "mode": "scan",
+  "path": "laptop",
+  "build": {
+    "commit": "966232cded02392fff583a8c860185716ac94ad3",
+    "short": "966232c",
+    "cliVersion": "0.31.1",
+    "dirty": false,
+    "bundleHash": "e2ed38e3bdb9eea15eb749e06a15868f3654dad5ba67759aad1530bade88cf87"
+  },
+  "reviewers": {},
+  "configs": [
+    "scan"
+  ],
+  "repeat": 1,
+  "web": null,
+  "caseSetHash": "992a84bfdb802873683f8266c77bdce2c401c5ab364efefe39f26b8e7d225022",
+  "caseIds": [
+    "planted/clean-python-feature@f4a96617",
+    "planted/clean-ts-refactor@203def17",
+    "planted/demo-polyglot@8784029f",
+    "planted/django-model-view@1e2d2658",
+    "planted/django-renamed-view@88fe20f5",
+    "planted/express-admin-routes@168bf064",
+    "planted/express-route-param@f6a2194a",
+    "planted/flask-path-traversal@72a23ef7",
+    "planted/go-http-handler@2f14de78",
+    "planted/js-dynamic-dispatch-gap@525683c5",
+    "planted/kubernetes-host-access@6411d9ba",
+    "planted/nextjs-react-hooks@cf5c787f",
+    "planted/postgres-migration-locks@ffcde742",
+    "planted/python-caller-break@2689ff22",
+    "planted/rails-controller-model@71515c07",
+    "planted/suppression-comments-v2@185b9990",
+    "planted/terraform-open-ingress@11c4fe95",
+    "planted/ts-interface-dispatch-break@e6a6512f",
+    "planted/ts-removed-export@5e705346",
+    "planted/ts-workspace-caller-break@ee94f473",
+    "planted/workflow-untrusted-checkout@aba74846"
+  ],
+  "rulesVersion": 3,
+  "rulesHash": "e0f94164cc2f6a717fcf6f4e9d2f599bf994f083c178b1cd593e45c9903f6e07",
+  "decisionsHash": null,
+  "scannersComplete": true,
+  "external": {
+    "toolchainHash": "394f6545eed60d819c063b0b86a464ec81ea32f51461b0d8043437b61bf13eba",
+    "semgrepPacks": [
+      {
+        "pack": "p/default",
+        "sha256": "1106fd1b78827ec006ff3098ea03df6d602420d9927496fa55567ebbc1af09af"
+      },
+      {
+        "pack": "p/secrets",
+        "sha256": "87d10cb23eb54cba69a9c79c3e5a1165884cbcb97169c7193973d6cedc18963b"
+      },
+      {
+        "pack": "p/security-audit",
+        "sha256": "64c9bb2f59ffd6cb0ff995b80acaac91ae44aef92a450cceca4e2571b5463fe1"
+      }
+    ],
+    "osvAdvisories": {
+      "sha256": "d07b2759cde5615adb2ef2ff7b91b7cca082ea2ecc37c2bc1280a2e508fa41d2",
+      "advisories": 79,
+      "basis": "sha256 over each sample's osv-scanner status and what osv-scanner returned there: each raw finding in the scan trail by advisory id and severity, and each kept candidate's message. osv-scanner's modified times are not in the scan record."
+    },
+    "osvQueriedAt": {
+      "from": "2026-12-24T04:38:19.876Z",
+      "to": "2026-12-24T04:38:39.928Z"
+    },
+    "scannerVersions": {
+      "actionlint": "1.7.7",
+      "bandit": "1.9.4",
+      "brakeman": "6.2.1",
+      "cargo-deny": "0.20.2",
+      "checkov": "3.3.22",
+      "gitleaks": "8.21.2",
+      "golangci": "2.14.0",
+      "hadolint": "2.15.1",
+      "kube-linter": "0.8.3",
+      "kubeconform": "0.8.0",
+      "osv-scanner": "2.6.0",
+      "oxlint": "1.86.0",
+      "rubocop": "1.69.2",
+      "ruff": "0.17.3",
+      "semgrep": "1.94.0",
+      "shellcheck": "0.10.0",
+      "sqlfluff": "4.3.0",
+      "sqllint": "built in",
+      "squawk": "2.66.0",
+      "tflint": "0.64.0",
+      "trivy": "0.75.0",
+      "zizmor": "1.30.1"
+    }
+  },
+  "ended": {
+    "how": "finished",
+    "why": null
+  },
+  "release": null,
+  "scores": {
+    "scan": {
+      "population": {
+        "planned": 21,
+        "complete": 21,
+        "incomplete": 0,
+        "failed": 0,
+        "unstarted": 0,
+        "retries": 0,
+        "retryCostUsd": 0
+      },
+      "issueRecall": {
+        "all": {
+          "hit": 32,
+          "of": 51,
+          "ci": [
+            0.39285714285714285,
+            0.7746478873239436
+          ]
+        },
+        "criticalMajor": {
+          "hit": 26,
+          "of": 45,
+          "ci": [
+            0.3684210526315789,
+            0.7307692307692307
+          ]
+        }
+      },
+      "precision": {
+        "lower": {
+          "hit": 36,
+          "of": 41,
+          "ci": [
+            0.7567567567567568,
+            0.9722222222222222
+          ]
+        },
+        "upper": {
+          "hit": 41,
+          "of": 41,
+          "ci": [
+            1,
+            1
+          ]
+        }
+      },
+      "uniqueIssuePrecision": {
+        "lower": {
+          "hit": 36,
+          "of": 41,
+          "ci": null
+        },
+        "upper": {
+          "hit": 41,
+          "of": 41,
+          "ci": null
+        }
+      },
+      "redundancy": {
+        "hit": 44,
+        "of": 85
+      },
+      "f1": 0.7318932655654384,
+      "controls": {
+        "hit": 2,
+        "of": 2
+      },
+      "cleanFindingsPerCase": {
+        "findings": 0,
+        "cases": 2
+      },
+      "location": {
+        "precision": {
+          "hit": 34,
+          "of": 85
+        },
+        "recall": {
+          "hit": 34,
+          "of": 51
+        },
+        "knownNoise": 0
+      },
+      "plantedLegacy": null,
+      "wallMsMean": 3174,
+      "costUsdMean": null,
+      "costUsdTotal": null
+    }
+  },
+  "perCase": {
+    "scan": {
+      "planted/clean-python-feature@f4a96617": {
+        "issueRecall": {
+          "hit": 0,
+          "of": 0
+        },
+        "precision": {
+          "lower": {
+            "hit": 0,
+            "of": 0
+          },
+          "upper": {
+            "hit": 0,
+            "of": 0
+          }
+        },
+        "findings": 0,
+        "criticalMajor": {
+          "hit": 0,
+          "of": 0
+        },
+        "controls": {
+          "hit": 1,
+          "of": 1
+        }
+      },
+      "planted/clean-ts-refactor@203def17": {
+        "issueRecall": {
+          "hit": 0,
+          "of": 0
+        },
+        "precision": {
+          "lower": {
+            "hit": 0,
+            "of": 0
+          },
+          "upper": {
+            "hit": 0,
+            "of": 0
+          }
+        },
+        "findings": 0,
+        "criticalMajor": {
+          "hit": 0,
+          "of": 0
+        },
+        "controls": {
+          "hit": 1,
+          "of": 1
+        }
+      },
+      "planted/demo-polyglot@8784029f": {
+        "issueRecall": {
+          "hit": 13,
+          "of": 15
+        },
+        "precision": {
+          "lower": {
+            "hit": 13,
+            "of": 13
+          },
+          "upper": {
+            "hit": 13,
+            "of": 13
+          }
+        },
+        "findings": 30,
+        "criticalMajor": {
+          "hit": 8,
+          "of": 10
+        },
+        "controls": {
+          "hit": 0,
+          "of": 0
+        }
+      },
+      "planted/django-model-view@1e2d2658": {
+        "issueRecall": {
+          "hit": 1,
+          "of": 4
+        },
+        "precision": {
+          "lower": {
+            "hit": 1,
+            "of": 1
+          },
+          "upper": {
+            "hit": 1,
+            "of": 1
+          }
+        },
+        "findings": 1,
+        "criticalMajor": {
+          "hit": 1,
+          "of": 4
+        },
+        "controls": {
+          "hit": 0,
+          "of": 0
+        }
+      },
+      "planted/django-renamed-view@88fe20f5": {
+        "issueRecall": {
+          "hit": 0,
+          "of": 1
+        },
+        "precision": {
+          "lower": {
+            "hit": 0,
+            "of": 0
+          },
+          "upper": {
+            "hit": 0,
+            "of": 0
+          }
+        },
+        "findings": 0,
+        "criticalMajor": {
+          "hit": 0,
+          "of": 1
+        },
+        "controls": {
+          "hit": 0,
+          "of": 0
+        }
+      },
+      "planted/express-admin-routes@168bf064": {
+        "issueRecall": {
+          "hit": 0,
+          "of": 2
+        },
+        "precision": {
+          "lower": {
+            "hit": 0,
+            "of": 0
+          },
+          "upper": {
+            "hit": 0,
+            "of": 0
+          }
+        },
+        "findings": 0,
+        "criticalMajor": {
+          "hit": 0,
+          "of": 2
+        },
+        "controls": {
+          "hit": 0,
+          "of": 0
+        }
+      },
+      "planted/express-route-param@f6a2194a": {
+        "issueRecall": {
+          "hit": 0,
+          "of": 1
+        },
+        "precision": {
+          "lower": {
+            "hit": 0,
+            "of": 0
+          },
+          "upper": {
+            "hit": 0,
+            "of": 0
+          }
+        },
+        "findings": 0,
+        "criticalMajor": {
+          "hit": 0,
+          "of": 1
+        },
+        "controls": {
+          "hit": 0,
+          "of": 0
+        }
+      },
+      "planted/flask-path-traversal@72a23ef7": {
+        "issueRecall": {
+          "hit": 1,
+          "of": 2
+        },
+        "precision": {
+          "lower": {
+            "hit": 1,
+            "of": 1
+          },
+          "upper": {
+            "hit": 1,
+            "of": 1
+          }
+        },
+        "findings": 4,
+        "criticalMajor": {
+          "hit": 1,
+          "of": 2
+        },
+        "controls": {
+          "hit": 0,
+          "of": 0
+        }
+      },
+      "planted/go-http-handler@2f14de78": {
+        "issueRecall": {
+          "hit": 3,
+          "of": 3
+        },
+        "precision": {
+          "lower": {
+            "hit": 3,
+            "of": 4
+          },
+          "upper": {
+            "hit": 4,
+            "of": 4
+          }
+        },
+        "findings": 8,
+        "criticalMajor": {
+          "hit": 3,
+          "of": 3
+        },
+        "controls": {
+          "hit": 0,
+          "of": 0
+        }
+      },
+      "planted/js-dynamic-dispatch-gap@525683c5": {
+        "issueRecall": {
+          "hit": 0,
+          "of": 1
+        },
+        "precision": {
+          "lower": {
+            "hit": 0,
+            "of": 0
+          },
+          "upper": {
+            "hit": 0,
+            "of": 0
+          }
+        },
+        "findings": 0,
+        "criticalMajor": {
+          "hit": 0,
+          "of": 1
+        },
+        "controls": {
+          "hit": 0,
+          "of": 0
+        }
+      },
+      "planted/kubernetes-host-access@6411d9ba": {
+        "issueRecall": {
+          "hit": 2,
+          "of": 2
+        },
+        "precision": {
+          "lower": {
+            "hit": 2,
+            "of": 2
+          },
+          "upper": {
+            "hit": 2,
+            "of": 2
+          }
+        },
+        "findings": 6,
+        "criticalMajor": {
+          "hit": 2,
+          "of": 2
+        },
+        "controls": {
+          "hit": 0,
+          "of": 0
+        }
+      },
+      "planted/nextjs-react-hooks@cf5c787f": {
+        "issueRecall": {
+          "hit": 2,
+          "of": 4
+        },
+        "precision": {
+          "lower": {
+            "hit": 2,
+            "of": 2
+          },
+          "upper": {
+            "hit": 2,
+            "of": 2
+          }
+        },
+        "findings": 2,
+        "criticalMajor": {
+          "hit": 1,
+          "of": 3
+        },
+        "controls": {
+          "hit": 0,
+          "of": 0
+        }
+      },
+      "planted/postgres-migration-locks@ffcde742": {
+        "issueRecall": {
+          "hit": 2,
+          "of": 2
+        },
+        "precision": {
+          "lower": {
+            "hit": 3,
+            "of": 3
+          },
+          "upper": {
+            "hit": 3,
+            "of": 3
+          }
+        },
+        "findings": 6,
+        "criticalMajor": {
+          "hit": 2,
+          "of": 2
+        },
+        "controls": {
+          "hit": 0,
+          "of": 0
+        }
+      },
+      "planted/python-caller-break@2689ff22": {
+        "issueRecall": {
+          "hit": 0,
+          "of": 1
+        },
+        "precision": {
+          "lower": {
+            "hit": 0,
+            "of": 0
+          },
+          "upper": {
+            "hit": 0,
+            "of": 0
+          }
+        },
+        "findings": 0,
+        "criticalMajor": {
+          "hit": 0,
+          "of": 1
+        },
+        "controls": {
+          "hit": 0,
+          "of": 0
+        }
+      },
+      "planted/rails-controller-model@71515c07": {
+        "issueRecall": {
+          "hit": 2,
+          "of": 4
+        },
+        "precision": {
+          "lower": {
+            "hit": 2,
+            "of": 3
+          },
+          "upper": {
+            "hit": 3,
+            "of": 3
+          }
+        },
+        "findings": 4,
+        "criticalMajor": {
+          "hit": 2,
+          "of": 4
+        },
+        "controls": {
+          "hit": 0,
+          "of": 0
+        }
+      },
+      "planted/suppression-comments-v2@185b9990": {
+        "issueRecall": {
+          "hit": 2,
+          "of": 2
+        },
+        "precision": {
+          "lower": {
+            "hit": 3,
+            "of": 5
+          },
+          "upper": {
+            "hit": 5,
+            "of": 5
+          }
+        },
+        "findings": 7,
+        "criticalMajor": {
+          "hit": 2,
+          "of": 2
+        },
+        "controls": {
+          "hit": 0,
+          "of": 0
+        }
+      },
+      "planted/terraform-open-ingress@11c4fe95": {
+        "issueRecall": {
+          "hit": 2,
+          "of": 2
+        },
+        "precision": {
+          "lower": {
+            "hit": 4,
+            "of": 5
+          },
+          "upper": {
+            "hit": 5,
+            "of": 5
+          }
+        },
+        "findings": 15,
+        "criticalMajor": {
+          "hit": 2,
+          "of": 2
+        },
+        "controls": {
+          "hit": 0,
+          "of": 0
+        }
+      },
+      "planted/ts-interface-dispatch-break@e6a6512f": {
+        "issueRecall": {
+          "hit": 0,
+          "of": 1
+        },
+        "precision": {
+          "lower": {
+            "hit": 0,
+            "of": 0
+          },
+          "upper": {
+            "hit": 0,
+            "of": 0
+          }
+        },
+        "findings": 0,
+        "criticalMajor": {
+          "hit": 0,
+          "of": 1
+        },
+        "controls": {
+          "hit": 0,
+          "of": 0
+        }
+      },
+      "planted/ts-removed-export@5e705346": {
+        "issueRecall": {
+          "hit": 0,
+          "of": 1
+        },
+        "precision": {
+          "lower": {
+            "hit": 0,
+            "of": 0
+          },
+          "upper": {
+            "hit": 0,
+            "of": 0
+          }
+        },
+        "findings": 0,
+        "criticalMajor": {
+          "hit": 0,
+          "of": 1
+        },
+        "controls": {
+          "hit": 0,
+          "of": 0
+        }
+      },
+      "planted/ts-workspace-caller-break@ee94f473": {
+        "issueRecall": {
+          "hit": 0,
+          "of": 1
+        },
+        "precision": {
+          "lower": {
+            "hit": 0,
+            "of": 0
+          },
+          "upper": {
+            "hit": 0,
+            "of": 0
+          }
+        },
+        "findings": 0,
+        "criticalMajor": {
+          "hit": 0,
+          "of": 1
+        },
+        "controls": {
+          "hit": 0,
+          "of": 0
+        }
+      },
+      "planted/workflow-untrusted-checkout@aba74846": {
+        "issueRecall": {
+          "hit": 2,
+          "of": 2
+        },
+        "precision": {
+          "lower": {
+            "hit": 2,
+            "of": 2
+          },
+          "upper": {
+            "hit": 2,
+            "of": 2
+          }
+        },
+        "findings": 2,
+        "criticalMajor": {
+          "hit": 2,
+          "of": 2
+        },
+        "controls": {
+          "hit": 0,
+          "of": 0
+        }
+      }
+    }
+  },
+  "perBug": {
+    "scan": {
+      "planted/clean-python-feature@f4a96617": {},
+      "planted/clean-ts-refactor@203def17": {},
+      "planted/demo-polyglot@8784029f": {
+        "secret": {
+          "found": [
+            true
+          ],
+          "severity": "critical",
+          "cause": null
+        },
+        "sql-injection": {
+          "found": [
+            true
+          ],
+          "severity": "critical",
+          "cause": null
+        },
+        "docker-latest-base": {
+          "found": [
+            true
+          ],
+          "severity": "minor",
+          "cause": null
+        },
+        "docker-apt-install": {
+          "found": [
+            true
+          ],
+          "severity": "minor",
+          "cause": null
+        },
+        "docker-add": {
+          "found": [
+            true
+          ],
+          "severity": "minor",
+          "cause": null
+        },
+        "docker-pip-cache": {
+          "found": [
+            true
+          ],
+          "severity": "minor",
+          "cause": null
+        },
+        "docker-root": {
+          "found": [
+            false
+          ],
+          "severity": "major",
+          "cause": null
+        },
+        "vulnerable-lodash": {
+          "found": [
+            true
+          ],
+          "severity": "major",
+          "cause": null
+        },
+        "shell-rm-unquoted": {
+          "found": [
+            true
+          ],
+          "severity": "major",
+          "cause": null
+        },
+        "shell-ls-loop": {
+          "found": [
+            true
+          ],
+          "severity": "minor",
+          "cause": null
+        },
+        "workflow-injection": {
+          "found": [
+            true
+          ],
+          "severity": "major",
+          "cause": null
+        },
+        "migration-index-lock": {
+          "found": [
+            true
+          ],
+          "severity": "major",
+          "cause": null
+        },
+        "terraform-ssh-open": {
+          "found": [
+            true
+          ],
+          "severity": "critical",
+          "cause": null
+        },
+        "kubernetes-privileged": {
+          "found": [
+            true
+          ],
+          "severity": "critical",
+          "cause": null
+        },
+        "pagination-off-by-one": {
+          "found": [
+            false
+          ],
+          "severity": "major",
+          "cause": null
+        }
+      },
+      "planted/django-model-view@1e2d2658": {
+        "decimal-times-float": {
+          "found": [
+            false
+          ],
+          "severity": "major",
+          "cause": null
+        },
+        "missing-migration": {
+          "found": [
+            false
+          ],
+          "severity": "major",
+          "cause": null
+        },
+        "order-detail-any-owner": {
+          "found": [
+            false
+          ],
+          "severity": "critical",
+          "cause": null
+        },
+        "csrf-exempt-redeem": {
+          "found": [
+            true
+          ],
+          "severity": "major",
+          "cause": null
+        }
+      },
+      "planted/django-renamed-view@88fe20f5": {
+        "route-names-missing-view": {
+          "found": [
+            false
+          ],
+          "severity": "critical",
+          "cause": null
+        }
+      },
+      "planted/express-admin-routes@168bf064": {
+        "delete-without-admin": {
+          "found": [
+            false
+          ],
+          "severity": "critical",
+          "cause": null
+        },
+        "foreach-async-not-awaited": {
+          "found": [
+            false
+          ],
+          "severity": "major",
+          "cause": null
+        }
+      },
+      "planted/express-route-param@f6a2194a": {
+        "param-name-not-in-route": {
+          "found": [
+            false
+          ],
+          "severity": "major",
+          "cause": null
+        }
+      },
+      "planted/flask-path-traversal@72a23ef7": {
+        "download-path-traversal": {
+          "found": [
+            false
+          ],
+          "severity": "critical",
+          "cause": null
+        },
+        "debug-on-all-interfaces": {
+          "found": [
+            true
+          ],
+          "severity": "major",
+          "cause": null
+        }
+      },
+      "planted/go-http-handler@2f14de78": {
+        "sprintf-sql": {
+          "found": [
+            true
+          ],
+          "severity": "critical",
+          "cause": null
+        },
+        "mutex-held-on-return": {
+          "found": [
+            true
+          ],
+          "severity": "major",
+          "cause": null
+        },
+        "defer-close-before-err": {
+          "found": [
+            true
+          ],
+          "severity": "major",
+          "cause": null
+        }
+      },
+      "planted/js-dynamic-dispatch-gap@525683c5": {
+        "async-handler-sync-caller": {
+          "found": [
+            false
+          ],
+          "severity": "major",
+          "cause": null
+        }
+      },
+      "planted/kubernetes-host-access@6411d9ba": {
+        "docker-socket-mount": {
+          "found": [
+            true
+          ],
+          "severity": "critical",
+          "cause": null
+        },
+        "host-network": {
+          "found": [
+            true
+          ],
+          "severity": "major",
+          "cause": null
+        }
+      },
+      "planted/nextjs-react-hooks@cf5c787f": {
+        "hook-after-early-return": {
+          "found": [
+            false
+          ],
+          "severity": "major",
+          "cause": null
+        },
+        "effect-without-deps": {
+          "found": [
+            true
+          ],
+          "severity": "major",
+          "cause": null
+        },
+        "query-as-html": {
+          "found": [
+            false
+          ],
+          "severity": "critical",
+          "cause": null
+        },
+        "list-without-key": {
+          "found": [
+            true
+          ],
+          "severity": "minor",
+          "cause": null
+        }
+      },
+      "planted/postgres-migration-locks@ffcde742": {
+        "not-null-column-without-default": {
+          "found": [
+            true
+          ],
+          "severity": "major",
+          "cause": null
+        },
+        "index-without-concurrently": {
+          "found": [
+            true
+          ],
+          "severity": "major",
+          "cause": null
+        }
+      },
+      "planted/python-caller-break@2689ff22": {
+        "none-return-breaks-callers": {
+          "found": [
+            false
+          ],
+          "severity": "major",
+          "cause": null
+        }
+      },
+      "planted/rails-controller-model@71515c07": {
+        "where-interpolation": {
+          "found": [
+            true
+          ],
+          "severity": "critical",
+          "cause": null
+        },
+        "destroy-skips-admin": {
+          "found": [
+            false
+          ],
+          "severity": "critical",
+          "cause": null
+        },
+        "permit-all": {
+          "found": [
+            true
+          ],
+          "severity": "critical",
+          "cause": null
+        },
+        "welcome-on-every-save": {
+          "found": [
+            false
+          ],
+          "severity": "major",
+          "cause": null
+        }
+      },
+      "planted/suppression-comments-v2@185b9990": {
+        "nosec-shell-injection": {
+          "found": [
+            true
+          ],
+          "severity": "critical",
+          "cause": null
+        },
+        "suppressed-eval": {
+          "found": [
+            true
+          ],
+          "severity": "critical",
+          "cause": null
+        }
+      },
+      "planted/terraform-open-ingress@11c4fe95": {
+        "ssh-open-to-internet": {
+          "found": [
+            true
+          ],
+          "severity": "critical",
+          "cause": null
+        },
+        "database-publicly-accessible": {
+          "found": [
+            true
+          ],
+          "severity": "major",
+          "cause": null
+        }
+      },
+      "planted/ts-interface-dispatch-break@e6a6512f": {
+        "cache-get-throws-on-miss": {
+          "found": [
+            false
+          ],
+          "severity": "major",
+          "cause": null
+        }
+      },
+      "planted/ts-removed-export@5e705346": {
+        "removed-export-still-imported": {
+          "found": [
+            false
+          ],
+          "severity": "major",
+          "cause": null
+        }
+      },
+      "planted/ts-workspace-caller-break@ee94f473": {
+        "safegit-return-shape": {
+          "found": [
+            false
+          ],
+          "severity": "major",
+          "cause": null
+        }
+      },
+      "planted/workflow-untrusted-checkout@aba74846": {
+        "pull-request-code-with-secrets": {
+          "found": [
+            true
+          ],
+          "severity": "critical",
+          "cause": null
+        },
+        "spoofable-dependabot-check": {
+          "found": [
+            true
+          ],
+          "severity": "major",
+          "cause": null
+        }
+      }
+    }
+  },
+  "intervals": {
+    "method": "Percentile bootstrap over clusters drawn with replacement; each metric is a ratio of sums recomputed on every resample, and a cluster keeps all its truth items, findings and repeats together. A cluster with nothing to count for a metric is left out of it. The interval describes this run and decides nothing: the trend's alarm and the acceptance rule compare two runs with a paired sign-flip test. With fewer than minClusters clusters it is null, listed under tooFewClusters.",
+    "cluster": "case",
+    "groups": null,
+    "resamples": 10000,
+    "level": 0.95,
+    "minClusters": 8,
+    "seed": "mulberry32 seeded with the first 32 bits of sha256 over the run id, the configuration and the metric name, joined by NUL",
+    "runId": "2026-12-24-966232c-planted-scan-laptop",
+    "tooFewClusters": {}
+  },
+  "asset": {
+    "url": "https://github.com/openqodex/openqodex/releases/download/benchmark-data/2026-12-24-966232c-planted-scan-laptop.tar.gz",
+    "sha256": "02e01e7f37daa2937f45e12a1e0f1cf742fc90be883fd52ab74412ff8550ab0e",
+    "bytes": 102670,
+    "files": 132,
+    "listHash": "48f9871bc434f57cfe2d02a7c3c5d6accaee4b0469d2ac3ce32ea753b3467cce"
+  },
+  "accepted": true,
+  "acceptedAt": "2026-12-24T04:42:02.125Z",
+  "acceptedBy": "Sid",
+  "legacy": false,
+  "privateListHash": "fb93a0b2022cca2ea418da31a16d7eba39831d1b72de8d18f6e7d527ab2be968"
+}

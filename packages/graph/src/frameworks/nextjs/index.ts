@@ -12,7 +12,8 @@ import { analyse, PLUGIN, RULE_VERSION } from "./resolve.js";
 // 4: every kept string follows the one rule of shared/kept.ts.
 // 5: a tagged template with type arguments and a cast to an import type with an array suffix are read, not a region the parser could not read.
 // 6: a gap of a middleware's matcher names the middleware, and floors only its callers.
-export const VERSION = 6;
+// 7: an object with an entry the shared reader does not read (a spread, a computed key) says so.
+export const VERSION = 7;
 const SUPPORTED = "Next.js 13.4 to 15";
 
 const app = "nextjs-app";

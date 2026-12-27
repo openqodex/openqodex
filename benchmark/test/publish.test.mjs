@@ -23,6 +23,8 @@
 //    a missing/conflicting harness, registry mismatch, registry failure,
 //    file: tarball, or dev-split package run writes files before refusing,
 //    or recordBoard drops package pointer fields on a board refresh.
+// 10. A board refresh rewrites an entry a comparison record pins by the hash
+//    of its bytes, so the record a person signed stops validating.
 import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -30,7 +32,7 @@ import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { casesRoot, generatedValue, repoRoot } from "../lib/cases.mjs";
-import { acceptedProblems, acceptedRecord, boardHash, groupKeys, hashFolder } from "../lib/index.mjs";
+import { acceptedProblems, acceptedRecord, boardHash, groupKeys, hashFolder, sha256 } from "../lib/index.mjs";
 import { specCopy } from "../lib/suites.mjs";
 import { packageRun, publishRun } from "../publish-run.mjs";
 import { extractAsset } from "../fetch-run.mjs";
@@ -380,6 +382,23 @@ it("does not drop board numbers when publishing or change other entry fields whe
   const pointer = JSON.parse(readFileSync(join(index, "accepted.json"), "utf8"));
   expect(boardHash(refreshed.entry)).toMatch(/^[0-9a-f]{64}$/);
   expect(pointer).toMatchObject({ ...record, boardHash: boardHash(refreshed.entry), groups: { group: { ...record, boardHash: boardHash(refreshed.entry) } } });
+});
+
+it("refuses a board refresh that would change an entry a comparison record pins, and writes nothing", async () => {
+  const { folder } = boardRun();
+  const index = tempDir("oq-board-index-");
+  const options = { runs: join(index, "runs"), out: tempDir("oq-board-asset-"), env: { OPENQODEX_BENCH_MODEL_ENV: join(index, "missing") } };
+  const { entry, written } = await publishRun(folder, { ...options, dryRun: true, writeIndex: true });
+  const pin = () => write(join(index, "comparisons/compare-fixture.json"), JSON.stringify({ version: 1, release: "compare-fixture", runs: [{ runId: entry.runId, sha256: sha256(readFileSync(written)) }], acceptance: { person: "Sid", date: "2026-11-08", hash: "f".repeat(64) } }));
+  // A refresh that changes no byte breaks no record.
+  pin();
+  await noUpload(() => publishRun(folder, { ...options, writeIndex: true }));
+  const { outside: _, ...bare } = entry;
+  const before = `${JSON.stringify(bare, null, 2)}\n`;
+  writeFileSync(written, before);
+  pin();
+  await expect(noUpload(() => publishRun(folder, { ...options, writeIndex: true }))).rejects.toThrow(/^refused: .*comparisons\/compare-fixture\.json/);
+  expect(readFileSync(written, "utf8")).toBe(before);
 });
 
 it("refuses board numbers edited by hand in score.json, at publish and at refresh", async () => {

@@ -19,7 +19,7 @@ import type {
   ScannerSeverity as StaticFindingSeverity,
   StaticFinding,
 } from "@openqodex/core";
-import { describeFailure, execTool, runInChunks, stderrTail } from "../exec.js";
+import { execTool, runInChunks, stderrTail, throwIfFailed } from "../exec.js";
 import { safeFileArgs } from "../safe-args.js";
 import type { Adapter } from "./index.js";
 import { suchAs } from "./words.js";
@@ -52,6 +52,7 @@ export async function runActionlint(args: {
   // One process per chunk of files, so a whole-repo file list stays under
   // the argument limit; the findings of every chunk are merged.
   const tool = args.tool;
+  const completed: StaticFinding[] = [];
   try {
     const findings = await runInChunks("actionlint", workflows, ACTIONLINT_TIMEOUT_MS, async (chunk, left) => {
       const stdout = await execActionlint(tool, cliArgs(chunk), args.repoDir, left);
@@ -61,11 +62,11 @@ export async function runActionlint(args: {
         const message = err instanceof Error ? err.message : String(err);
         throw new Error(`parse: ${message.slice(0, 200)}`);
       }
-    });
+    }, completed);
     return { findings, error: null };
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
-    return { findings: [], error: message };
+    return { findings: completed, error: message, failed: true };
   }
 }
 
@@ -78,8 +79,7 @@ async function execActionlint(tool: ResolvedTool, cliArgs: string[], cwd: string
   });
   // actionlint exit codes: 0 = no problems, 1 = problems found,
   // 2 = command-line / fatal error. We want stdout for 0 and 1.
-  const failed = describeFailure("actionlint", result, ACTIONLINT_TIMEOUT_MS);
-  if (failed) throw new Error(failed);
+  throwIfFailed("actionlint", result, ACTIONLINT_TIMEOUT_MS);
   if (result.exitCode !== null && result.exitCode >= 2) {
     throw new Error(`actionlint exit ${result.exitCode}: ${stderrTail(result)}`);
   }

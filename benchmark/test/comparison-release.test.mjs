@@ -5,8 +5,9 @@
 // 4. A release uses a suite or split outside its accepted pins.
 // 5. Truth is read before access is logged, or after logging fails.
 // 6. A pinned local build is described as an npm package.
-// 7. Runtime admission dirties the checkout and refuses an unchanged
-//    resume or a later suite, or changes the tracked access log.
+// 7. Runtime admission makes the checkout look dirty and refuses an
+//    unchanged resume or a later suite, or leaves no line in the
+//    repository's access log (issues 478 and 480).
 // 8. An admitted scanner-only run loses permission to materialise test cases.
 // 9. The runner reads truth or logs access before refusing a changed build.
 // 10. A signed comparison release pins an entry that differs from HEAD.
@@ -168,7 +169,7 @@ it("refuses an unaccepted comparison record", async () => {
   const f = fixture({ accepted: false });
   expect(() => selectCases(f.options)).toThrow(/not accepted/);
   await expect(releaseGate(f.manifest, { root: f.root })).rejects.toThrow(/not accepted/);
-  expect(existsSync(f.log)).toBe(false);
+  expect(readFileSync(f.trackedLog, "utf8")).toBe("");
 });
 it("refuses a comparison record that has not been committed", () => {
   const f = fixture({ committed: false });
@@ -198,7 +199,7 @@ it("refuses a suite or split outside the accepted pins", async () => {
 });
 it("logs accepted pinned access before truth can be read", async () => {
   const f = fixture(); const cases = selectCases(f.options);
-  const access = read(f.log);
+  const access = read(f.trackedLog);
   expect(access).toMatchObject({ suite: "aacr", purpose: "release-run", release: "test-release", runId: "test-run", caseCount: cases.length, comparisonHash: f.record.acceptance.hash, build: `local build ${f.build.commit}` });
   // No raw truth is installed: the read fails after admission was logged.
   expect(() => truthOf(cases[0], { cache: join(f.repo, "empty-cache") })).toThrow(/not in the cache/);
@@ -212,14 +213,13 @@ it("refuses access when its log cannot be written", () => {
   const f = fixture();
   expect(() => selectCases({ ...f.options, accessLog: f.file + "/blocked" })).toThrow(/access log/);
 });
-it("keeps admission outside the checkout so unchanged resumes and later suites are admitted", () => {
+it("logs every admission in the repository's access log, and still admits unchanged resumes and later suites", () => {
   const f = fixture();
   const first = selectCases(f.options);
-  expect(git(f.repo, "status", "--porcelain").trim()).toBe("");
-  expect(readFileSync(f.trackedLog, "utf8")).toBe("");
   expect(selectCases({ ...f.options, runId: "next-run" })).toEqual(first);
   expect(selectCases(f.options)).toEqual(first);
-  expect(readFileSync(f.log, "utf8").trim().split("\n").map((line) => JSON.parse(line).runId)).toEqual(["test-run", "next-run", "test-run"]);
+  expect(existsSync(f.log), "an admission was logged in the bench cache").toBe(false);
+  expect(readFileSync(f.trackedLog, "utf8").trim().split("\n").map((line) => JSON.parse(line).runId)).toEqual(["test-run", "next-run", "test-run"]);
 });
 it("passes admitted held-out permission through a real scanner-only release run, and leaves no temp folder behind", () => {
   const f = fixture({ runner: true });
@@ -231,7 +231,9 @@ it("passes admitted held-out permission through a real scanner-only release run,
   expect(readdirSync(temp).filter((n) => n.startsWith("oq-bench-run-")), "a real suite's scan removes its case copies when it ends").toEqual([]);
   expect(read(join(out, "samples/fixture__widget-1/scan/1/sample.json"))).toMatchObject({ status: "complete" });
   expect(read(join(out, "manifest.json"))).toMatchObject({ release: "test-release", split: "test", mode: "scan" });
-  expect(git(f.repo, "status", "--porcelain").trim()).toBe("");
+  // The run named no --purpose, and its access is in the repository's log all the same.
+  expect(read(f.trackedLog), "the run left no line in the repository's access log").toMatchObject({ runId: "scan", suite: "aacr", purpose: "release-run", release: "test-release" });
+  expect(git(f.repo, "status", "--porcelain").trim(), "the run changed more than its access log").toBe("M benchmark/index/heldout-access.jsonl");
 });
 it("refuses a changed release build before the runner logs admission or reads uncached truth", () => {
   const f = fixture({ runner: true });

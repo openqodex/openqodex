@@ -22,7 +22,7 @@ import type {
   ScannerSeverity as StaticFindingSeverity,
   StaticFinding,
 } from "@openqodex/core";
-import { describeFailure, execTool, runInChunks, stderrTail } from "../exec.js";
+import { execTool, runInChunks, stderrTail, throwIfFailed } from "../exec.js";
 import type { RepoFacts } from "../detect.js";
 import type { Adapter } from "./index.js";
 import { withOwnedConfig } from "./owned-config.js";
@@ -82,17 +82,19 @@ export async function runRubocop(args: {
   // One run with the Rails cops for files in a Rails app, one without for
   // the rest.
   const findings: StaticFinding[] = [];
+  const errors = new Set<string>();
   for (const rails of [true, false]) {
     const files = rubyFiles.filter((p) => inRails(p, args.facts) === rails);
     if (files.length === 0) continue;
     const result = await runRubocopOn(tool, args.repoDir, files, ownedConfig(rails), args.scratch.temp);
-    if (result.error !== null) return { findings: [], error: result.error };
     findings.push(...result.findings);
+    if (result.error !== null) errors.add(result.error);
   }
-  return { findings, error: null };
+  return errors.size > 0 ? { findings, error: [...errors].join("; "), failed: true } : { findings, error: null };
 }
 
 async function runRubocopOn(tool: ResolvedTool, repoDir: string, rubyFiles: string[], config: string, tempRoot: string): Promise<AdapterResult> {
+  const completed: StaticFinding[] = [];
   try {
     return await withOwnedConfig(tempRoot, "rubocop.yml", config, async (configPath, configDir) => {
       // rubocop also reads extra command-line arguments from a `.rubocop`
@@ -114,12 +116,12 @@ async function runRubocopOn(tool: ResolvedTool, repoDir: string, rubyFiles: stri
           const message = err instanceof Error ? err.message : String(err);
           throw new Error(`parse: ${message.slice(0, 200)}`);
         }
-      });
+      }, completed);
       return { findings, error: null };
     });
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
-    return { findings: [], error: message };
+    return { findings: completed, error: message, failed: true };
   }
 }
 
@@ -132,8 +134,7 @@ async function execRubocop(tool: ResolvedTool, cliArgs: string[], cwd: string, t
   });
   // RuboCop exit codes: 0 = clean, 1 = offenses found, 2 = error
   // (bad config / args). We want stdout for both 0 and 1.
-  const failed = describeFailure("rubocop", result, RUBOCOP_TIMEOUT_MS);
-  if (failed) throw new Error(failed);
+  throwIfFailed("rubocop", result, RUBOCOP_TIMEOUT_MS);
   if (result.exitCode !== null && result.exitCode >= 2) {
     throw new Error(`rubocop exit ${result.exitCode}: ${stderrTail(result)}`);
   }

@@ -47,8 +47,9 @@ const REPOS: Repo[] = [
           "integration/websockets/src/request.interceptor.ts:7",
           "packages/websockets/exceptions/base-ws-exception-filter.ts:59",
         ],
-        // Both hosts are typed ExecutionContextHost values. Its result imports WsArgumentsHost through @nestjs/common/internal.
-        // The graph does not read the referenced build config's source mapping for that JavaScript entry.
+        // Both hosts are typed ExecutionContextHost values. Its result imports WsArgumentsHost through @nestjs/common/internal,
+        // a JavaScript entry whose source only a referenced build config gives. The graph reads that config since issue 252:
+        // move both to `calls` once a run on this commit finds them.
         gaps: [
           "packages/core/test/helpers/execution-context-host.spec.ts:75",
           "packages/websockets/test/context/ws-context-creator.spec.ts:302",

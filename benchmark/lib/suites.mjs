@@ -61,7 +61,7 @@
 import { createHash } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { benchRoot, buildCase, caseIdFromHash, casesRoot, git, parseCaseId, readCase as readPlantedSpec, readLock } from "./cases.mjs";
+import { benchRoot, buildCase, caseIdFromHash, casesRoot, checkoutDirty, git, parseCaseId, readCase as readPlantedSpec, readLock } from "./cases.mjs";
 import { cacheRoot } from "./licence.mjs";
 import { comparisonRelease } from "./comparison.mjs";
 import { npmRelease } from "./package.mjs";
@@ -666,12 +666,13 @@ const FULL_ID = /^[a-z][a-z0-9-]*\/[^@\s]+@[0-9a-f]{8}$/;
 // split on its accepted comparison's pinned clean local build, or on the
 // published npm package of that release whose record `registryAnswer` (the
 // registry asked again) confirms (lib/package.mjs npmRelease), the same two
-// branches lib/martian-board.mjs releaseGate takes; then it logs access.
+// branches lib/martian-board.mjs releaseGate takes; then it logs access in
+// the repository's index, with a purpose or without one (issue 480).
 // `heldOut` true
 // (run.mjs --materialise-only, which builds and proves cases and reviews
 // none, and logs the access) may select the test split. Throws one error
 // whose lines name every refusal; nothing is fetched or built here.
-export function selectCases({ suite, split = "dev", subset = null, refs = null, root = benchRoot, heldOut = false, release = null, build = null, packageRecord = null, runId = null, by = null, accessLog = join(cacheRoot(), "heldout-access.jsonl"), purpose = null, change = null, registryAnswer = null, seenDiagnostic = false }) {
+export function selectCases({ suite, split = "dev", subset = null, refs = null, root = benchRoot, heldOut = false, release = null, build = null, packageRecord = null, runId = null, by = null, accessLog = join(root, "index/heldout-access.jsonl"), purpose = null, change = null, registryAnswer = null, seenDiagnostic = false }) {
   if (!SUITES[suite]) throw new Error(`no real suite named ${suite}; the real suites are ${Object.keys(SUITES).join(", ")}`);
   if (split !== "dev" && split !== "test") throw new Error(`--split takes dev or test, not ${JSON.stringify(split)}`);
   if (seenDiagnostic) {
@@ -720,7 +721,7 @@ export function selectCases({ suite, split = "dev", subset = null, refs = null, 
   let harness = null;
   if (npm) {
     const repo = git(root, "rev-parse", "--show-toplevel").trim();
-    if (git(repo, "status", "--porcelain").trim() !== "") throw new Error("npm release requires a clean checkout; the tree is dirty");
+    if (checkoutDirty(repo)) throw new Error("npm release requires a clean checkout; the tree is dirty");
     harness = git(repo, "rev-parse", "HEAD").trim();
   }
   const gate = split === "test" && !heldOut ? (packageRecord?.spec === "local" ? comparisonRelease({ release, suite, split, splitHash: s.splitHash, build, package: packageRecord }, { root, admit: true }) : npmRelease(release, packageRecord, registryAnswer)) : null;

@@ -173,6 +173,30 @@ describe("computed-name class methods (issue 360)", () => {
     // Object literal method on line 13 stays no-receiver-type.
     expect(g.unknowns.some((u) => u.line === 13 && u.cause === "no-receiver-type")).toBe(true);
   });
+
+  it("reads no instance field through this in a static computed method", async () => {
+    const root = makeRepo({
+      "package.json": JSON.stringify({ name: "app", private: true }),
+      "src/iter.ts": [
+        "class Row { run() { return 1; } }",
+        "export class A {",
+        "  rows: Row[] = [];",
+        "  first: Row = new Row();",
+        "  [Symbol.iterator]() {",
+        "    for (const r of this.rows) r.run();",
+        "    const { first } = this; const f = this.first; f.run();",
+        "  }",
+        "  static [Symbol.asyncIterator]() {",
+        "    for (const r of this.rows) r.run();",
+        "    const f = this.first; f.run();",
+        "  }",
+        "}",
+      ].join("\n"),
+    });
+    const g = await buildGraph({ repoRoot: root, store: null });
+    const run = [...g.nodes.values()].find((n) => n.name === "run")!;
+    expect(callerLines(g, run.id)).toEqual([6, 7]);
+  });
 });
 
 describe("Go type assertions (issue 406)", () => {

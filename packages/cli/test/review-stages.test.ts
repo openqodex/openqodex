@@ -16,7 +16,6 @@
 //     that cannot load stops the review or lets a receipt through.
 //  5. A one-step review's nitpick observation blocks a push under
 //     block_on_severity: nitpick, or is not in the report.
-import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -84,7 +83,7 @@ function config(yaml: string): void {
 // committed: the change the review and the push hook both measure.
 function change(lines: number): void {
   const remote = tempDir("oq-remote-");
-  spawnSync("git", ["init", "-q", "--bare", remote]);
+  git(remote, "init", "-q", "--bare");
   git(s.repo, "remote", "add", "origin", remote);
   git(s.repo, "push", "-q", "-u", "origin", "main");
   writeFileSync(join(s.repo, "README.md"), Array.from({ length: lines }, (_, i) => `line ${i + 1}`).join("\n") + "\n");

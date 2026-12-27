@@ -1,0 +1,22 @@
+{
+  "guards": "marks the caller list a floor and records the size cut when an oversize file contains a caller of the changed symbol",
+  "build": {
+    "maxFileBytes": 2048
+  },
+  "callers": [
+    {
+      "to": "src/format.ts#formatOrder",
+      "site": "src/api.ts:4",
+      "tier": "certain"
+    }
+  ],
+  "cuts": [
+    {
+      "by": "size",
+      "omitted": 1
+    }
+  ],
+  "floor": {
+    "src/format.ts#formatOrder": true
+  }
+}

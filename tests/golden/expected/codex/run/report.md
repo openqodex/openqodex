@@ -271,7 +271,7 @@ scripts/deploy.sh: 7 brief, 11 brief
 
 <SECONDS>, 7 sessions, 0.01M tokens \(7,000 in, 3,500 out\) \(codex, effort medium\)
 
-Reviewer: codex 0.160.0, effort medium, <SECONDS> s, 7 turns, 0.01M tokens \(7,000 in, 3,500 out\)
+Reviewer: codex 0.160.0, effort medium, <SECONDS> s, 7 runs, 0.01M tokens \(7,000 in, 3,500 out\)
 
 ---
 
