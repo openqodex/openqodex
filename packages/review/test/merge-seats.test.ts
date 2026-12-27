@@ -24,7 +24,8 @@
 // 14. An older issue a seat found is lost, listed twice or counted, or stands
 //     beside the finding another seat made of the same defect.
 // 15. A place of a repeated mistake is lost: only the version of the finding
-//     that gives way names it, and no finding of its own does.
+//     that gives way names it, and no finding of its own does. Or the line
+//     where another seat puts one scanner's candidate is called a repeat.
 import { DEFAULT_CONFIG } from "@openqodex/core";
 import type { Candidate, Report, ReportFinding, Severity } from "@openqodex/core";
 import { describe, expect, it } from "vitest";
@@ -285,6 +286,11 @@ describe("mergeSeats: the places of a repeated mistake", () => {
   ])("15. stay when two findings join: $name", ({ severity, a, b, stands, notes }) => {
     const m = merge(seat(1, "A", { findings: [finding({ severity: severity[0], description: "A says", notes: a })] }), seat(2, "B", { findings: [finding({ severity: severity[1], description: "B says", notes: b })] }));
     expect(m.report.findings.map((f) => [f.description, f.notes])).toEqual([[stands, notes]]);
+  });
+
+  it("15. are not the lines where two seats put one scanner's candidate", () => {
+    const m = merge(seat(1, "A", { findings: [finding({ candidate: "C1" })] }), seat(2, "B", { findings: [finding({ candidate: "C1", line_number: 40, line_end: 40 })] }));
+    expect(m.report.findings.map((f) => [f.line_number, f.notes])).toEqual([[10, []]]);
   });
 });
 

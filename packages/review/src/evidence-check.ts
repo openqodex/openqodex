@@ -49,8 +49,7 @@ const causeFields = {
 // A word that is none of these is asked for again with its candidate alone.
 const effect = z.enum(["wrong_result", "written_rule", "weak_check", "reader_only", "none"]).optional().catch(undefined);
 const verdict = z.object({ id: z.string().min(1), verdict: z.enum(["confirmed", "refuted", "unresolved"]), reason: z.string().min(1), duplicate_of: z.string().nullable().optional(), severity, category, confidence: z.number().min(0).max(1), file_path: z.string().min(1), line_number: line, line_end: line.optional(), title: z.string(), problem: z.string(), consequence: z.string(), fix: z.string(), suggested_change: z.string().nullable().optional(), tier: z.enum(["finding", "observation"]), effect, rule: z.object({ file: z.string().min(1), heading: z.string().min(1).nullable().default(null), quote: z.string().min(1) }).nullable().optional(), relied_on: z.array(z.object({ file_path: z.string().min(1), line_number: line })).nullable().optional(), ...causeFields });
-// Answers from before verdicts named an effect are verify-1.
-const verifySchema = z.object({ version: z.enum(["verify-1", "verify-2"]), change_id: z.string(), verdicts: z.array(verdict) });
+const verifySchema = z.object({ version: z.literal("verify-2"), change_id: z.string(), verdicts: z.array(verdict) });
 const sameChange = (id: string, change: Change) => id === change.id || id === change.shortId;
 const shapeErrors = (error: z.ZodError) => error.issues.map((e) => `${e.path.join(".")}: ${e.message}`.replace(/\s*\n\s*/g, " "));
 
@@ -994,7 +993,12 @@ function effectErrors(v: VerifyVerdict, isSecurity: boolean, instructionFiles: r
   if (v.effect === undefined) return ["say what happens when the developer ignores it: `wrong_result`, `written_rule`, `weak_check`, `reader_only` or `none`"];
   if (v.effect === "wrong_result") return [];
   const wrongRule = v.rule ? ruleProblem(v.rule, instructionFiles) : "none is cited";
-  if (v.effect === "written_rule") return wrongRule === null ? [] : [`\`written_rule\` needs a rule that holds in \`rule\`: ${wrongRule}. Quote the broken rule word for word, or choose another effect`];
+  if (v.effect === "written_rule") {
+    return [
+      ...(wrongRule !== null ? [`\`written_rule\` needs a rule that holds in \`rule\`: ${wrongRule}. Quote the broken rule word for word, or choose another effect`] : []),
+      ...(v.tier !== "finding" ? ["a broken written rule has `tier` `finding`, not `observation`. Set `tier` to `finding`, or choose another effect"] : []),
+    ];
+  }
   return [
     ...(isSecurity ? [`a security defect cannot have effect ${v.effect}; explain the concrete wrong_result`] : []),
     ...((v.severity === "critical" || v.severity === "major") && !isDeclaredDesign(v) ? [`a ${v.severity} defect cannot have effect ${v.effect}; either lower the severity or explain the concrete wrong_result`] : []),
@@ -1022,7 +1026,7 @@ function citesChange(path: string, start: number, end: number, change: Change, l
 export function checkVerifyAnswer(value: unknown, batch: VerifyBatch, change: Change, snapshotText: SnapshotText, lineCount: (path: string) => number | null, scan?: ScanResult, instructionContext?: VerifyInstructionContext, impact?: ImpactSummary): { answer: VerifyAnswer; errors: string[]; notes: string[]; lengthErrors: string[] } {
   const parsed = verifySchema.safeParse(value);
   if (!parsed.success) return { answer: { version: "verify-2", change_id: change.id, verdicts: [] }, errors: shapeErrors(parsed.error), notes: [], lengthErrors: [] };
-  const answer: VerifyAnswer = { ...parsed.data, version: "verify-2" };
+  const answer: VerifyAnswer = parsed.data;
   const instructionFiles = instructionContext?.instructionFiles ?? [];
   const errors: string[] = [];
   const notes: string[] = [];
@@ -1035,22 +1039,21 @@ export function checkVerifyAnswer(value: unknown, batch: VerifyBatch, change: Ch
     if (n !== 1) errors.push(`candidate ${c.id}: needs exactly one verdict, got ${n}`);
   }
   expectCitations(snapshotText, batch.candidates.flatMap((c) => c.kind === "finder" ? c.candidate.evidence : []));
-  // A duplicate names no effect of its own, so it has that of the one it names.
-  // A scanner's problem is always for the developer, and so is every one of an
-  // answer that knows no effects.
-  const effectOf = (v: VerifyVerdict | undefined, from: readonly string[] = []): VerifyEffect | undefined => {
-    if (!v || from.includes(v.id)) return undefined;
-    if (batch.candidates.find((c) => c.id === v.id)?.kind === "scanner") return "wrong_result";
-    if (v.effect || !v.duplicate_of) return v.effect ?? (parsed.data.version === "verify-1" ? "wrong_result" : undefined);
-    return effectOf(answer.verdicts.find((other) => other.id === v.duplicate_of), [...from, v.id]);
-  };
-  for (const v of answer.verdicts) if (v.verdict === "confirmed" && batch.candidates.find((c) => c.id === v.id)?.kind === "finder") v.effect = effectOf(v);
   // Two bugs in two places stay two, unless the verifier names the one edit
   // that repairs both. This comes first: the rest reads the links that are left.
   for (const v of answer.verdicts) {
     const [own, target] = [v.id, v.duplicate_of].map((id) => batch.candidates.find((c) => c.id === id));
     if (own && target && areFarApart(own, target) && !namesAnEdit(v.same_fix ?? "")) v.duplicate_of = null;
   }
+  // A duplicate names no effect of its own, so it has that of the one it names.
+  // A scanner's problem is always for the developer.
+  const effectOf = (v: VerifyVerdict | undefined, from: readonly string[] = []): VerifyEffect | undefined => {
+    if (!v || from.includes(v.id)) return undefined;
+    if (batch.candidates.find((c) => c.id === v.id)?.kind === "scanner") return "wrong_result";
+    if (v.effect || !v.duplicate_of) return v.effect;
+    return effectOf(answer.verdicts.find((other) => other.id === v.duplicate_of), [...from, v.id]);
+  };
+  for (const v of answer.verdicts) if (v.verdict === "confirmed" && batch.candidates.find((c) => c.id === v.id)?.kind === "finder") v.effect = effectOf(v);
   for (const v of answer.verdicts) {
     const at = `candidate ${v.id}`;
     if (!ids.has(v.id)) errors.push(`${at}: is not in this batch`);

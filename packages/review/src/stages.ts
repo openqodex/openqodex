@@ -90,7 +90,8 @@ export function shouldRunReconciliation(items: readonly ReconcileItem[]): boolea
   return items.length >= 2 && items.some((item) => item.kind === "finder");
 }
 
-export function buildReconcileBrief(changeId: string, items: readonly ReconcileItem[], secrets: string[] = []): string {
+// `confidenceFloor`: the one validateReconcileGroups holds the answer to.
+export function buildReconcileBrief(changeId: string, items: readonly ReconcileItem[], secrets: string[] = [], confidenceFloor: number = GLOBAL_CONFIDENCE_FLOOR): string {
   const payload = items.slice(0, RECONCILE_MAX_ITEMS).map((item) => ({
     id: item.id,
     kind: item.kind,
@@ -100,6 +101,7 @@ export function buildReconcileBrief(changeId: string, items: readonly ReconcileI
     severity: item.severity,
     category: item.category,
     tier: item.tier,
+    eligible_lead: item.confidence >= confidenceFloor,
     title: item.title,
     problem: item.problem,
     consequence: item.consequence,
@@ -121,7 +123,7 @@ export function buildReconcileBrief(changeId: string, items: readonly ReconcileI
     "",
     "1. Group items when ONE sentence states the exact same mistake in all of them AND the same kind of edit fixes each place. The same mistake is the same broken contract, the same missing argument, `await`, guard or check, the same copied bug, or a doc or comment that restates a code bug. The places may be in different files, and each may need its own edit.",
     "2. Never group distinct bugs that merely share a file, a function, a feature area or a broad theme. Never group separate errors in the data, content, copy or translations of different files either: wrong text in two locale files is two separate bugs. Group only what rule 1 allows: the exact same broken code mechanism, missing check, missing argument or copied code bug. When unsure, keep them separate: two comments are better than a lost bug.",
-    "3. `lead` is the item the developer reads, so choose the one whose text states the mistake best. `also` lists the others. Never put a `scanner` item in `also`: it must be the `lead`.",
+    "3. `lead` is the item the developer reads, so choose the one whose text states the mistake best. When any item of the group has `eligible_lead` true, choose one of those: a lead under the confidence floor cannot stand for a finding above it. `also` lists the others. Never put a `scanner` item in `also`: it must be the `lead`.",
     "4. Never put a `security` item, or an item with `tier` `finding`, in `also` of a lead with `tier` `observation`.",
     "5. Never put an id in more than one group, and never form a cycle.",
     "6. `cause` is one sentence on the shared mistake. `fix` is one sentence on the kind of edit that mends each place. Leave out a group you cannot give both.",
@@ -246,6 +248,11 @@ const reconcileItem = (c: VerifyCandidate, v: VerifyVerdict, instructionFiles?: 
     consequence: v.consequence,
     fix: v.fix,
   };
+
+// What the reconciler goes by when it groups: where each confirmed problem is,
+// and its fix.
+const placesAndFixes = (batches: readonly { answer: VerifyAnswer }[]): Map<string, string> =>
+  new Map(batches.flatMap((owner) => owner.answer.verdicts.filter((v) => v.verdict === "confirmed").map((v) => [v.id, JSON.stringify([v.file_path, v.line_number, v.line_end ?? v.line_number, v.fix])])));
 
 // Whether the reconciler set this link, and not the verifier.
 const isReconcilerLink = (v: VerifyVerdict, merges: readonly ReconcileMerge[]): boolean => merges.some((m) => m.drop === v.id && m.keep === v.duplicate_of);
@@ -1964,7 +1971,7 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
     const runReconcilePass = async (items: readonly ReconcileItem[]): Promise<ReconcileMerge[]> => {
       const bounded = items.slice(0, RECONCILE_MAX_ITEMS);
       if (!shouldRunReconciliation(bounded) || stopped("verify") || breach !== null || args.deadline - args.now() <= RECONCILE_HEADROOM_MS) return [];
-      const brief = buildReconcileBrief(citationChange.shortId, bounded, args.secrets);
+      const brief = buildReconcileBrief(citationChange.shortId, bounded, args.secrets, args.confidenceFloor ?? GLOBAL_CONFIDENCE_FLOOR);
       let run: Run | null = null;
       const release = args.acquireSession ? await args.acquireSession() : null;
       try {
@@ -2092,7 +2099,10 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
       });
     };
     let built = assemble();
+    const compared = placesAndFixes(verified);
+    let standing = reconciledMerges;
     while (!built.ok) {
+      const linked = verified.flatMap((owner) => owner.answer.verdicts.filter((v) => isReconcilerLink(v, standing)));
       const errors = new Map<Verified, string[]>();
       for (const { id, text } of built.errors) {
         const owner = verified.find((o) => o.batch.candidates.some((c) => c.id === id));
@@ -2124,7 +2134,7 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
             let answer: VerifyAnswer | null = null;
             const sanitizedAnswer: VerifyAnswer = {
               ...owner.answer,
-              verdicts: owner.answer.verdicts.map((v) => (isReconcilerLink(v, reconciledMerges) ? { ...v, duplicate_of: null } : v)),
+              verdicts: owner.answer.verdicts.map((v) => (isReconcilerLink(v, standing) ? { ...v, duplicate_of: null } : v)),
             };
             const saved = { ...run.talk, rounds: 1, submission: sanitizedAnswer };
             run.talk = await converse({ session: run.session, snapshotDir: args.snapshotDir, brief: owner.brief, continuation: { conversation: saved, errors: problems }, deadline: args.deadline, traced: args.traced, heartbeat: false, staged: true, sessionName: run.name, now: args.now, timedOut: args.timedOut, say, check: verifyCheck(owner.batch, (a) => { answer = a; }, { allowLengthCorrection: false }), deliver: noDelivery, onRound: roundFor(run.role) });
@@ -2161,10 +2171,17 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
           }
         }
       });
-      for (const owner of verified) ledger.verdicts({ ...owner.answer, verdicts: owner.answer.verdicts.filter((v) => !unverified.has(v.id)) }, owner.session);
       if (breach === null && reconciledMerges.length > 0) {
-        reconciledDrops = applyReconcileMerges(verified, reconciledMerges, reconcileOpts);
+        // A problem that moved or got another fix since may be another mistake,
+        // so its group lets go of it. Every link of the reconciler's goes first,
+        // for an answer nobody corrected still holds the old ones.
+        for (const v of linked) v.duplicate_of = null;
+        const now = placesAndFixes(verified);
+        standing = reconciledMerges.filter((m) => [m.keep, m.drop].every((id) => now.get(id) === compared.get(id)));
+        ledger.reconciled(standing);
+        reconciledDrops = applyReconcileMerges(verified, standing, reconcileOpts);
       }
+      for (const owner of verified) ledger.verdicts({ ...owner.answer, verdicts: owner.answer.verdicts.filter((v) => !unverified.has(v.id)) }, owner.session);
       built = assemble();
     }
     if (!built.ok) throw new Error(`staged assembly could not be checked: ${built.errors.map((e) => e.text).join("; ")}`);

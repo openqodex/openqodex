@@ -44,14 +44,15 @@
 //     reviewer the budget refused) still calls every file finished.
 // 12. A finding that stands for a mistake repeated at several places gives
 //     only its own place, so a host never tells the developer of the others.
-import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+//     Or the host is given one of them again as a second reviewer's finding.
+import { chmodSync, cpSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { DEFAULT_CONFIG } from "@openqodex/core";
 import type { ContextItem, Report } from "@openqodex/core";
 import { reviewChange } from "../src/review-change.js";
 import type { AuthorizeRequest, ModelReviewer, ReviewChangeInput, ReviewResult } from "../src/reviewer.js";
-import { recorded } from "./fixture-model.js";
+import { fixtureModel, recorded } from "./fixture-model.js";
 import type { Finding } from "./fixture-model.js";
 import { stagedAnswer } from "./staged-fake.js";
 import { changeRepo, git } from "./repos.js";
@@ -73,8 +74,8 @@ function provider(fail = false, findings: Finding[] = []): ModelReviewer {
         const at = /^- Location: (.+):(\d+)$/m.exec(m[2]!)!;
         fixed.dropped.push({ candidate: m[1], reason: "The function is internal and never exposed.", file_path: at[1], line_number: Number(at[2]) });
       }
-      // The quote a finder cites: the changed line of the demo's subtraction, or a line of `repo`'s large file.
-      const quote = (file: string, line: number) => file === "src/math.ts" && line === 2 ? "  return a - b;" : file === "big.ts" ? `export const value${line} = ${line};` : "";
+      // The quote a finder cites: the changed line of the demo's subtraction, or a line of `repo`'s large file or a copy of it.
+      const quote = (file: string, line: number) => file === "src/math.ts" && line === 2 ? "  return a - b;" : file.endsWith("big.ts") ? `export const value${line} = ${line};` : "";
       const digest = /^### (d\d+) /m.exec(brief)?.[1];
       if (digest && brief.startsWith("# OpenQodex review brief: find")) {
         const changeId = /^Change: (\S+)$/m.exec(brief)?.[1] ?? JSON.parse(recorded(brief, findings)).change_id;
@@ -96,10 +97,11 @@ function repo(big = 0): { dir: string; base: string; head: string } {
   return { ...r, head: git(r.dir, "rev-parse", "HEAD") };
 }
 
-async function review(r: { dir: string; base: string; head: string }, opts: { model?: ModelReviewer; authorize?: (call: AuthorizeRequest) => boolean; deadlineMs?: number; input?: Partial<ReviewChangeInput> } = {}) {
+async function review(r: { dir: string; base: string; head: string }, opts: { model?: ModelReviewer; second?: ModelReviewer; authorize?: (call: AuthorizeRequest) => boolean; deadlineMs?: number; input?: Partial<ReviewChangeInput> } = {}) {
   return reviewChange({ clonePath: r.dir, mergeBaseSha: r.base, headSha: r.head, config: { ...DEFAULT_CONFIG, stages: true }, ...opts.input }, opts.model ?? provider(), {
     profile: "server", workDir: tempDir("oq-honest-work-"), installRoot: tempDir("oq-honest-tools-"), tools: { web: false, shell: false }, scanners: "preinstalled",
     budget: { deadlineMs: opts.deadlineMs ?? 120_000, authorize: async (call) => opts.authorize?.(call) ?? true },
+    ...(opts.second ? { secondReviewer: opts.second } : {}),
   });
 }
 
@@ -305,8 +307,13 @@ describe("4. every result path is honest", () => {
   });
 
   it("12. a finding for a repeated mistake names every place in its text, beside its own", async () => {
-    const at = (line: number): Finding => ({ ...SUBTRACTION, file_path: "big.ts", line_number: line, title: `Value ${line} unchecked` });
-    const inner = provider(false, [at(3), at(17), SUBTRACTION]);
+    // One missing check at three places, two of them in one file.
+    const r = repo(20);
+    cpSync(join(r.dir, "big.ts"), join(r.dir, "src/big.ts"));
+    git(r.dir, "add", "src/big.ts");
+    git(r.dir, "commit", "-qm", "Add a copy of the large file");
+    const at = (file: string, line: number): Finding => ({ ...SUBTRACTION, file_path: file, line_number: line, title: `Value ${line} unchecked`, problem: "The value leaves the module unchecked.", consequence: "A caller reads a value out of range.", fix: "Check the value before the export." });
+    const inner = provider(false, [at("big.ts", 3), at("big.ts", 17), at("src/big.ts", 8)]);
     const model: ModelReviewer = { ...inner, async complete(request) {
       const brief = request.messages.find((m) => m.role === "user")!.text;
       if (!brief.startsWith("# OpenQodex post-verification reconciliation")) return inner.complete(request);
@@ -314,10 +321,18 @@ describe("4. every result path is honest", () => {
       const groups = [{ lead, also, cause: "No value is checked.", fix: "Check each value." }];
       return { message: { text: JSON.stringify({ version: "reconcile-2", change_id: /"change_id": "([0-9a-f]{12})"/.exec(brief)![1], groups }), toolCalls: [] }, usage: { model: "honesty-fixture", inputTokens: 10, outputTokens: 10 } };
     } };
-    const result = await review(repo(20), { model });
+    const change = { ...r, head: git(r.dir, "rev-parse", "HEAD") };
+    const shown = ["big.ts", 3, "Value 3 unchecked", "The value leaves the module unchecked. (also at line 17, also at src/big.ts:8)"];
+    const result = await review(change, { model });
     honest(result);
     expect(result.status, result.reason).toBe("complete");
-    expect(result.findings.map((f) => [f.file, f.lineStart, f.title, f.problem])).toEqual([["big.ts", 3, "Value 3 unchecked", `${SUBTRACTION.problem} (also at line 17, also at src/math.ts:2)`]]);
+    expect(result.findings.map((f) => [f.file, f.lineStart, f.title, f.problem])).toEqual([shown]);
+
+    // A second reviewer that reports two of those places found that one mistake.
+    const second = fixtureModel({ model: "second-model", findings: [{ ...at("big.ts", 17), title: "No range check" }, { ...at("src/big.ts", 8), title: "Exported as it is" }] });
+    const joined = await review(change, { model, second });
+    expect(joined.status, joined.reason).toBe("complete");
+    expect(joined.findings.map((f) => [f.file, f.lineStart, f.title, f.problem, f.foundBy])).toEqual([[...shown, ["honesty-fixture", "second-model"]]]);
   });
 
   it("refusing only finder:u2* calls returns verified findings, incomplete budget_refused, retryable false, and the missed units", async () => {

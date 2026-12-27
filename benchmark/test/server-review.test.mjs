@@ -470,10 +470,10 @@ describe("the scripted model", () => {
     const brief = ["# OpenQodex review brief: verify pass", "- `change_id`: `0123456789ab`.", "### c1 (scanner)", "- Location: files/app.py:17", "- Severity: major", "- Category: security", "### k2 (finder)", "- Location: files/app.py:17-18", `- Title: ${pathFinding.title}`, "- Category: security", "### k3 (finder)", "- Location: files/app.py:17", "- Title: Renamed claim", "- Category: security"].join("\n");
     const answer = await reviewer.complete({ messages: [{ role: "user", text: brief }], maxOutputTokens: 1000 });
     const value = JSON.parse(answer.message.text);
-    expect(value).toEqual({ version: "verify-1", change_id: "0123456789ab", verdicts: [
+    expect(value).toEqual({ version: "verify-2", change_id: "0123456789ab", verdicts: [
       { id: "c1", verdict: "refuted", reason: script().dropReason, severity: "major", category: "security", confidence: 1, file_path: "files/app.py", line_number: 17, line_end: 17, title: "", problem: "", consequence: "", fix: "", suggested_change: null, tier: "finding", duplicate_of: null },
-      { id: "k2", verdict: "confirmed", reason: pathFinding.problem, severity: pathFinding.severity, category: pathFinding.category, confidence: 1, file_path: pathFinding.file_path, line_number: 17, line_end: 18, title: pathFinding.title, problem: pathFinding.problem, consequence: pathFinding.consequence, fix: pathFinding.fix, suggested_change: null, tier: "finding", duplicate_of: null },
-      { id: "k3", verdict: "confirmed", reason: other.problem, severity: other.severity, category: other.category, confidence: 1, file_path: other.file_path, line_number: 17, line_end: 17, title: other.title, problem: other.problem, consequence: other.consequence, fix: other.fix, suggested_change: null, tier: "finding", duplicate_of: null },
+      { id: "k2", verdict: "confirmed", reason: pathFinding.problem, severity: pathFinding.severity, category: pathFinding.category, confidence: 1, file_path: pathFinding.file_path, line_number: 17, line_end: 18, title: pathFinding.title, problem: pathFinding.problem, consequence: pathFinding.consequence, fix: pathFinding.fix, suggested_change: null, tier: "finding", effect: "wrong_result", duplicate_of: null },
+      { id: "k3", verdict: "confirmed", reason: other.problem, severity: other.severity, category: other.category, confidence: 1, file_path: other.file_path, line_number: 17, line_end: 17, title: other.title, problem: other.problem, consequence: other.consequence, fix: other.fix, suggested_change: null, tier: "finding", effect: "wrong_result", duplicate_of: null },
     ] });
   });
 

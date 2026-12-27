@@ -447,16 +447,18 @@ it("asks the finder to follow changed operations through the whole flow across h
 // Failure cases: the verifier is told to file a wrong doc with style notes, so
 // it never counts; a wrong doc confirmed at nitpick is hidden by the default
 // threshold; a stale comment or an old changelog line counts like a wrong
-// command; the finder that checks contracts never compares a doc with code.
+// command; a release note's upgrade step, a doctest or a public usage example
+// that fails counts like a stale comment; the finder that checks contracts
+// never compares a doc with code.
 it("tells the verifier a doc that misleads its user is a wrong result at minor or higher, and a comment or wording is not", () => {
   for (const over of [{}, { instructionFiles: [{ path: "STYLE.md", text: "Use clear names." }] }]) {
     const text = buildVerifyBrief(args(over), batch).text;
     expect(text).not.toContain("naming, docs");
     expect(text).toContain("`observation` for style, naming, wording, clarity");
     expect(text).toContain("A doc that states something the code in this snapshot contradicts is a defect.");
-    expect(text).toContain("When a person who follows the doc gets a wrong result or lacks a step they need, its `effect` is `wrong_result`. Its severity is then `minor` or higher, by the scale below. In a comment, a docstring or a TODO it is `reader_only`. Purely editorial wording is `none`.");
+    expect(text).toContain("When a person who follows the doc gets a wrong result or lacks a step they need, its `effect` is `wrong_result`. Its severity is then `minor` or higher, by the scale below. In a comment, a docstring or a TODO it is `reader_only`, unless it is a runnable doctest or a public usage example. Purely editorial wording is `none`.");
     expect(text).toContain("Cite the changed doc line. When only the code changed, cite the changed code line. Quote the doc or comment line it makes false in `reason`.");
-    expect(text).toContain("A changelog, release note, plan or work log records history: an item on one is `reader_only`.");
+    expect(text).toContain("Use `reader_only` for historical remarks in a changelog, release note, plan or work log. Use `wrong_result` when following instructions there causes a failure.");
   }
   const contracts = buildFindBrief(args(), unit, "contracts").text;
   expect(contracts).toContain("- Conventions: skip naming, wording, style and test-coverage nits; focus on behaviour and contracts.");
@@ -775,7 +777,7 @@ describe("the effect the verifier gives a true claim", () => {
 
   it("leaves the effects that hide a problem to what breaks nothing", () => {
     expect(meaning("weak_check")).toBe("only a passing test with no race in it, or a defensive check, that breaks nothing today and merely proves less than its name or docstring promises, such as a concurrency test that checks only a count. A request for extra test coverage is one too.");
-    expect(meaning("reader_only")).toBe("only a person reading the code is misled, by a comment, a TODO, a docstring, dead code, an unused local or catch variable, or an orphaned style rule. Use it only when what runs, what files and fixtures contain, what tests report and what users type all stay the same.");
+    expect(meaning("reader_only")).toBe("only a person reading the code is misled, by a comment, a TODO, a docstring, dead code, an unused local or catch variable, or an orphaned style rule. Use it only when what runs, what files and fixtures contain, what tests report and what users run all stay the same. A broken runnable doctest or a broken public usage example in a docstring is `wrong_result`.");
     expect(meaning("none")).toBe("only a matter of pure style, naming, formatting or maintainability preference with no broken behaviour, or a verified `declared design:`.");
   });
 

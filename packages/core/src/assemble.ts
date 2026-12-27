@@ -8,6 +8,7 @@
 // the candidates come in does not matter.
 import { checkSubmission, findingKey, findingRules, GLOBAL_CONFIDENCE_FLOOR, MAX_OBSERVATIONS, POSSIBLE_CONFIDENCE_FLOOR, ruleProblem, verdictFor } from "./finalize.js";
 import type { LedgerEvent } from "./ledger.js";
+import { repeatNotes } from "./render/common.js";
 import { severityRank } from "./severity.js";
 import type { Candidate, Change, Config, FindCandidate, FindingV2, InstructionFile, Report, ReportFinding, RunManifest, ScanResult, Severity, SubmissionV2, VerifyCandidate, VerifyVerdict } from "./types.js";
 import { isScannerOrigin } from "./types.js";
@@ -195,10 +196,11 @@ function openFinding(c: FindCandidate, source: string | null, reason: string): R
   };
 }
 
-// The most severe item, the first of equals.
+// The most severe item as the report shows it, the first of equals. A note
+// that leads a group shows a severity its own finding does not have.
 function strongest(items: readonly Item[]): Item | undefined {
   let best: Item | undefined;
-  for (const item of items) if (!best || severityRank(item.finding.severity) > severityRank(best.finding.severity)) best = item;
+  for (const item of items) if (!best || severityRank(item.entry.severity) > severityRank(best.entry.severity)) best = item;
   return best;
 }
 
@@ -593,11 +595,11 @@ export function assembleStagedReport(input: StagedAssemblyInput): StagedAssembly
 
   gatherLines([...items, ...olderItems], places);
   const printed = ({ elsewhere, alsoAt, alsoIn }: Group, entry: ReportFinding): ReportFinding => {
-    const also = [...(alsoAt.size ? [`${alsoAt.size === 1 ? "line" : "lines"} ${[...alsoAt].sort((a, b) => a - b).join(", ")}`] : []), ...rules.redact([...alsoIn])];
+    const also = repeatNotes([...alsoAt], rules.redact([...alsoIn]));
     return {
       ...entry,
       ...(elsewhere.length ? { evidence: rules.redact(elsewhere) } : {}),
-      ...(also.length ? { notes: [...entry.notes, ...also.map((place) => `Also at ${place}`)] } : {}),
+      ...(also.length ? { notes: [...entry.notes, ...also] } : {}),
     };
   };
   const notes = [...input.notes, ...unchecked, ...input.coverageNotes];

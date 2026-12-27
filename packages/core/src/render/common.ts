@@ -249,6 +249,21 @@ export function location(f: { file_path: string; line_number: number; line_end: 
 // Whether a note names more places of the mistake its finding is about.
 export const namesPlaces = (note: string): boolean => note.startsWith("Also at ");
 
+// The notes that name them: lines of the finding's own file in one, then each
+// path:line of another file.
+export const repeatNotes = (lines: readonly number[], elsewhere: readonly string[]): string[] =>
+  [...(lines.length > 0 ? [`${lines.length === 1 ? "line" : "lines"} ${[...lines].sort((a, b) => a - b).join(", ")}`] : []), ...elsewhere].map((place) => `Also at ${place}`);
+
+// The places those notes name.
+export function repeatPlaces(f: ReportFinding): { file_path: string; line_number: number }[] {
+  return (f.notes ?? []).filter(namesPlaces).flatMap((note) => {
+    const lines = /^Also at lines? (\d+(?:, \d+)*)$/.exec(note)?.[1];
+    if (lines) return lines.split(", ").map((line) => ({ file_path: f.file_path, line_number: Number(line) }));
+    const [, file_path, line] = /^Also at (.+):(\d+)$/.exec(note) ?? [];
+    return file_path ? [{ file_path, line_number: Number(line) }] : [];
+  });
+}
+
 // Those places, for an output that prints no notes: beside the finding's own,
 // or behind its text when the output holds one place a finding.
 const repeatedAt = (f: ReportFinding): string[] => (f.notes ?? []).filter(namesPlaces).map((note) => `a${note.slice(1)}`);

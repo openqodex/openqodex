@@ -372,10 +372,11 @@ describe("Lever 3: end-to-end post-verification causal reconciliation in runStag
         version: "reconcile-2",
         change_id: f.change.shortId,
         groups: [
+          // Invalid: scanner c1 behind finder k2001 must be ignored. It comes
+          // first, for c1 is in no group yet that would keep it out of this one.
+          { lead: "k2001", also: ["c1"], cause: "Should be rejected.", fix: "None." },
           // Valid: finder k1001 behind scanner c1.
           { lead: "c1", also: ["k1001"], cause: "Finder restates the same scanner defect.", fix: "Validate the input." },
-          // Invalid: scanner c1 behind finder k2001 must be ignored.
-          { lead: "k2001", also: ["c1"], cause: "Should be rejected.", fix: "None." },
         ],
       }),
     });

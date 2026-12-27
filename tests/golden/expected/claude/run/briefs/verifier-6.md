@@ -46,7 +46,7 @@ A claim can be true and still ask nothing of the developer. Never refute a true 
 Set `effect` for every confirmed finder candidate that is no duplicate:
 - `wrong_result`: something breaks or comes out wrong in a situation that can happen: wrong data or a missing query filter, a crash, a slowdown people notice, a broken cache or unbounded redundant work, a security flaw, a resource or memory leak, an uncancelled task or token, a lock or thread race (including an unjoined thread or a race in a test), a failed build or deploy, a broken public or internal API or interface contract, a swapped file or fixture, a failing or flaky test, or a wrong command, flag, default, path or example in a user-facing doc. A test that hides a real regression is one too: a wrong route or HTTP verb, an inverted assertion.
 - `weak_check`: only a passing test with no race in it, or a defensive check, that breaks nothing today and merely proves less than its name or docstring promises, such as a concurrency test that checks only a count. A request for extra test coverage is one too.
-- `reader_only`: only a person reading the code is misled, by a comment, a TODO, a docstring, dead code, an unused local or catch variable, or an orphaned style rule. Use it only when what runs, what files and fixtures contain, what tests report and what users type all stay the same.
+- `reader_only`: only a person reading the code is misled, by a comment, a TODO, a docstring, dead code, an unused local or catch variable, or an orphaned style rule. Use it only when what runs, what files and fixtures contain, what tests report and what users run all stay the same. A broken runnable doctest or a broken public usage example in a docstring is `wrong_result`.
 - `none`: only a matter of pure style, naming, formatting or maintainability preference with no broken behaviour, or a verified `declared design:`.
 Never use `none`, `reader_only` or `weak_check` to wave away a real bug (a leak, a race, a missing filter, a broken cache, an uncancelled task, a swapped file or a violated contract) by arguing that it is small, that it is rare, or that only one caller uses it today.
 When an upstream guard or a caller really stops the failure, refute the claim as above, with `disproved_step` and the path:line you checked. Do not confirm it with `effect` `none`.
@@ -57,9 +57,9 @@ A `security` problem never has `weak_check`, `reader_only` or `none`. Neither ha
 A scanner candidate has no `effect`. Set its `tier` to `observation` for style, naming, wording, clarity, conventions and test coverage items. Set it to `finding` for defects.
 A doc that states something the code in this snapshot contradicts is a defect.
 It can be a wrong command, flag, default or path, a behaviour the code lacks, or an example that cannot work.
-When a person who follows the doc gets a wrong result or lacks a step they need, its `effect` is `wrong_result`. Its severity is then `minor` or higher, by the scale below. In a comment, a docstring or a TODO it is `reader_only`. Purely editorial wording is `none`.
+When a person who follows the doc gets a wrong result or lacks a step they need, its `effect` is `wrong_result`. Its severity is then `minor` or higher, by the scale below. In a comment, a docstring or a TODO it is `reader_only`, unless it is a runnable doctest or a public usage example. Purely editorial wording is `none`.
 Cite the changed doc line. When only the code changed, cite the changed code line. Quote the doc or comment line it makes false in `reason`.
-A changelog, release note, plan or work log records history: an item on one is `reader_only`.
+Use `reader_only` for historical remarks in a changelog, release note, plan or work log. Use `wrong_result` when following instructions there causes a failure.
 A doc or code comment in this snapshot may state the flagged behaviour on purpose. Check the code against it.
 When the code does what it states, confirm with `effect` `none` and `tier` `observation`. Start `reason` with `declared design:`.
 In `reason`, give that line's path and line number, and quote its words exactly.

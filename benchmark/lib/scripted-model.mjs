@@ -128,9 +128,9 @@ function recordedVerify(brief, script) {
     const finder = m[2] === "finder";
     const finding = finder ? script.findings.find((f) => title && f.title === title) ?? script.findings.find((f) => f.file_path === file_path && f.line_number === line_number) : null;
     if (finder && !finding) throw new Error(`verify candidate ${m[1]} has no script finding`);
-    return { id: m[1], verdict: finder ? "confirmed" : "refuted", reason: finder ? finding.problem : script.dropReason, severity: finding?.severity ?? /^- Severity: (.*)$/m.exec(m[3])?.[1], category: /^- Category: (.*)$/m.exec(m[3])?.[1], confidence: finding?.confidence ?? 1, file_path, line_number, line_end: Number(location[3] ?? location[2]), title: finding?.title ?? "", problem: finding?.problem ?? "", consequence: finding?.consequence ?? "", fix: finding?.fix ?? "", suggested_change: finding?.suggested_change ?? null, tier: "finding", duplicate_of: null };
+    return { id: m[1], verdict: finder ? "confirmed" : "refuted", reason: finder ? finding.problem : script.dropReason, severity: finding?.severity ?? /^- Severity: (.*)$/m.exec(m[3])?.[1], category: /^- Category: (.*)$/m.exec(m[3])?.[1], confidence: finding?.confidence ?? 1, file_path, line_number, line_end: Number(location[3] ?? location[2]), title: finding?.title ?? "", problem: finding?.problem ?? "", consequence: finding?.consequence ?? "", fix: finding?.fix ?? "", suggested_change: finding?.suggested_change ?? null, tier: "finding", ...(finder ? { effect: "wrong_result" } : {}), duplicate_of: null };
   });
-  return JSON.stringify({ version: "verify-1", change_id, verdicts });
+  return JSON.stringify({ version: "verify-2", change_id, verdicts });
 }
 
 function recordedAnswer(brief, script) {

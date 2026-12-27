@@ -56,10 +56,10 @@ function verifyAnswer(brief, change_id) {
     const location = /^- Location: (.+):(\d+)(?:-(\d+))?$/m.exec(m[2]);
     if (!location) continue;
     const line_number = Number(location[2]);
-    verdicts.push({ id: m[1], verdict: "confirmed", reason: "The stand-in confirms every candidate.", severity: "major", category: /^- Category: (.*)$/m.exec(m[2])?.[1] ?? "bug", confidence: 1, file_path: location[1], line_number, line_end: Number(location[3] ?? location[2]), title: /^- Title: (.*)$/m.exec(m[2])?.[1] ?? "Stand-in finding", problem: "The stand-in raised this line.", consequence: "Nothing: no model read it.", fix: "None needed.", tier: "finding" });
+    verdicts.push({ id: m[1], verdict: "confirmed", reason: "The stand-in confirms every candidate.", severity: "major", category: /^- Category: (.*)$/m.exec(m[2])?.[1] ?? "bug", confidence: 1, file_path: location[1], line_number, line_end: Number(location[3] ?? location[2]), title: /^- Title: (.*)$/m.exec(m[2])?.[1] ?? "Stand-in finding", problem: "The stand-in raised this line.", consequence: "Nothing: no model read it.", fix: "None needed.", tier: "finding", ...(m[1].startsWith("k") ? { effect: "wrong_result" } : {}) });
   }
   if (verdicts.length === 0) throw new Error("verify brief has no candidate ids");
-  return { version: "verify-1", change_id, verdicts };
+  return { version: "verify-2", change_id, verdicts };
 }
 
 let brief = null;

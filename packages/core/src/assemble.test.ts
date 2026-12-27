@@ -56,6 +56,7 @@
 // 24. A copy that is not sure, is a note or has an open cause makes a trifle
 //     that leads it a finding.
 // 25. A copy lowers the severity that a worse one before it gave their lead.
+//     Or a milder note in the lead's place is shown in its stead.
 import { describe, expect, it } from "vitest";
 import { makeLineSet } from "../../../tests/line-set.mjs";
 import { assembleStagedReport, type StagedAssemblyInput, type StagedCandidate } from "./assemble.js";
@@ -475,6 +476,13 @@ describe("folding by id", () => {
       from: [k(1, note({ severity: "info" })), again(2, note({ severity: "major" })), again(3, note({ file_path: "b.ts" }))],
       shows: "Problem 1 major", at: "a.ts:10", notes: ["Also at line 20", "Also at b.ts:30"],
       places: { k1: "observation confirmed", k2: "hidden duplicate k1", k3: "hidden duplicate k1" },
+    },
+    {
+      name: "a note, as severe as the worst of them beside a milder one in its place",
+      list: "observations",
+      from: [k(5, note(like(1, { severity: "minor" })), { rank: 0 }), k(1, note({ severity: "info" })), again(2, note({ severity: "major" }))],
+      shows: "Problem 1 major", at: "a.ts:10", notes: ["Also at line 20"],
+      places: { k1: "observation confirmed", k2: "hidden duplicate k1", k5: "hidden duplicate k1" },
     },
     // These leads are not the ones shown, so their own place is named.
     {

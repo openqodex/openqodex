@@ -151,7 +151,7 @@ function answerForPrompt(prompt) {
     const templates = existsSync(join(folder, "find-answers.json")) ? Object.values(JSON.parse(readFileSync(join(folder, "find-answers.json"), "utf8"))).flat() : frozen.findings;
     const template = [...templates, ...plants].find((f) => details.title && f.title === details.title) ?? [...templates, ...plants].find((f) => f.file_path === file_path && f.line_number === line_number) ?? frozen.findings[0];
     const unreadPlant = plants.includes(template) && template.line_end > template.line_number && !hasPlant(readReceived, template);
-    return { id, verdict: unreadPlant ? (id.startsWith("c") ? "refuted" : "unresolved") : unresolved && id.startsWith("c") ? "unresolved" : "confirmed", reason: "The planted operation is unsafe on this changed line.", severity: template.severity, category: details.category ?? template.category, confidence: 1, file_path, line_number, line_end: details.line_end ?? line_number, title: template.title, problem: template.problem, consequence: template.consequence, fix: template.fix, tier: "finding", ...(id.startsWith("k") ? { effect: "wrong_result" } : {}) };
+    return { id, verdict: unreadPlant ? (id.startsWith("c") ? "refuted" : "unresolved") : unresolved && id.startsWith("c") ? "unresolved" : "confirmed", reason: "The planted operation is unsafe on this changed line.", severity: template.severity, category: details.category ?? template.category, confidence: 1, file_path, line_number, line_end: details.line_end ?? line_number, title: template.title, problem: template.problem, consequence: template.consequence, fix: template.fix, tier: "finding" };
   });
   for (const v of verdicts) {
     if (!v.id.startsWith("k")) continue;
@@ -161,6 +161,8 @@ function answerForPrompt(prompt) {
   // OPENQODEX_STANDIN_REFUTE names a finder candidate's title the verifier refutes.
   // The refutation cites the line before, as a kept refutation must.
   for (const v of verdicts) if (v.id.startsWith("k") && process.env.OPENQODEX_STANDIN_REFUTE === v.title) Object.assign(v, { verdict: "refuted", reason: "The value is checked on the line before, so this input never arrives.", relied_on: [{ file_path: v.file_path, line_number: v.line_number - 1 }], duplicate_of: null, problem: "", consequence: "", fix: "" });
+  // Only a finder's claim that holds has an effect.
+  for (const v of verdicts) if (v.id.startsWith("k") && v.verdict === "confirmed") v.effect = "wrong_result";
   return JSON.stringify({ version: "verify-2", change_id, verdicts });
 }
 
