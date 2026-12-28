@@ -54,7 +54,7 @@ npx -y openqodex@latest init --yes --agent <host>
 | Does it edit code? | No. The reviewer edits nothing and runs none of the repository's code. |
 | Does it block a push? | No, it warns. It blocks only when `review.block_on_severity` is set in `.openqodex/config.yaml`. |
 | Where does the code go? | To the model service of the reviewer. OpenQodex has no server of its own. |
-| What else goes out? | Anonymous usage data, never code. `OPENQODEX_TELEMETRY=0` turns it off. By default, the reviewer can also search the web. `review.reviewer_web: off` stops that. After a push it can also post one public comment on your `github.com` pull request, under your account. `review.pr_comment: off` stops that. |
+| What else goes out? | Anonymous usage data, never code. `OPENQODEX_TELEMETRY=0` turns it off. The dependency check sends dependency names and versions to osv.dev. `--offline` stops that. By default, the reviewer can also search the web. `review.reviewer_web: off` stops that. After a push it can also post one public comment on your `github.com` pull request, under your account. `review.pr_comment: off` stops that. |
 | Does it update itself? | Yes, it checks npm once a day and can install a new release. `~/.openqodex/bin/openqodex update --off` stops that. |
 | How long does a review take? | Minutes. Run it in the background and wait until it exits. |
 | How is it removed? | `~/.openqodex/bin/openqodex init --uninstall`. It keeps files you edited. Delete `~/.openqodex/` to remove the scanners too. |
@@ -131,7 +131,7 @@ OpenQodex is free. A review uses your Claude Code or Codex plan, or your own API
 
 ### Will it bury me in noise?
 
-On Martian above, 23.4% of the issues OpenQodex raised matched a known bug. An issue with no match counts against precision there, even when the problem is real. To see less, set `review.severity_threshold: major` and the report leaves out findings below major. It still lists added suppression comments and changed scanner settings files.
+On Martian above, 23.4% of the issues OpenQodex raised matched a known bug. An issue with no match counts against precision there, even when the problem is real. To see less, set `review.severity_threshold: major` and the report leaves out findings below major. It still lists findings at or above `review.block_on_severity`, added suppression comments and changed scanner settings files.
 
 ### Why not use Claude Code's or Codex's own review?
 

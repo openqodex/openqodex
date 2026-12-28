@@ -428,3 +428,21 @@ it("refuses validation-bench-board.json with a general coding agent or invalid s
   writeFileSync(path, JSON.stringify(badCounts));
   expect(run(root, "--check").stderr).toContain("serious-bug counts are invalid");
 });
+
+it("handles a zero-score Validation Bench self-run without NaN and keeps the unpublished-release caveat when commit is omitted", () => {
+  const root = fixture();
+  const path = join(root, "benchmark/index/validation-bench-board.json");
+  const board = JSON.parse(readFileSync(path, "utf8"));
+  board.selfRun.foundSerious = 0;
+  board.selfRun.matchedComments = 0;
+  board.selfRun.judgedTruePositives = 0;
+  delete board.provenance.selfRun.commit;
+  writeFileSync(path, JSON.stringify(board));
+
+  const res = run(root);
+  expect(res.status, res.stderr).toBe(0);
+  const out = readme(root);
+  expect(out).toContain("| *Self-run* | **OpenQodex 0.32.0 release candidate (our run)** | **0.0%** | **0.0%** | **0.0%** | **149** | **1** | **2026-12-27** |");
+  expect(out).not.toContain("NaN");
+  expect(out).toContain("We ran our own row on the 0.32.0 release candidate (not the published release), on 149 PRs (1 run),");
+});

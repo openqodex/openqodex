@@ -277,8 +277,8 @@ function renderMartianSection(index, accepted) {
   let recordLinkLabel;
   let recordLinkUrl;
   if (runInfo.selfRun === true) {
-    // Self-run mode: keep historical acceptance gates intact in accepted.json while pinning and checking
-    // aggregate self-run evidence hashes and review completion counts here.
+    // Self-run mode: keep historical acceptance gates intact in accepted.json while validating
+    // pinned 64-hex aggregate self-run evidence hash formats and review completion counts here.
     const ev = runInfo.evidence;
     if (!ev || !HEX64.test(ev.manifestSha256 ?? "") || !HEX64.test(ev.evaluationsSha256 ?? "") || !HEX64.test(ev.scoresSha256 ?? "")) {
       throw new Error("martian-board.json selfRun must pin 64-hex sha256 evidence hashes (manifestSha256, evaluationsSha256, scoresSha256)");
@@ -457,7 +457,9 @@ function renderValidationBenchSection(index) {
   // Exact fractions throughout; never compute F1 from rounded intermediate values.
   const selfRecallFrac = self.foundSerious / self.totalSerious;
   const selfPrecisionFrac = (self.matchedComments + self.judgedTruePositives) / self.shownComments;
-  const selfF1Frac = (2 * selfRecallFrac * selfPrecisionFrac) / (selfRecallFrac + selfPrecisionFrac);
+  const selfF1Frac = selfRecallFrac + selfPrecisionFrac === 0
+    ? 0
+    : (2 * selfRecallFrac * selfPrecisionFrac) / (selfRecallFrac + selfPrecisionFrac);
   const selfRecall = selfRecallFrac * 100;
   const selfPrecision = selfPrecisionFrac * 100;
   const selfF1 = selfF1Frac * 100;
@@ -513,8 +515,8 @@ function renderValidationBenchSection(index) {
     return [String(rank), label, f1, rec, prec, String(r.pullRequests), String(r.runs), r.date];
   });
 
-  const buildDesc = selfProv.commit && selfProv.publishedRelease === false
-    ? `on the ${self.version} (commit ${selfProv.commit}, not the published release), `
+  const buildDesc = selfProv.publishedRelease === false
+    ? `on the ${self.version} (${selfProv.commit ? `commit ${selfProv.commit}, ` : ""}not the published release), `
     : "";
 
   return [
