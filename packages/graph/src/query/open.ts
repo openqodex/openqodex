@@ -93,7 +93,7 @@ export async function pinWorkTree(args: PinArgs): Promise<Pinned> {
       storeRefused: args.storeRefused,
       capture: "working-tree",
       files: change?.changedPaths,
-      base: change ? { sha: change.baseSha, files: change.files } : undefined,
+      base: change ? { sha: change.baseSha, files: change.files, coverage: change.coverage } : undefined,
       budgetMs: args.whole ? BUILD_ALL_MS : settings.budgetMs,
       maxFiles: args.whole ? Number.MAX_SAFE_INTEGER : settings.maxFiles,
       maxFileBytes: settings.maxFileBytes,

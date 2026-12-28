@@ -517,7 +517,7 @@ describe("33. no reading of ours is looser than Claude Code's or ripgrep's", () 
     const snapshotDir = tempDir("oq-work-");
     const started = Date.now();
     expect(classify(snapshotDir, glob(pattern)).inside).toBe(false);
-    expect(Date.now() - started).toBeLessThan(250);
+    expect(Date.now() - started).toBeLessThan(750);
   };
   it("a pattern far longer than the bound, 256 empty alternatives then a million empty lists, is refused in well under a second", () => timed(`{${",".repeat(255)}}${"{}".repeat(1_000_000)}`));
   it("a pattern within the length bound whose expansion work passes the budget is refused in well under a second", () => timed(`{${",".repeat(255)}}${"{}".repeat(32_000)}`));

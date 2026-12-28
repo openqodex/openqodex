@@ -61,6 +61,9 @@
 //     full after the first thousand.
 // 23. A Python module called `index.py` is taken for the file that stands for
 //     its folder, as in JavaScript, and what imports it is not looked for.
+// 24. The change edits only a comment inside a function. The review lists the
+//     function as touched, but its body reads the same without comments, so
+//     its callers are not looked for and none is shown.
 import { rmSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -94,7 +97,7 @@ function stepClock(): () => number {
 
 async function build(root: string, args: Partial<BuildArgs> = {}): Promise<Graph> {
   const change = await getChange({ repoRoot: root, scope: { uncommitted: true }, exclude: [] });
-  return buildGraph({ repoRoot: root, store: null, maxOrderMs: LONG, budgetMs: LONG, files: change.changedPaths, base: { sha: change.baseSha, files: change.files }, ...args });
+  return buildGraph({ repoRoot: root, store: null, maxOrderMs: LONG, budgetMs: LONG, files: change.changedPaths, base: { sha: change.baseSha, files: change.files, coverage: change.coverage }, ...args });
 }
 
 describe("the order of a build the parse cap cuts", () => {
@@ -316,6 +319,21 @@ describe("a review of a large repository", () => {
     change({ "src/renamed.ts": renamed(2) });
     const r = await build(root);
     expect(callSites(r, symbol(r, "src/renamed.ts", "insideName"))).toEqual(["src/renamed-user.ts:3"]);
+  }, 120_000);
+
+  it("finds the caller of a function when only a comment inside it changed (24)", async () => {
+    // Its caller imports it through two index files, so only the name leads there.
+    const deep = (above: string, inside: string) => ({ "pkg/sub/deep.ts": `${above}export function deepTarget(): number {\n${inside}  return 1;\n}\n` });
+    change(deep("", "  // Counts from one.\n"));
+    const g = await build(root);
+    const id = symbol(g, "pkg/sub/deep.ts", "deepTarget");
+    const now = await getChange({ repoRoot: root, scope: { uncommitted: true }, exclude: [] });
+    expect(g.status.cuts.map((c) => c.by)).toContain("not-selected");
+    expect(detectImpact(g, now).touched).toEqual([id]);
+    expect(callSites(g, id)).toEqual(["src/deep-user.ts:3"]);
+    // A comment above the function touches no function, so no caller is looked for.
+    change(deep("// Counts from one.\n\n", ""));
+    expect(read(await build(root))).not.toContain("src/deep-user.ts");
   }, 120_000);
 
   it("reads what a changed Java or Go file imports, and its caller (12)", async () => {

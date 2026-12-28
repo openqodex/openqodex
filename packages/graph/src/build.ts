@@ -26,7 +26,7 @@
 import { createHash } from "node:crypto";
 import { posix } from "node:path";
 import { safeGitConfig } from "@openqodex/core";
-import type { ImpactExportChange } from "@openqodex/core";
+import type { DiffCoverage, ImpactExportChange } from "@openqodex/core";
 import type { Node as SyntaxNode, Parser, Tree } from "web-tree-sitter";
 import { captureSnapshot, captureWorkingTree } from "./capture/capture.js";
 import { showBlob } from "./capture/git.js";
@@ -133,8 +133,9 @@ export type BuildArgs = {
   // export surface is compared in two worlds. `read`: how a base version is
   // read, when not from git in repoRoot (the server review's scope-checking
   // reader over its private clone): the bytes of `path` at the base, or null
-  // when it is refused, missing or larger than `maxBytes`.
-  base?: { sha: string; files: ChangedFile[]; read?: (path: string, maxBytes: number) => Promise<Buffer | null> };
+  // when it is refused, missing or larger than `maxBytes`. `coverage`: the
+  // changed lines, which detectImpact takes the touched symbols from.
+  base?: { sha: string; files: ChangedFile[]; coverage?: DiffCoverage; read?: (path: string, maxBytes: number) => Promise<Buffer | null> };
   // In place of git's listing of repoRoot: the files to build from, each
   // with git's id of the bytes it holds now (the server review's
   // materialised snapshot, a folder with no .git). Only these paths exist
@@ -417,8 +418,9 @@ function exportTable({ defs, exportsLocal, imports, defaultExport }: FileFacts):
 }
 
 // The names the files that name a change are found by: the declarations the
-// change added, changed or removed (a body that differs from the base, or a
-// name on one side only), or every declaration of a changed file whose base
+// change added, changed or removed (a body that differs from the base, a
+// changed line inside it, which may be a comment the body's hash leaves out,
+// or a name on one side only), or every declaration of a changed file whose base
 // was not read, and each name such a one is exported under. Then each name a
 // changed file exports on one side only or for something else there: with
 // `export { a as b }` turned into `as c`, or an `export` dropped, no
@@ -435,7 +437,7 @@ export const MAX_ORDER_NAMES = 200;
 const COMMON_NAMES = new Set(["get", "set", "run", "new", "init", "close", "open", "call", "apply", "main", "test", "setUp", "tearDown", "toString", "equals", "hashCode", "valueOf", "render", "constructor", "__init__", "String", "Error", "value", "name", "type", "data", "id", "key", "size", "length", "start", "stop", "update", "create", "delete", "remove", "add", "build", "handle", "execute", "process", "load", "save", "read", "write", "reset", "clear", "list", "map", "filter", "find", "parse", "format", "validate", "next", "default", "index", "props", "self", "this", "super"]);
 const ORDER_NAME = /^[A-Za-z_$][A-Za-z0-9_$]*[?!=]?$/; // a Ruby method may end in a mark
 
-export function changedNames(inputs: FileInput[], changed: ReadonlySet<string>, baseFacts: ReadonlyMap<string, { facts: FileFacts }>, aimed = false): string[] {
+export function changedNames(inputs: FileInput[], changed: ReadonlySet<string>, baseFacts: ReadonlyMap<string, { facts: FileFacts }>, aimed = false, coverage?: DiffCoverage): string[] {
   const out: string[] = [];
   const rebound: string[] = [];
   const key = (d: DefFact) => `${d.kind}\0${d.owner ?? ""}\0${d.name}`;
@@ -450,7 +452,8 @@ export function changedNames(inputs: FileInput[], changed: ReadonlySet<string>, 
     const was = baseFacts.get(path)?.facts;
     const before = new Map(was?.defs.map((d) => [key(d), d.bodyHash]));
     const after = new Set(now?.defs.map(key));
-    if (now) for (const d of now.defs) if (!before.has(key(d)) || before.get(key(d)) !== d.bodyHash) add(d, now);
+    const lines = coverage?.get(path);
+    if (now) for (const d of now.defs) if (!before.has(key(d)) || before.get(key(d)) !== d.bodyHash || lines?.overlaps(d.line, d.endLine)) add(d, now);
     if (was) for (const d of was.defs) if (!after.has(key(d))) add(d, was);
     if (was && familyOf(was.lang) === "js") {
       const [old, cur] = [exportTable(was), now ? exportTable(now) : new Map<string, string>()];
@@ -750,7 +753,7 @@ export async function buildGraph(args: BuildArgs): Promise<Graph> {
       if ((aimed || uncached > room || mayRunOut) && !overRead()) {
         // A third of the time left to read: the search is part of the budget.
         const limit = args.maxOrderMs ?? Math.min(MAX_ORDER_MS, Math.floor((readDeadline() - now()) / 3));
-        const names = changedNames(inputs, firstSet, baseFacts, aimed);
+        const names = changedNames(inputs, firstSet, baseFacts, aimed, args.base?.coverage);
         const sources = [...firstSet, ...[...baseFacts.values()].map((b) => b.file)].flatMap((path) => ({ path, lang: langOf(path) as Lang }));
         const modules = aimed ? [...new Set(sources.flatMap((f) => moduleWord(f.path, f.lang) ?? []))].slice(0, MAX_ORDER_NAMES) : [];
         const wanted = [...names.map((n) => spelling(n)), ...modules.map((m) => importOf(m)), aimed ? indexImport(sources) : null].flatMap((w) => w ?? []);

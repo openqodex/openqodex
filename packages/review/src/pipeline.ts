@@ -192,7 +192,7 @@ export async function graphFor(p: PipelineResult, host: GraphHost, noGraph: bool
       maxFileBytes: p.config.graph.maxFileBytes,
       maxHeapMb: p.config.graph.maxHeapMb,
       onProgress: host.onProgress,
-      base: withBase ? { sha: p.change.baseSha, files: p.change.files, ...(host.readBase ? { read: host.readBase } : {}) } : undefined,
+      base: withBase ? { sha: p.change.baseSha, files: p.change.files, coverage: p.change.coverage, ...(host.readBase ? { read: host.readBase } : {}) } : undefined,
       ...(host.inventory ? { inventory: host.inventory(p.workDir) } : {}),
     });
   } catch (error) {
