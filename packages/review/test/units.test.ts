@@ -9,7 +9,8 @@
 import { makeLineSet } from "../../../tests/line-set.mjs";
 import { afterAll, expect, it } from "vitest";
 import { buildFindBrief, buildVerifyBrief, hunkRows, readCoverage, completionRecord, verifyPartDistance } from "@openqodex/core";
-import { hunkRefs, obligations, unitsOf, GROUP_DIFF_BYTES, MAX_UNIT_DIFF_BYTES } from "../src/units.js";
+import { hunkRefs, obligations, GROUP_DIFF_BYTES, MAX_UNIT_DIFF_BYTES } from "../src/units.js";
+import { unitsOf } from "./units-of.js";
 import { deliverRanges } from "../src/conversation.js";
 import { fragmentSnapshotText } from "../src/line-fragments.js";
 import { snapshotText } from "../src/snapshot.js";
@@ -106,7 +107,7 @@ it("skips a changed file with no hunks", () => {
 });
 
 // 4. Metadata can overflow a brief even when its measured diff is small.
-it("moves the last entry to a fresh unit when the real brief exceeds 256 KB", () => {
+it("keeps every brief under 256 KB when the paths alone are longer than that", () => {
   const { change, config, scan } = fixture(["a.txt"]);
   const paths = Array.from({ length: 250 }, (_, i) => `${"long-directory/".repeat(50)}file-${i}.ts`);
   change.files = paths.map((path) => ({ path, status: "added", oldPath: null, binary: false }));
@@ -116,7 +117,8 @@ it("moves the last entry to a fresh unit when the real brief exceeds 256 KB", ()
   const render = (unit: import("@openqodex/core").ReviewUnit) => buildFindBrief({ change, config, scan, lenses: [], secrets: [] }, unit, "local").text;
   const units = unitsOf(change, refs, render);
   expect(units.length).toBeGreaterThan(1);
-  expect(units.flatMap((u) => u.hunks)).toEqual(refs);
+  expect(new Set(units.flatMap((u) => u.hunks))).toEqual(new Set(refs));
+  expect(units.flatMap((u) => u.hunks)).toHaveLength(refs.length);
   expect(units.every((u) => Buffer.byteLength(render(u)) <= 256 * 1024)).toBe(true);
 });
 
@@ -149,13 +151,12 @@ it("keeps a deleted empty file without a part or a made-up removed row", () => {
 });
 
 // 6. Fixed blocks overflow a single entry; replacement fragments cannot page.
-it("notes a single entry whose real finder brief exceeds 256 KB instead of throwing", () => {
+it("keeps a single entry whose real finder brief exceeds 256 KB instead of throwing", () => {
   const f = fixture(["a.txt"]);
   const refs = obligations(f.change, () => null);
   const render = (unit: import("@openqodex/core").ReviewUnit) => buildFindBrief({ ...f, lenses: [], secrets: [], impactBlock: "i".repeat(240 * 1024) }, unit, "local").text;
   const units = unitsOf(f.change, refs, render);
-  expect(units).toHaveLength(0);
-  expect(refs[0]!.note).toContain("MAX_BRIEF_BYTES");
+  expect(units.map((u) => u.hunks)).toEqual([refs]);
   const brief = { carried: [] };
   const coverage = readCoverage({ change: f.change, obligations: refs, briefCarried: brief.carried, trace: [] });
   expect(coverage.unread).toEqual(refs);
@@ -207,7 +208,7 @@ it("packs the same units as rendering every trial on a small fixture", () => {
     if (trial && trial.diffBytes <= (prior!.files.includes(ref.path) ? MAX_UNIT_DIFF_BYTES : GROUP_DIFF_BYTES) && trial.hunks.reduce((n, h) => n + h.rows!, 0) <= 4000 && Buffer.byteLength(render(trial)) <= 256 * 1024) slow[slow.length - 1] = trial;
     else slow.push({ id: `u${slow.length + 1}`, files: [ref.path], hunks: [ref], diffBytes: ref.bytes! });
   }
-  expect(unitsOf(f.change, refs, render)).toEqual(slow);
+  expect(unitsOf(f.change, refs, render).map(({ kind: _kind, ...unit }) => unit)).toEqual(slow);
 });
 it("names the earlier removal owner when a continuation owns a later replacement", () => {
   const f = fixture(["a.txt"]);
@@ -310,11 +311,12 @@ it("carries the byte part a verifier quote starts in when it crosses a boundary"
   expect(refs.slice(0, 2).map((p) => verifyPartDistance(p, cited, f.change))).toEqual([0, Infinity]);
 });
 
+// A lockfile, since only one is read up to 120 KB in one look.
 it("12. keeps 81 hunks of one file in one unit once briefs show their context rows", () => {
-  const { change, config, scan } = fixture(["a.txt"]);
+  const { change, config, scan } = fixture(["yarn.lock"]);
   const lines = Array.from({ length: 81 }, (_, i) => 10 + 10 * i);
-  change.coverage.set("a.txt", makeLineSet(lines));
-  change.diffs![0]!.text = "diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n" + lines.map((l) => [
+  change.coverage.set("yarn.lock", makeLineSet(lines));
+  change.diffs![0]!.text = "diff --git a/yarn.lock b/yarn.lock\n--- a/yarn.lock\n+++ b/yarn.lock\n" + lines.map((l) => [
     `@@ -${l - 3},7 +${l - 3},7 @@`, ...[3, 2, 1].map((d) => ` context line ${l - d}`), `-old ${l}`, `+${"n".repeat(900)} ${l}`, ...[1, 2, 3].map((d) => ` context line ${l + d}`),
   ].join("\n")).join("\n") + "\n";
   const refs = hunkRefs(change);
@@ -328,14 +330,14 @@ it("12. keeps 81 hunks of one file in one unit once briefs show their context ro
 });
 
 it("13. keeps 380 small hunks of one file in one unit when their brief is far under the bound", () => {
-  const { change, config, scan } = fixture(["a.txt"]);
+  const { change, config, scan } = fixture(["yarn.lock"]);
   const lines = Array.from({ length: 380 }, (_, i) => 10 + 10 * i);
-  change.coverage.set("a.txt", makeLineSet(lines));
-  change.diffs![0]!.text = "diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n" + lines.map((l) => [`@@ -${l},1 +${l},1 @@`, `-old ${l}`, `+new ${l}`].join("\n")).join("\n") + "\n";
+  change.coverage.set("yarn.lock", makeLineSet(lines));
+  change.diffs![0]!.text = "diff --git a/yarn.lock b/yarn.lock\n--- a/yarn.lock\n+++ b/yarn.lock\n" + lines.map((l) => [`@@ -${l},1 +${l},1 @@`, `-old ${l}`, `+new ${l}`].join("\n")).join("\n") + "\n";
   const refs = hunkRefs(change);
   const render = (unit: import("@openqodex/core").ReviewUnit) => buildFindBrief({ change, config, scan, lenses: [], secrets: [] }, unit, "local").text;
   const units = unitsOf(change, refs, render);
   expect(refs).toHaveLength(380);
-  expect(Buffer.byteLength(render({ id: "u1", files: ["a.txt"], hunks: refs, diffBytes: 0 }))).toBeLessThan(64 * 1024);
+  expect(Buffer.byteLength(render({ id: "u1", files: ["yarn.lock"], hunks: refs, diffBytes: 0 }))).toBeLessThan(64 * 1024);
   expect(units).toHaveLength(1);
 });

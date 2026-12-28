@@ -19,6 +19,7 @@ import type { StagedArgs, StagedCheckpointData } from "../src/stages.js";
 import { fixtureModel } from "./fixture-model.js";
 import { git } from "./repos.js";
 import { cleanupFixtures, candidate, fixture, reply, verdict } from "./staged-fixture.js";
+import { perFile } from "./units-of.js";
 import { removeTempDirs, tempDir } from "../../../tests/temp-dirs.mjs";
 
 afterAll(() => {
@@ -58,7 +59,7 @@ function setup(opts: SetupOpts = {}) {
       requests.push(structuredClone(request));
       const briefText = request.messages.find((m) => m.role === "user")!.text;
       if (briefText.startsWith("# OpenQodex post-verification reconciliation")) {
-        return reply({ version: "reconcile-1", change_id: f.change.shortId, merges: [] });
+        return reply({ version: "reconcile-2", change_id: f.change.shortId, groups: [] });
       }
       const mapped = realBriefMap.get(briefText.split("\nPrevious answer:")[0]!);
       const parsed = mapped
@@ -67,23 +68,11 @@ function setup(opts: SetupOpts = {}) {
       if (parsed.unit) {
         const pass = parsed.pass ?? "all";
         const base: FindAnswer = {
-          version: "find-2",
+          version: "find-3",
           change_id: f.change.id,
           unit: parsed.unit.id,
           examined: pass === "deep" ? [] : parsed.unit.hunks.map((h) => h.id),
-          analysis:
-            pass === "deep"
-              ? []
-              : parsed.unit.hunks.length
-                ? [
-                    {
-                      hunks: parsed.unit.hunks.map((h) => h.id),
-                      changed: "The operation changed.",
-                      could_break: "Inputs can be unsafe.",
-                      outcome: "candidate",
-                    },
-                  ]
-                : [],
+          ...(pass === "deep" ? {} : { summary: "The operation changed." }),
           candidates: pass === "all" ? [candidate(parsed.unit.files[0]!)] : [],
         };
         const out = opts.onFind ? await opts.onFind(base, parsed.unit, pass, request, parsed.prior) : base;
@@ -94,7 +83,7 @@ function setup(opts: SetupOpts = {}) {
       }
       const batch = parsed.batch!;
       const base: VerifyAnswer = {
-        version: "verify-1",
+        version: "verify-2",
         change_id: f.change.id,
         verdicts: batch.candidates.map((c) => verdict(c)),
       };
@@ -162,7 +151,7 @@ describe("shouldRunDeepPass", () => {
     ...extra,
   });
 
-  it("skips docs, config, lock, style, markup, dotfiles, digests, and exempt-only units", () => {
+  it("skips units of docs, lockfiles, build files and tests, digests, and exempt-only units", () => {
     const skippedFiles = [
       "README.md",
       "docs/guide.markdown",
@@ -179,10 +168,6 @@ describe("shouldRunDeepPass", () => {
       "pnpm-lock.yaml",
       "Cargo.lock",
       "logo.svg",
-      "styles/main.css",
-      "styles/main.scss",
-      "styles/main.less",
-      "index.html",
       "pom.xml",
       "data.csv",
       ".env",
@@ -191,11 +176,18 @@ describe("shouldRunDeepPass", () => {
       ".editorconfig",
       "LICENSE",
       "LICENSE.md",
+      "Dockerfile",
+      "infra/main.tf",
+      "infra/vars.hcl",
+      "scripts/ci.sh",
+      "scripts/ci.bash",
+      "src/app.test.ts",
+      "test/app.exs",
     ];
     for (const file of skippedFiles) {
       expect(shouldRunDeepPass(unitOf([file])), file).toBe(false);
     }
-    expect(shouldRunDeepPass(unitOf(["README.md", "package.json", "styles.css"]))).toBe(false);
+    expect(shouldRunDeepPass(unitOf(["README.md", "package.json", "src/app.test.ts"]))).toBe(false);
     expect(
       shouldRunDeepPass(
         unitOf(["src/app.ts"], {
@@ -213,11 +205,10 @@ describe("shouldRunDeepPass", () => {
     ).toBe(false);
   });
 
-  it("runs on real code files, test files, extensionless scripts, and mixed units containing code", () => {
+  it("runs on source files, styles and pages included, extensionless scripts, and mixed units holding source", () => {
     const codeFiles = [
       "src/app.ts",
       "src/app.tsx",
-      "src/app.test.ts",
       "lib/util.js",
       "lib/util.jsx",
       "lib/util.mjs",
@@ -240,15 +231,10 @@ describe("shouldRunDeepPass", () => {
       "Sources/App.swift",
       "src/App.scala",
       "migrations/001.sql",
-      "scripts/ci.sh",
-      "scripts/ci.bash",
-      "infra/main.tf",
-      "infra/vars.hcl",
       "src/App.vue",
       "src/App.svelte",
       "src/Page.astro",
       "lib/app.ex",
-      "test/app.exs",
       "src/app.erl",
       "src/core.clj",
       "lib/main.dart",
@@ -262,7 +248,10 @@ describe("shouldRunDeepPass", () => {
       "src/main.mli",
       "src/Main.hs",
       "scripts/deploy",
-      "Dockerfile",
+      "styles/main.css",
+      "styles/main.scss",
+      "styles/main.less",
+      "index.html",
     ];
     for (const file of codeFiles) {
       expect(shouldRunDeepPass(unitOf([file])), file).toBe(true);
@@ -272,7 +261,7 @@ describe("shouldRunDeepPass", () => {
 });
 
 describe("buildFindBrief and checkFindAnswer for deep pass", () => {
-  it("renders prior candidates and ruled_out entries redacted and capped, plus all 4 blind spots and existence check", () => {
+  it("renders prior candidates redacted and capped, plus all 4 blind spots and existence check", () => {
     const f = fixture(["app.ts"]);
     const secret = "sk-live-secret-token-abcdef123456";
     const unit: ReviewUnit = {
@@ -288,10 +277,6 @@ describe("buildFindBrief and checkFindAnswer for deep pass", () => {
         title: `Candidate ${i + 1}`,
         claim: i === 0 ? `Leaks ${secret} to logs.` : `Claim number ${i + 1}.`,
       })),
-      ruledOut: Array.from({ length: 25 }, (_, i) => ({
-        changed: i === 0 ? `Checks ${secret} header.` : `Change ${i + 1}.`,
-        why: `Safe for reason ${i + 1}.`,
-      })),
     };
     const { text } = buildFindBrief(
       { change: f.change, scan: f.scan, config: f.config, lenses: [], secrets: [secret] },
@@ -303,20 +288,17 @@ describe("buildFindBrief and checkFindAnswer for deep pass", () => {
     expect(text).toContain("## Already checked in Pass 1 (do not repeat)");
     expect(text).toContain("- app.ts:1 Candidate 1: Leaks [redacted] to logs.");
     expect(text).toContain("- and 5 more");
-    expect(text).toContain("Ruled out in Pass 1:");
-    expect(text).toContain("- Checks [redacted] header. -> Safe for reason 1.");
     expect(text).not.toContain(secret);
     expect(text).not.toContain("Candidate 31");
-    expect(text).not.toContain("Change 21.");
     expect(text).toContain("Blind spot 1");
     expect(text).toContain("Blind spot 2");
     expect(text).toContain("Blind spot 3");
     expect(text).toContain("Blind spot 4");
-    expect(text).toContain("`analysis: []`");
+    expect(text).toContain("Pass 1 already read every hunk of this unit.");
     expect(text).toContain("Before raising any candidate claiming an imported module, symbol or file does not exist");
   });
 
-  it("allows empty examined and analysis in deep pass while still enforcing evidence and candidate checks", () => {
+  it("allows an empty examined list in deep pass while still enforcing evidence and candidate checks", () => {
     const f = fixture(["app.ts"]);
     const unit: ReviewUnit = {
       id: "u1",
@@ -326,11 +308,10 @@ describe("buildFindBrief and checkFindAnswer for deep pass", () => {
     };
     const read = (path: string) => (path === "app.ts" ? "export const a = 1;\n" : null);
     const validDeep: FindAnswer = {
-      version: "find-2",
+      version: "find-3",
       change_id: f.change.id,
       unit: "u1",
       examined: [],
-      analysis: [],
       candidates: [
         {
           severity: "major",
@@ -370,29 +351,14 @@ describe("buildFindBrief and checkFindAnswer for deep pass", () => {
 });
 
 describe("Wave 4B selective deep pass in runStagedReview", () => {
-  it("passes Pass 1 candidates and ruled_out items to Pass 2, merges new findings, and folds duplicates cleanly", async () => {
+  it("passes Pass 1 candidates to Pass 2, merges new findings, and folds duplicates cleanly", async () => {
     const f = setup({
       files: ["app.ts"],
       realFindBrief: true,
-      onFind: (answer, unit, pass) => {
+      onFind: (answer, _unit, pass) => {
         if (pass === "all") {
           return {
             ...answer,
-            analysis: [
-              {
-                hunks: unit.hunks.map((h) => h.id),
-                changed: "Added request parser.",
-                could_break: "Bad input could crash.",
-                outcome: "candidate",
-              },
-              {
-                hunks: unit.hunks.map((h) => h.id),
-                changed: "Renamed helper.",
-                could_break: "Callers could miss rename.",
-                outcome: "ruled_out",
-                why: "All callers use the updated name.",
-              },
-            ],
             candidates: [candidate("app.ts", "Pass 1 bug")],
           };
         }
@@ -400,7 +366,6 @@ describe("Wave 4B selective deep pass in runStagedReview", () => {
         return {
           ...answer,
           examined: [],
-          analysis: [],
           candidates: [
             candidate("app.ts", "Pass 1 bug"),
             {
@@ -416,13 +381,12 @@ describe("Wave 4B selective deep pass in runStagedReview", () => {
     expect(r.missing).toEqual([]);
     expect(r.causes).toEqual([]);
     expect(r.report.verdict).toBe("passed");
-    expect(r.sessions.map((s) => s.role)).toEqual(["finder:u1:all", "finder:u1:deep", "verifier:u1:1"]);
+    expect(r.sessions.map((s) => s.role)).toEqual(["finder:u1:all", "finder:u1:deep", "verifier:1", "verifier:reconcile"]);
 
     const deepBrief = f.seenFindBriefs.find((b) => b.pass === "deep");
     expect(deepBrief).toBeDefined();
     expect(deepBrief!.text).toContain("## Already checked in Pass 1 (do not repeat)");
     expect(deepBrief!.text).toContain("app.ts:1 Pass 1 bug");
-    expect(deepBrief!.text).toContain("Renamed helper. -> All callers use the updated name.");
 
     // Exact duplicate folded into k1 (with both passes in raised_by); genuinely new bug is k2!
     const k1 = r.verdicts.find((v) => v.id === "k1");
@@ -476,7 +440,7 @@ describe("Wave 4B selective deep pass in runStagedReview", () => {
     const f = setup({ files: ["app.ts"], deadlineMs: 2 * DEEP_PASS_MIN_REMAINING_MS - 10_000 });
     const r = await runStagedReview(f.args);
     expect(r.missing).toEqual([]);
-    expect(r.sessions.map((s) => s.role)).toEqual(["finder:u1:all", "verifier:u1:1"]);
+    expect(r.sessions.map((s) => s.role)).toEqual(["finder:u1:all", "verifier:1"]);
     expect(f.openedRoles).not.toContain("finder:u1:deep");
   });
 
@@ -484,7 +448,7 @@ describe("Wave 4B selective deep pass in runStagedReview", () => {
     const f = setup({ files: ["README.md"], deadlineMs: 600_000 });
     const r = await runStagedReview(f.args);
     expect(r.missing).toEqual([]);
-    expect(r.sessions.map((s) => s.role)).toEqual(["finder:u1:all", "verifier:u1:1"]);
+    expect(r.sessions.map((s) => s.role)).toEqual(["finder:u1:all", "verifier:1"]);
     expect(f.openedRoles).not.toContain("finder:u1:deep");
   });
 
@@ -555,8 +519,9 @@ describe("Wave 4B selective deep pass in runStagedReview", () => {
     const r2 = await runStagedReview(f2.args);
     expect(r2.missing).toEqual([]);
     expect(r2.report.findings).toHaveLength(2);
-    expect(f2.openedRoles).toEqual([]);
-    expect(r2.sessions.map((s) => s.role)).toEqual(["finder:u1:all", "finder:u1:deep", "verifier:u1:1"]);
+    // No checkpoint keeps the reconciler's answer, so it alone is asked again.
+    expect(f2.openedRoles).toEqual(["verifier:reconcile"]);
+    expect(r2.sessions.map((s) => s.role)).toEqual(["finder:u1:all", "finder:u1:deep", "verifier:1", "verifier:reconcile"]);
     // Touch disk check just to ensure snapshot dir stayed valid.
     writeFileSync(join(f1.dir, ".noop"), "");
   });
@@ -579,9 +544,8 @@ describe("Wave 4B selective deep pass in runStagedReview", () => {
       },
     });
     advanceFn = f.advance;
-    // Force two distinct units so u2 waits behind u1 in the single-worker pool.
-    f.args.maxUnitBytes = 1;
-    const r = await runStagedReview(f.args);
+    // Two units, so u2 waits behind u1 in the single-worker pool.
+    const r = await runStagedReview(perFile(f.args));
     expect(r.missing).toEqual([]);
     expect(r.causes).toEqual([]);
     expect(r.report.verdict).toBe("passed");
@@ -600,8 +564,7 @@ describe("Wave 4B selective deep pass in runStagedReview", () => {
         authorize: ({ reviewer }) => !reviewer.endsWith(":deep"),
       },
     });
-    f.args.maxUnitBytes = 1;
-    const r = await runStagedReview(f.args);
+    const r = await runStagedReview(perFile(f.args));
     expect(r.missing).toEqual([]);
     expect(r.causes).toEqual([]);
     expect(r.report.verdict).toBe("passed");
@@ -700,8 +663,8 @@ describe("Wave 4B selective deep pass in runStagedReview", () => {
       expect(r.causes, label).toEqual([]);
       expect(r.report.verdict, label).toBe("passed");
       expect(r.report.findings, label).toHaveLength(1);
-      expect(f.openedRoles, label).toEqual(["finder:u1:all", "verifier:u1:1"]);
-      expect(r.sessions.map((s) => s.role), label).toEqual(["finder:u1:all", "verifier:u1:1"]);
+      expect(f.openedRoles, label).toEqual(["finder:u1:all", "verifier:1"]);
+      expect(r.sessions.map((s) => s.role), label).toEqual(["finder:u1:all", "verifier:1"]);
       expect(f.openedRoles.some((role) => role.endsWith(":deep")), label).toBe(false);
     }
   });
@@ -743,8 +706,8 @@ describe("Wave 4B selective deep pass in runStagedReview", () => {
     };
     const rStdFromDeep = await runStagedReview(sFromDeep.args);
     expect(rStdFromDeep.missing).toEqual([]);
-    expect(sFromDeep.openedRoles).toEqual(["verifier:u1:1"]);
-    expect(rStdFromDeep.sessions.map((s) => s.role)).toEqual(["finder:u1:all", "verifier:u1:1"]);
+    expect(sFromDeep.openedRoles).toEqual(["verifier:1"]);
+    expect(rStdFromDeep.sessions.map((s) => s.role)).toEqual(["finder:u1:all", "verifier:1"]);
     expect(rStdFromDeep.report.findings.map((finding) => finding.title)).toEqual(["Unsafe operation"]);
 
     // 2. Deep on -> deep off when Pass 2 added zero candidates:
@@ -771,7 +734,7 @@ describe("Wave 4B selective deep pass in runStagedReview", () => {
     const rStdMatch = await runStagedReview(sMatchHash.args);
     expect(rStdMatch.missing).toEqual([]);
     expect(sMatchHash.openedRoles).toEqual([]);
-    expect(rStdMatch.sessions.map((s) => s.role)).toEqual(["finder:u1:all", "verifier:u1:1"]);
+    expect(rStdMatch.sessions.map((s) => s.role)).toEqual(["finder:u1:all", "verifier:1"]);
     expect(rStdMatch.report.findings).toHaveLength(1);
 
     // 3. Deep off -> deep on:
@@ -804,7 +767,7 @@ describe("Wave 4B selective deep pass in runStagedReview", () => {
     };
     const rDeepNew = await runStagedReview(dFromStdNew.args);
     expect(rDeepNew.missing).toEqual([]);
-    expect(dFromStdNew.openedRoles).toEqual(["finder:u1:deep", "verifier:u1:1"]);
+    expect(dFromStdNew.openedRoles).toEqual(["finder:u1:deep", "verifier:1", "verifier:reconcile"]);
     expect(rDeepNew.report.findings.map((finding) => finding.title)).toContain("Fresh deep after standard");
 
     const dFromStdSame = setup({ files: ["app.ts"], deep: true });
@@ -851,20 +814,18 @@ describe("optional-pass budget refusals and second-reviewer gate in reviewChange
         const brief = request.messages.find((m) => m.role === "user")!.text;
         const changeId = /`change_id`: `([0-9a-f]{12})`/.exec(brief)?.[1] ?? "";
         if (brief.startsWith("# OpenQodex post-verification reconciliation")) {
-          return reply({ version: "reconcile-1", change_id: changeId, merges: [] });
+          return reply({ version: "reconcile-2", change_id: /"change_id": "([0-9a-f]{12})"/.exec(brief)?.[1], groups: [] });
         }
         if (brief.startsWith("# OpenQodex review brief: find pass")) {
           const unit = /^Unit: (u\d+)$/m.exec(brief)?.[1] ?? "u1";
           const isDeep = /^Pass: deep$/m.test(brief);
           const hunks = [...brief.matchAll(/^### (h\d+) /gm)].map((m) => m[1]!);
           return reply({
-            version: "find-2",
+            version: "find-3",
             change_id: changeId,
             unit,
             examined: isDeep ? [] : hunks,
-            analysis: isDeep
-              ? []
-              : [{ hunks, changed: "Updated constants.", could_break: "Constants hold wrong values.", outcome: "candidate" }],
+            ...(isDeep ? {} : { summary: "Updated constants." }),
             candidates: isDeep
               ? []
               : candidateLines.map((line) => ({
@@ -887,7 +848,7 @@ describe("optional-pass budget refusals and second-reviewer gate in reviewChange
           title: /^- Title: (.*)$/m.exec(m[3]!)?.[1] ?? "Bug",
         }));
         return reply({
-          version: "verify-1",
+          version: "verify-2",
           change_id: changeId,
           verdicts: candidates.map((c) => ({
             id: c.id,
@@ -905,6 +866,7 @@ describe("optional-pass budget refusals and second-reviewer gate in reviewChange
             fix: "Restore the expected constant.",
             suggested_change: null,
             tier: "finding",
+            effect: "wrong_result",
           })),
         });
       },
@@ -994,7 +956,7 @@ describe("optional-pass budget refusals and second-reviewer gate in reviewChange
         secondReviewer: second,
         budget: {
           deadlineMs: 120_000,
-          authorize: ({ reviewer }) => reviewer !== "verifier:u1:1",
+          authorize: ({ reviewer }) => reviewer !== "verifier:1",
         },
       },
     );

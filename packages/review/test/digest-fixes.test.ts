@@ -25,7 +25,8 @@ import { DiffStore, buildFindBrief, buildVerifyBrief, cleanupDiffs, readCoverage
 import type { FindAnswer, HunkRef, ReviewUnit, VerifyBatch } from "@openqodex/core";
 import { makeLineSet } from "../../../tests/line-set.mjs";
 import { jsonDigest, storeSections } from "../src/digest.js";
-import { MAX_BRIEF_BYTES, citedDigest, longestBrief, obligations, unitsOf } from "../src/units.js";
+import { MAX_BRIEF_BYTES, citedDigest, obligations } from "../src/units.js";
+import { unitsOf } from "./units-of.js";
 import { runStagedReview } from "../src/stages.js";
 import { fragmentSnapshotText } from "../src/line-fragments.js";
 import { expectLinearRepeated, growthTests, repeatedCpuMs } from "../../graph/src/test-timing.js";
@@ -62,7 +63,7 @@ it("paginates 3000 records with every scalar once and credits only sent pages", 
     verifyBrief: () => { throw new Error("No candidate needs verification."); },
     openSession: () => ({ close() {}, async send(text) {
       const unit = briefs.get(text)!;
-      return { finalText: JSON.stringify({ version: "find-2", change_id: f.change.id, unit: unit.id, examined: ["d1"], analysis: [{ hunks: ["d1"], changed: "Records changed.", could_break: "Values can be invalid.", outcome: "ruled_out" as const, why: "No defect here." }], candidates: [] }), calls: [], failure: null, sessionId: null, usage: { turns: 1, input_tokens: 1, output_tokens: 1, cost_usd: 0 } };
+      return { finalText: JSON.stringify({ version: "find-3", change_id: f.change.id, unit: unit.id, examined: ["d1"], summary: "Records changed.", candidates: [] }), calls: [], failure: null, sessionId: null, usage: { turns: 1, input_tokens: 1, output_tokens: 1, cost_usd: 0 } };
     } }),
   });
   expect(result.missing).toEqual([]);
@@ -156,11 +157,11 @@ it("verifies a store finding near the page bound using only its cited file entri
     openSession: () => ({ close() {}, async send(text) {
       const b = mapped.get(text)!;
       if (b.unit) {
-        const answer: FindAnswer = { version: "find-2", change_id: f.change.id, unit: b.unit.id, examined: ["d1"], analysis: [{ hunks: ["d1"], changed: "Store changed.", could_break: "Unsafe inputs.", outcome: "ruled_out" as const, why: "No defect here." }], candidates: b.unit.files.includes(paths[0]!) ? [{ ...candidate(paths[0]!), evidence: [candidate(paths[0]!).evidence[0]!, { file_path: paths[1]!, line_number: 1, quote: "unsafe operation" }] }] : [] };
+        const answer: FindAnswer = { version: "find-3", change_id: f.change.id, unit: b.unit.id, examined: ["d1"], summary: "Store changed.", candidates: b.unit.files.includes(paths[0]!) ? [{ ...candidate(paths[0]!), evidence: [candidate(paths[0]!).evidence[0]!, { file_path: paths[1]!, line_number: 1, quote: "unsafe operation" }] }] : [] };
         return { finalText: JSON.stringify(answer), calls: [], failure: null, sessionId: null, usage: { turns: 1, input_tokens: 1, output_tokens: 1, cost_usd: 0 } };
       }
       verified.push(text);
-      return { finalText: JSON.stringify({ version: "verify-1", change_id: f.change.id, verdicts: b.batch!.candidates.map((c) => verdict(c)) }), calls: [], failure: null, sessionId: null, usage: { turns: 1, input_tokens: 1, output_tokens: 1, cost_usd: 0 } };
+      return { finalText: JSON.stringify({ version: "verify-2", change_id: f.change.id, verdicts: b.batch!.candidates.map((c) => verdict(c)) }), calls: [], failure: null, sessionId: null, usage: { turns: 1, input_tokens: 1, output_tokens: 1, cost_usd: 0 } };
     } }),
   });
   expect(result.missing).toEqual([]);
@@ -183,7 +184,7 @@ it("plans every store page so that both finder briefs fit, the longer contracts 
   // As in a real review, the contracts pass carries its own callers block,
   // so its brief is longer than the local one by more than its pass text.
   const find = (unit: ReviewUnit, pass: import("@openqodex/core").FindPass) => buildFindBrief({ ...shared, neighbourhoodBlock: pass === "all" || pass === "contracts" ? "caller of a changed declaration\n".repeat(400) : "" }, unit, pass);
-  const units = unitsOf(f.change, obligations(f.change, fragmentSnapshotText(f.dir)), (unit, both) => longestBrief(unit, find, both));
+  const units = unitsOf(f.change, obligations(f.change, fragmentSnapshotText(f.dir)), (unit) => find(unit, "all").text);
   expect(units.length).toBeGreaterThan(1);
   expect(units.every((u) => u.digest?.kind === "store")).toBe(true);
   // The pages are packed to the bound, so the merged brief with callers decides.
@@ -351,11 +352,11 @@ it("does not credit unreadable vendored store files as reviewed, while still cre
           const unit = currentUnit!;
           return {
             finalText: JSON.stringify({
-              version: "find-2",
+              version: "find-3",
               change_id: f.change.id,
               unit: unit.id,
               examined: ["d1"],
-              analysis: [{ hunks: ["d1"], changed: "Store changed.", could_break: "Bad package.", outcome: "ruled_out" as const, why: "No defect." }],
+              summary: "Store changed.",
               candidates: [],
             }),
             calls: [],

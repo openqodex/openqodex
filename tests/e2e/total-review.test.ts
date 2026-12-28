@@ -155,11 +155,11 @@ describe.skipIf(modelTestsOff("total review with claude"))("with Claude Code as 
     expect(html, demoRun.stdout).toBeDefined();
     expect(html).toBe(join(realpathSync(reportDir(dir)), "report.html"));
     expect(lines).toContain(`Markdown: ${html!.replace(/report\.html$/, "report.md")}`);
-    // The receipt shows open findings directly and summarizes lower-severity
-    // findings, observations and possible issues on one line each.
+    // The receipt shows open findings and possible issues directly and
+    // summarizes lower-severity findings, notes and older issues on one line each.
     const openLines = lines.filter((l) => /^\s*\d+  (critical|major|minor|nitpick|info) /.test(l));
     expect(openLines.length).toBeGreaterThan(0);
-    expect(openLines.length).toBeLessThanOrEqual(report.findings.length);
+    expect(openLines.length).toBeLessThanOrEqual(report.findings.length + report.possible.length);
     const page = readFileSync(html!, "utf8");
     expect(statSync(html!).mode & 0o777).toBe(0o600);
     for (let n = 1; n <= report.findings.length; n++) expect(page.split(`id="f${n}"`).length - 1, `finding ${n}`).toBe(1);

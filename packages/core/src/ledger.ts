@@ -9,8 +9,9 @@ export const LEDGER_SCHEMA_VERSION = 1;
 
 export type LedgerEvent =
   // The units the change was split into, and "deep" when the config asks for
-  // deep reviews, else "standard".
-  | { v: 1; seq: number; at: "plan"; units: { id: string; files: string[]; hunks: number; diffBytes: number }[]; mode: string }
+  // deep reviews, else "standard". `coarse` is there when some files were read
+  // less closely, in bigger groups than usual, to end in time.
+  | { v: 1; seq: number; at: "plan"; units: { id: string; files: string[]; hunks: number; diffBytes: number }[]; mode: string; coarse?: string[] }
   // A candidate as it was raised, before anyone checked it. `unit` is null
   // when no unit holds its line, `pass` and `session` are null for a scanner.
   | {
@@ -24,10 +25,12 @@ export type LedgerEvent =
   // candidate is still placed, folded into the one that is shown.
   | { v: 1; seq: number; at: "merged"; id: string; into: string; by: "prefold" | "verify" | "reconcile" | "assemble"; reason?: string }
   // An accepted verifier answer. A later one for the same candidate replaces
-  // it, along with the merge that came from it.
+  // it, along with the merge that came from it. `cause` is there when the
+  // verifier named whether this change caused the problem, and `effect` when
+  // it named what happens if the developer ignores it.
   | {
       v: 1; seq: number; at: "verdict"; id: string; session: string | null; verdict: "confirmed" | "refuted" | "unresolved";
-      severity: string | null; confidence: number | null; tier: string | null; duplicate_of: string | null; reason: string | null;
+      severity: string | null; confidence: number | null; tier: string | null; duplicate_of: string | null; reason: string | null; cause?: string; effect?: string;
     }
   // Where the candidate ended up, and the rule that put it there. This is the
   // last word: a candidate that is "not_verified" has no verdict that counts.
@@ -101,6 +104,7 @@ function isLedgerEvent(value: unknown): value is LedgerEvent {
   if (e.at === "plan") {
     return (
       typeof e.mode === "string" &&
+      (e.coarse === undefined || (Array.isArray(e.coarse) && e.coarse.every((f) => typeof f === "string"))) &&
       Array.isArray(e.units) &&
       e.units.every((u) => typeof u === "object" && u !== null && typeof (u as Record<string, unknown>).id === "string" && Array.isArray((u as Record<string, unknown>).files) && (u as { files: unknown[] }).files.every((f) => typeof f === "string") && typeof (u as Record<string, unknown>).hunks === "number" && typeof (u as Record<string, unknown>).diffBytes === "number")
     );
@@ -129,7 +133,8 @@ function isLedgerEvent(value: unknown): value is LedgerEvent {
       numberOrNull(e.confidence) &&
       stringOrNull(e.tier) &&
       stringOrNull(e.duplicate_of) &&
-      stringOrNull(e.reason)
+      stringOrNull(e.reason) &&
+      (e.effect === undefined || typeof e.effect === "string")
     );
   }
   return typeof e.group === "string" && VALID_GROUPS.has(e.group) && typeof e.rule === "string" && (e.folded_into === undefined || stringOrNull(e.folded_into));

@@ -33,8 +33,8 @@
 // 8. A model review scores with no cost and no tokens, because the scorer
 //    reads only the laptop's completion record, so the score, the index and
 //    the forecast never see what a server run spent.
-// 9. Staged answers lose a script finding through missing hunk analysis or
-//    invalid evidence, or verify the wrong candidate. Check the saved
+// 9. Staged answers lose a script finding through a hunk left out of
+//    `examined` or invalid evidence, or verify the wrong candidate. Check the saved
 //    finding and the find/verify protocol fields, including scanner refutations.
 // 10. A non-null reply stops being the answer in a staged or correction call.
 // 11. A transport failure is final, two failures of one job do not halt,
@@ -454,18 +454,12 @@ describe("the scripted model", () => {
     writeFileSync(join(dir, "s.json"), JSON.stringify(script()));
     expect(execFileSync(process.execPath, ["--input-type=module", "-e", `import { readScript } from ${JSON.stringify(pathToFileURL(join(benchRoot, "lib/scripted-model.mjs")).href)}; process.stdout.write(JSON.stringify(readScript(${JSON.stringify(join(dir, "s.json"))}).script));`], { encoding: "utf8" })).toBe(JSON.stringify(script()));
   });
-  it("finds only this unit's findings with every hunk analysed and the exact diff evidence", async () => {
+  it("finds only this unit's findings with every hunk examined and the exact diff evidence", async () => {
     const reviewer = createScriptedReviewer(script({ findings: [pathFinding, { ...pathFinding, file_path: "other.py" }] }));
     const brief = ["# OpenQodex review brief: find pass", "- `change_id`: `0123456789ab`.", "Unit: u2", "### h4 files/app.py 16-17", "```diff", "--- a/files/app.py", "+++ b/files/app.py", "@@ -16,1 +16,2 @@", "-    path = old_path", "+    name = request.args.get('name', '')", "+    path = os.path.join(UPLOAD_DIR, name)", "```", "### h5 files/app.py 24-24", "```diff", "@@ -23,0 +24,1 @@", "+    app.run(debug=True)", "```", "## Answer", "# OpenQodex review brief: verify pass"].join("\n");
     const answer = await reviewer.complete({ messages: [{ role: "user", text: brief }, { role: "user", text: "Fix the previous answer." }], maxOutputTokens: 1000 });
     const value = JSON.parse(answer.message.text);
-    expect(value).toMatchObject({ version: "find-2", change_id: "0123456789ab", unit: "u2", examined: ["h4", "h5"], candidates: [{ file_path: pathFinding.file_path, line_number: 17, claim: pathFinding.problem, evidence: [{ file_path: pathFinding.file_path, line_number: 17, quote: "    path = os.path.join(UPLOAD_DIR, name)" }] }] });
-    expect(value.analysis.map((a) => a.hunks)).toEqual([["h4", "h5"]]);
-    expect(value.analysis[0].outcome).toBe("candidate");
-    for (const entry of value.analysis) {
-      expect(entry.changed.length).toBeGreaterThan(0);
-      expect(entry.could_break.length).toBeGreaterThan(0);
-    }
+    expect(value).toMatchObject({ version: "find-3", change_id: "0123456789ab", unit: "u2", examined: ["h4", "h5"], summary: script().summary, candidates: [{ file_path: pathFinding.file_path, line_number: 17, claim: pathFinding.problem, evidence: [{ file_path: pathFinding.file_path, line_number: 17, quote: "    path = os.path.join(UPLOAD_DIR, name)" }] }] });
     const empty = createScriptedReviewer(script());
     expect(JSON.parse((await empty.complete({ messages: [{ role: "user", text: brief }], maxOutputTokens: 1000 })).message.text).candidates).toEqual([]);
   });
@@ -476,10 +470,10 @@ describe("the scripted model", () => {
     const brief = ["# OpenQodex review brief: verify pass", "- `change_id`: `0123456789ab`.", "### c1 (scanner)", "- Location: files/app.py:17", "- Severity: major", "- Category: security", "### k2 (finder)", "- Location: files/app.py:17-18", `- Title: ${pathFinding.title}`, "- Category: security", "### k3 (finder)", "- Location: files/app.py:17", "- Title: Renamed claim", "- Category: security"].join("\n");
     const answer = await reviewer.complete({ messages: [{ role: "user", text: brief }], maxOutputTokens: 1000 });
     const value = JSON.parse(answer.message.text);
-    expect(value).toEqual({ version: "verify-1", change_id: "0123456789ab", verdicts: [
+    expect(value).toEqual({ version: "verify-2", change_id: "0123456789ab", verdicts: [
       { id: "c1", verdict: "refuted", reason: script().dropReason, severity: "major", category: "security", confidence: 1, file_path: "files/app.py", line_number: 17, line_end: 17, title: "", problem: "", consequence: "", fix: "", suggested_change: null, tier: "finding", duplicate_of: null },
-      { id: "k2", verdict: "confirmed", reason: pathFinding.problem, severity: pathFinding.severity, category: pathFinding.category, confidence: 1, file_path: pathFinding.file_path, line_number: 17, line_end: 18, title: pathFinding.title, problem: pathFinding.problem, consequence: pathFinding.consequence, fix: pathFinding.fix, suggested_change: null, tier: "finding", duplicate_of: null },
-      { id: "k3", verdict: "confirmed", reason: other.problem, severity: other.severity, category: other.category, confidence: 1, file_path: other.file_path, line_number: 17, line_end: 17, title: other.title, problem: other.problem, consequence: other.consequence, fix: other.fix, suggested_change: null, tier: "finding", duplicate_of: null },
+      { id: "k2", verdict: "confirmed", reason: pathFinding.problem, severity: pathFinding.severity, category: pathFinding.category, confidence: 1, file_path: pathFinding.file_path, line_number: 17, line_end: 18, title: pathFinding.title, problem: pathFinding.problem, consequence: pathFinding.consequence, fix: pathFinding.fix, suggested_change: null, tier: "finding", effect: "wrong_result", duplicate_of: null },
+      { id: "k3", verdict: "confirmed", reason: other.problem, severity: other.severity, category: other.category, confidence: 1, file_path: other.file_path, line_number: 17, line_end: 17, title: other.title, problem: other.problem, consequence: other.consequence, fix: other.fix, suggested_change: null, tier: "finding", effect: "wrong_result", duplicate_of: null },
     ] });
   });
 

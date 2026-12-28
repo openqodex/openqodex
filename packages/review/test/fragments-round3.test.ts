@@ -8,7 +8,8 @@ import { join } from "node:path";
 import { buildFindBrief, buildVerifyBrief, changedHunks, completionRecord, diffIndex, hunkRows, readCoverage, renderReceipt, renderReview, setFragmentSource, singlePassCoverage, stagedDiffCache } from "@openqodex/core";
 import type { HunkRef, ReviewUnit, ReviewerRecord } from "@openqodex/core";
 import { makeLineSet } from "../../../tests/line-set.mjs";
-import { longestBrief, MAX_BRIEF_BYTES, obligations, unitsOf } from "../src/units.js";
+import { MAX_BRIEF_BYTES, obligations, partBudget } from "../src/units.js";
+import { unitsOf } from "./units-of.js";
 import { deliverRanges, redactSnapshot } from "../src/conversation.js";
 import { checkEvidence } from "../src/evidence-check.js";
 import { fragmentSnapshotText } from "../src/line-fragments.js";
@@ -21,7 +22,7 @@ const reviewer: ReviewerRecord = { driver: "fixture", version: "1", pid: null, s
 type Fixture = ReturnType<typeof fixture>;
 const find = (f: Fixture, secrets: string[], extra = 0) => (unit: ReviewUnit, pass: "local" | "contracts") =>
   buildFindBrief({ ...f, secrets, lenses: [], instructions: pass === "contracts" && extra ? "r".repeat(extra) : undefined }, unit, pass);
-// The longest real brief of a unit over both passes, as the review measures it.
+// The longest real brief of a unit over both passes.
 const longest = (f: Fixture, secrets: string[], extra = 0) => (unit: ReviewUnit) => {
   const local = find(f, secrets, extra)(unit, "local").text;
   const contracts = find(f, secrets, extra)(unit, "contracts").text;
@@ -108,18 +109,18 @@ it("R3.3 reads a 5 MB neighbour once for 50 citations on short lines", () => {
   expect(bytes).toBeLessThan(1.5 * rows[30]!.length);
 }, 60_000);
 
-it("R3.6 recuts parts against the longer pass with the real file list, so every part fits", () => {
+it("R3.6 cuts parts against the longer pass with the real file list, so every part fits", () => {
   const f = fixture(["a.txt"]);
   const text = "z".repeat(1024 * 1024);
   writeFileSync(join(f.dir, "a.txt"), text + "\n");
   f.change.diffs = [{ path: "a.txt", text: `@@ -0,0 +1 @@\n+${text}\n` }];
   const refs = obligations(f.change, fragmentSnapshotText(f.dir));
-  // The review measures with longestBrief; round 2 measured the local pass alone.
-  const units = unitsOf(f.change, refs, (unit) => longestBrief(unit, find(f, [], 100 * 1024)));
+  // The review measures the merged pass; round 2 measured the local pass alone.
+  const units = unitsOf(f.change, refs, longest(f, [], 100 * 1024));
   for (const unit of units) for (const pass of ["local", "contracts"] as const) expect(Buffer.byteLength(find(f, [], 100 * 1024)(unit, pass).text)).toBeLessThanOrEqual(MAX_BRIEF_BYTES);
   expect(refs.some((h) => h.note)).toBe(false);
   expect(readCoverage({ change: f.change, obligations: refs, briefCarried: units.flatMap((u) => u.hunks), trace: [] }).unread).toEqual([]);
-  // R3.9: a recut part names its final id.
+  // R3.9: a part names its final id.
   expect(refs.every((h, i) => h.id === `h${i + 1}` && h.fragment!.of === h.id)).toBe(true);
 }, 60_000);
 
@@ -256,14 +257,16 @@ it("R3.18 pages a 700 KB removed line with stages off until the deletion is give
   expect(given).toEqual([expect.objectContaining({ path: "a.txt", deletion: "a.txt#0", by: "page" })]);
 }, 60_000);
 
-it("R3.19 recuts a removed line with the run's secrets so offsets follow the redacted grid", () => {
+it("R3.19 cuts a removed line with the run's secrets so offsets follow the redacted grid", () => {
   // A 23-byte secret shifts every later byte by 13 on the redacted grid.
   const secret = "SECRET12345678901234567";
   const old = "o".repeat(1000) + secret + "p".repeat(1024 * 1024) + "q".repeat(5000);
   const redacted = old.replace(secret, "[redacted]");
   const f = removedLine(old);
-  const refs = obligations(f.change, fragmentSnapshotText(f.dir), stagedDiffCache(f.change, [secret]));
-  const units = unitsOf(f.change, refs, longest(f, [secret], 150 * 1024));
+  const brief = longest(f, [secret], 150 * 1024);
+  const fixed = Buffer.byteLength(brief({ id: "u1", files: [], hunks: [], diffBytes: 0 }));
+  const refs = obligations(f.change, fragmentSnapshotText(f.dir), stagedDiffCache(f.change, [secret]), partBudget(fixed));
+  const units = unitsOf(f.change, refs, brief);
   for (const unit of units) for (const pass of ["local", "contracts"] as const) {
     const text = find(f, [secret], 150 * 1024)(unit, pass).text;
     expect(Buffer.byteLength(text)).toBeLessThanOrEqual(MAX_BRIEF_BYTES);

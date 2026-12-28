@@ -1,3 +1,4 @@
+import type { FileKind } from "./file-kinds.js";
 import type { LineSet } from "./line-set.js";
 import type { ReviewerEntry } from "./reviewers.js";
 import { entryLabel } from "./reviewers.js";
@@ -754,9 +755,15 @@ export type HunkRef = {
 
 // A find unit: one changed file, or a group of small files whose diffs stay
 // under the unit size bound, or one slice of a large file. Every hunk of the
-// change belongs to exactly one unit.
+// change belongs to exactly one unit. `kind`: what all its files are, absent
+// on a digest unit. A source unit also has a `risk`, from the code graph's
+// facts alone, and names the changed tests of its files (`relatedTests`),
+// which another unit holds.
 export type ReviewUnit = {
   id: string; files: string[]; hunks: HunkRef[]; diffBytes: number;
+  kind?: FileKind;
+  risk?: "high" | "normal";
+  relatedTests?: string[];
   digest?: { id: string; kind: "json" | "store"; text: string; processed: string[]; omitted: { path: string; lines: [number, number]; why: string }[] };
 };
 
@@ -765,11 +772,10 @@ export type ReviewUnit = {
 // reports and readers still parse them.
 export type FindPass = "all" | "local" | "contracts" | "deep";
 
-// Compact Pass 1 summary handed to the optional Pass 2 ("deep") brief so it
-// avoids repeating candidates or ruled-out items from Pass 1.
+// The Pass 1 candidates handed to the optional Pass 2 ("deep") brief, so it
+// does not repeat them.
 export type FindPrior = {
   candidates: readonly { file_path: string; line_number: number; title: string; claim: string }[];
-  ruledOut: readonly { changed: string; why: string }[];
 };
 
 // One line of code a finder or the verifier cites as proof. `quote` is the
@@ -793,19 +799,16 @@ export type FindCandidate = {
   lens?: string | null;
 };
 
-// One change that alters behaviour, as a finder read it: the hunks that make
-// it, what it could break, and whether a candidate raises it or the code
-// rules it out (`why`, one sentence).
-export type FindAnalysis = { hunks: string[]; changed: string; could_break: string; outcome: "candidate" | "ruled_out"; why?: string | null };
-
-// A finder's answer: what it examined (every hunk id of its unit, once), its
-// reasoning per change that alters behaviour, and its candidates.
+// A finder's answer: what it examined (every hunk id of its unit, once), one
+// sentence on what its unit's change does (`summary`, for the report's), and
+// its candidates. It gives no account of the changes it found harmless: a
+// verifier judges every doubt, so a finder has nothing to rule out.
 export type FindAnswer = {
-  version: "find-2";
+  version: "find-3";
   change_id: string;
   unit: string;
   examined: string[];
-  analysis: FindAnalysis[];
+  summary?: string;
   candidates: FindCandidate[];
 };
 
@@ -814,6 +817,12 @@ export type FindAnswer = {
 export type VerifyCandidate =
   | { id: string; kind: "finder"; candidate: FindCandidate; foundBy: string[] }
   | { id: string; kind: "scanner"; candidate: Candidate };
+
+// What happens when the developer ignores a confirmed defect: something breaks
+// (`wrong_result`), a rule the repository wrote down is broken
+// (`written_rule`), a passing check proves less than it says (`weak_check`),
+// only a person who reads the code is misled (`reader_only`), or nothing.
+export type VerifyEffect = "wrong_result" | "written_rule" | "weak_check" | "reader_only" | "none";
 
 // The verifier's verdict on one candidate. `confirmed` carries the final
 // finding text and anchor; `refuted` the reason with the line that shows
@@ -838,13 +847,30 @@ export type VerifyVerdict = {
   fix: string;
   suggested_change?: string | null;
   tier: "finding" | "observation";
+  // For a confirmed finder candidate. A record from before verify-2 has none,
+  // and reads as `wrong_result`.
+  effect?: VerifyEffect;
   rule?: RuleCitation | null;
   // For a confirmed finder candidate: the lines its evidence cites in other
   // files that the verdict rests on. Only these stay on the finding.
   relied_on?: { file_path: string; line_number: number }[] | null;
+  // Whether this change caused the defect: it brought it in or exposed it, the
+  // old code had it already, or comparing the two cannot settle it. Left out,
+  // it reads as `this_change`.
+  cause?: "this_change" | "already_there" | "cannot_tell";
+  // The line that shows the cause: "base" is the old code, at its old number.
+  cause_evidence?: { file_path: string; line_number: number; side: "base" | "head"; quote: string };
+  // For a refuted candidate: the step of its failure that does not happen.
+  disproved_step?: "trigger" | "path" | "wrong_result";
+  // Set on a refutation that rests on the one implementation or caller the
+  // verifier opened, which says nothing about the others.
+  only_implementation?: boolean;
+  // For a duplicate in another file or far from the candidate it names: the
+  // one edit that repairs both.
+  same_fix?: string;
 };
 
-export type VerifyAnswer = { version: "verify-1"; change_id: string; verdicts: VerifyVerdict[] };
+export type VerifyAnswer = { version: "verify-2"; change_id: string; verdicts: VerifyVerdict[] };
 
 // The completion record: script-owned and versioned, separate from the
 // verdict. "complete" only when the reviewer was a process the tool started,
@@ -1086,8 +1112,10 @@ export type Report = {
   // Findings on lines the developer changed. Only these and `not_reviewed`
   // count toward the verdict.
   findings: ReportFinding[];
-  // Confirmed issues below the effective floor, at confidence 0.5 or higher.
-  // Shown separately and never counted toward the verdict.
+  // Issues with a question open, shown separately and never counted toward the
+  // verdict: confirmed ones below the effective floor, at confidence 0.5 or
+  // higher. A staged review adds the ones its verifier could not settle, and
+  // those it could not tell the cause of.
   possible: ReportFinding[];
   // How many findings on changed lines were left out of `findings` because
   // they sit below review.severity_threshold (and below block_on_severity).
@@ -1143,6 +1171,10 @@ export type Report = {
   // `observations_omitted`: how many were cut by the cap of 12.
   observations?: ReportFinding[];
   observations_omitted?: number;
+  // A staged review only, and absent when there are none: confirmed problems
+  // on lines this change touches that the old code already had. Never counted
+  // toward the verdict.
+  pre_existing?: ReportFinding[];
   // How long each phase of the run took. Absent in a review from the
   // two-step protocol and in a report written before the field existed.
   timings?: RunTimings;

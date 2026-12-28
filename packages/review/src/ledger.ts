@@ -2,41 +2,13 @@
 // means is in packages/core/src/ledger.ts; the staged review only says what
 // happened, and this file turns it into events.
 import { LEDGER_SCHEMA_VERSION, candidateMark, redactByFingerprint, redactSecrets, scannerCategory } from "@openqodex/core";
-import type { Candidate, LedgerEvent, LedgerRecord, ReviewUnit, SecretFingerprint, VerifyAnswer } from "@openqodex/core";
+import type { Candidate, LedgerEvent, LedgerRecord, ReviewUnit, SecretFingerprint, StagedAssemblyResult, VerifyAnswer } from "@openqodex/core";
 import type { FragmentRead } from "./line-fragments.js";
-import type { StagedCause } from "./outcome.js";
-import type { DroppedCandidate, FoldedCandidateGroup, ReconcileMerge, VerdictRecord } from "./stages.js";
+import type { DroppedCandidate, FoldedCandidateGroup, ReconcileMerge } from "./stages.js";
 
 // An event before it has its number.
 type Entry = LedgerEvent extends infer E ? (E extends LedgerEvent ? Omit<E, "v" | "seq"> : never) : never;
 type Raised = Extract<Entry, { at: "raised" }>;
-type Placed = Extract<Entry, { at: "placed" }>;
-
-// Why an unresolved candidate raised with enough confidence is not shown.
-export type Unshown = { rule: "rule_disabled" } | { rule: "duplicate"; into: string | null };
-
-// The place of a row of verdicts.json. `cause` and `unshown` are what the row
-// does not say. Every outcome not named here hides the candidate by that rule.
-function placeOf(row: VerdictRecord, cause: StagedCause["cause"] | undefined, unshown: Unshown | undefined): Pick<Placed, "group" | "rule" | "folded_into"> {
-  switch (row.outcome) {
-    case "finding":
-    case "observation":
-      return { group: row.outcome, rule: "confirmed" };
-    case "possible":
-      return { group: "possible", rule: row.verdict === "unresolved" ? "unresolved" : "below_floor" };
-    case "low_confidence":
-      return { group: "low_confidence", rule: "below_floor" };
-    case "unresolved":
-      if (unshown === undefined) return { group: "low_confidence", rule: "unresolved" };
-      return { group: "hidden", rule: unshown.rule, ...(unshown.rule === "duplicate" ? { folded_into: unshown.into } : {}) };
-    case "not_verified":
-      return { group: "not_verified", rule: cause ?? "reviewer_failed" };
-    case "duplicate":
-      return { group: "hidden", rule: "duplicate", folded_into: row.folded_into };
-    default:
-      return { group: "hidden", rule: row.outcome };
-  }
-}
 
 function frozen<T>(value: T): T {
   if (typeof value === "object" && value !== null) for (const inner of Object.values(value)) frozen(inner);
@@ -68,8 +40,8 @@ export function createRunLedger(args: { read: FragmentRead; secrets: string[]; f
   };
 
   return {
-    plan(units: readonly ReviewUnit[], mode: string): void {
-      events.push({ at: "plan", units: units.map((u) => ({ id: u.id, files: u.files.map(clean), hunks: u.hunks.length, diffBytes: u.diffBytes })), mode });
+    plan(units: readonly ReviewUnit[], mode: string, coarse: readonly string[]): void {
+      events.push({ at: "plan", units: units.map((u) => ({ id: u.id, files: u.files.map(clean), hunks: u.hunks.length, diffBytes: u.diffBytes })), mode, ...(coarse.length > 0 ? { coarse: coarse.map(clean) } : {}) });
     },
 
     scannerRaised(c: Candidate, unit: string | null): void {
@@ -103,8 +75,8 @@ export function createRunLedger(args: { read: FragmentRead; secrets: string[]; f
       for (const v of answer.verdicts) {
         // The staged review writes the reconciler's merges into the verdicts.
         const own = v.duplicate_of && !reconcilerMerges.some((m) => m.drop === v.id && m.keep === v.duplicate_of) ? v.duplicate_of : null;
-        const verdict = { verdict: v.verdict, severity: v.severity, confidence: v.confidence, tier: v.tier, duplicate_of: own, reason: clean(v.reason) };
-        const fingerprint = JSON.stringify({ ...verdict, title: v.title, problem: v.problem, consequence: v.consequence, fix: v.fix, file_path: v.file_path, line_number: v.line_number, line_end: v.line_end });
+        const verdict = { verdict: v.verdict, severity: v.severity, confidence: v.confidence, tier: v.tier, duplicate_of: own, reason: clean(v.reason), ...(v.cause ? { cause: v.cause } : {}), ...(v.effect ? { effect: v.effect } : {}) };
+        const fingerprint = JSON.stringify({ ...verdict, category: v.category, title: v.title, problem: v.problem, consequence: v.consequence, fix: v.fix, suggested_change: v.suggested_change, file_path: v.file_path, line_number: v.line_number, line_end: v.line_end, rule: v.rule, relied_on: v.relied_on, cause_evidence: v.cause_evidence });
         if (said.get(v.id) === fingerprint) continue;
         said.set(v.id, fingerprint);
         entries.push({ at: "verdict", id: v.id, session, ...verdict });
@@ -126,37 +98,15 @@ export function createRunLedger(args: { read: FragmentRead; secrets: string[]; f
       events.push(...waiting.splice(0).flatMap((w) => w.entries));
     },
 
-    // The rows of verdicts.json, once the report is final.
-    placed(rows: readonly VerdictRecord[], causes: ReadonlyMap<string, StagedCause["cause"]>, unshown: ReadonlyMap<string, Unshown>): void {
-      const rowOf = new Map(rows.map((row) => [row.id, row]));
+    // The end of every candidate, as the report was assembled.
+    placed({ verdicts, merges, placements }: Pick<Extract<StagedAssemblyResult, { ok: true }>, "verdicts" | "merges" | "placements">): void {
+      const rowOf = new Map(verdicts.map((row) => [row.id, row]));
       for (const { drop, keep, reason } of reconcilerMerges) {
         const row = rowOf.get(drop);
         if (row?.verdict === "confirmed" && row.duplicate_of === keep) events.push({ at: "merged", id: drop, into: keep, by: "reconcile", reason: clean(reason) });
       }
-      const places = rows.map((row): Placed => ({ at: "placed", id: row.id, ...placeOf(row, causes.get(row.id), unshown.get(row.id)) }));
-      // A fold the merges so far do not lead to is the report's own
-      // deduplication. Candidates with no merge yet come first: theirs often
-      // completes the way of another.
-      const standing = new Map<string, string>();
-      for (const event of events) {
-        if (event.at === "merged") standing.set(event.id, event.into);
-        else if (event.at === "verdict") standing.delete(event.id);
-      }
-      const leadsTo = (from: string, into: string): boolean => {
-        const seen = new Set<string>();
-        for (let id: string | undefined = from; id !== undefined && !seen.has(id); id = standing.get(id)) {
-          if (id === into) return true;
-          seen.add(id);
-        }
-        return false;
-      };
-      const folds = places.flatMap((p) => (p.folded_into ? [{ id: p.id, into: p.folded_into }] : []));
-      for (const { id, into } of [...folds.filter((f) => !standing.has(f.id)), ...folds.filter((f) => standing.has(f.id))]) {
-        if (leadsTo(id, into)) continue;
-        standing.set(id, into);
-        events.push({ at: "merged", id, into, by: "assemble" });
-      }
-      events.push(...places);
+      for (const merge of merges) events.push({ at: "merged", ...merge, by: "assemble" });
+      for (const place of placements) events.push({ at: "placed", ...place });
     },
 
     record(): LedgerRecord {

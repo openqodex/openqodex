@@ -8,5 +8,5 @@ export { FINDING_CODE_MAX_BYTES, renderHtml, renderUnavailableHtml } from "./htm
 export type { HtmlInput, HtmlUsage, HtmlUsageCall, UnavailableSentTo } from "./html.js";
 export { DISPLAY_MAX_BYTES, DISPLAY_MAX_ROWS, buildDisplay, buildExcerptDisplay, checkDisplay, displayJson, parseHunks } from "./display.js";
 export type { Display, DisplayFile, DisplayHunk, DisplayRow } from "./display.js";
-export { display, displayCoverage, escapeMarkdown, formatDuration, formatTokenUsage, formatWholeRepoUnopened, incompleteCause, notOpenedLabel, openFindings, orderFindings, outsideGroups, scannerShortSummary, summarizeRepoHistory, wholeRepoCoverageSummary } from "./common.js";
+export { display, displayCoverage, escapeMarkdown, formatDuration, formatTokenUsage, formatWholeRepoUnopened, incompleteCause, namesPlaces, notOpenedLabel, openFindings, orderFindings, otherPlaces, outsideGroups, repeatNotes, repeatPlaces, scannerShortSummary, summarizeRepoHistory, wholeRepoCoverageSummary } from "./common.js";
 export type { DisplayCoverage, DisplayUnreadRange, IncompleteCause, OpenFindingsResult, OutsideGroup, RepoHistoryCounts, RepoHistoryEntry, RepoHistoryRecent, RepoHistorySummary } from "./common.js";

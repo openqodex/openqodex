@@ -2,14 +2,14 @@
 
 Change `597352237e51` against `HEAD`, 11 files, +45 -16
 
-Summary: Reviewed units u1. The planted operation changes here.
+Summary: Reviewed units u1, u2, u3. The planted operation changes here. The planted operation changes here. The planted operation changes here.
 
 | | |
 |---|---|
 | Blocks at | none set, warnings only |
 | Examined | all 18 changed ranges |
 | Scanners | 15 scanners ran, 5 had nothing to check |
-| Usage | <SECONDS>, 7 sessions, 0.01M tokens \(7,000 in, 3,500 out\) \(codex, effort medium\) |
+| Usage | <SECONDS>, 10 sessions, 0.01M tokens \(10,000 in, 5,000 out\) \(codex, effort medium\) |
 
 ## Highest severity findings (12)
 
@@ -269,9 +269,9 @@ scripts/deploy.sh: 7 brief, 11 brief
 
 ## Usage
 
-<SECONDS>, 7 sessions, 0.01M tokens \(7,000 in, 3,500 out\) \(codex, effort medium\)
+<SECONDS>, 10 sessions, 0.01M tokens \(10,000 in, 5,000 out\) \(codex, effort medium\)
 
-Reviewer: codex 0.160.0, effort medium, <SECONDS> s, 7 runs, 0.01M tokens \(7,000 in, 3,500 out\)
+Reviewer: codex 0.160.0, effort medium, <SECONDS> s, 10 runs, 0.01M tokens \(10,000 in, 5,000 out\)
 
 ---
 

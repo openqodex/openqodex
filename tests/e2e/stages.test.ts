@@ -70,13 +70,13 @@ it("a finder failing twice names its hunks and pass and keeps other findings", (
   expect(others.length).toBeGreaterThan(0);
   expect(r.report.findings.some((f) => findingSource(f) === "agent" && others.includes(f.file_path))).toBe(true);
 });
-it("leaves a unit incomplete when its finder never supplies valid evidence for its analysis", () => {
+it("leaves a unit incomplete when its finder never supplies valid evidence for what it raised", () => {
   const r = review("stages-bad-evidence", "review:\n  stages: true\n", { OPENQODEX_STANDIN_BAD_EVIDENCE: "u1:all" });
   expect(r.result.status, r.result.stderr).toBe(2);
   expect(r.report.completion!.status).toBe("incomplete");
   expect(r.report.completion!.missing.join(" ")).toContain("unit u1 was not examined by all");
   const rounds = readJson<{ by: string; errors: string[] }[]>(join(r.out, "rounds.json"));
-  expect(rounds.some((round) => round.by.startsWith("finder:u1:all") && round.errors.some((e) => e.includes("says candidate")))).toBe(true);
+  expect(rounds.some((round) => round.by.startsWith("finder:u1:all") && round.errors.some((e) => e.startsWith("every candidate raised on ")))).toBe(true);
 });
 it("blocks on a deep finding even when another change keeps failing its evidence check", () => {
   const dir = baseline();
@@ -90,7 +90,7 @@ it("blocks on a deep finding even when another change keeps failing its evidence
   const result = run("stages-deep-evidence", dir, ["review", "--reviewer", "claude", "--skip", "semgrep,osv-scanner", "--no-color"], { env });
   const saved = report(dir);
   const rounds = readJson<{ by: string; errors: string[] }[]>(join(reportDir(dir), "rounds.json"));
-  expect(rounds.filter((r) => r.by === "finder:u1:deep" && r.errors.some((e) => e.includes("says candidate")))).toHaveLength(2);
+  expect(rounds.filter((r) => r.by === "finder:u1:deep" && r.errors.some((e) => e.startsWith("every candidate raised on ")))).toHaveLength(2);
   expect(result.status, result.stderr).toBe(1);
   expect(saved.verdict).toBe("blocked");
   expect(saved.findings.map((f) => f.title)).toEqual(["Sum subtracts"]);

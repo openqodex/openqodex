@@ -118,12 +118,13 @@ const TRACKED_ONLY = "--tracked-only";
 const COMMITTED = "--committed";
 const REUSE = "--reuse";
 const FRESH = "--fresh";
+const DEEP = "--deep";
 const STAGE_MODES = ["one-step", "staged", "auto"] as const;
 
 // `drivers`: the reviewers to choose from; tests pass a model provider stand-in.
 export async function run(args: string[], drivers?: ReviewerDriver[]): Promise<number> {
   const { global, bools, values, positionals } = parseFlags(args, {
-    bools: [...SCOPE_BOOLS, TRACKED_ONLY, COMMITTED, REUSE, FRESH, "--agent", "--finalize", ALL, NO_GRAPH, HANDED_OFF],
+    bools: [...SCOPE_BOOLS, TRACKED_ONLY, COMMITTED, REUSE, FRESH, DEEP, "--agent", "--finalize", ALL, NO_GRAPH, HANDED_OFF],
     values: [...SCOPE_VALUES, "--only", "--skip", "--run", STAGES, ...OWN_REVIEW_FLAGS],
     positionals: 1,
   });
@@ -131,11 +132,13 @@ export async function run(args: string[], drivers?: ReviewerDriver[]): Promise<n
   const finalize = bools.has("--finalize");
   const reuse = bools.has(REUSE);
   const fresh = bools.has(FRESH);
+  const deep = bools.has(DEEP);
   const noGraph = bools.has(NO_GRAPH);
   if (agent && finalize) throw new OpenQodexError("--agent and --finalize cannot be used together");
   if (reuse && fresh) throw new OpenQodexError("--reuse and --fresh cannot be used together");
   if (reuse && (agent || finalize)) throw new OpenQodexError("--reuse is for the review openqodex runs itself, not --agent or --finalize");
   if (fresh && (agent || finalize)) throw new OpenQodexError("--fresh is for the review openqodex runs itself, not --agent or --finalize");
+  if (deep && (agent || finalize)) throw new OpenQodexError("--deep is for the review openqodex runs itself, not --agent or --finalize");
   if (values.has("--run") && !finalize) throw new OpenQodexError("--run names the run to finalize and needs --finalize");
   const own = OWN_REVIEW_FLAGS.filter((f) => values.has(f));
   if (own.length > 0 && (agent || finalize)) {
@@ -147,6 +150,7 @@ export async function run(args: string[], drivers?: ReviewerDriver[]): Promise<n
   }
   const stages = values.get(STAGES);
   if (stages !== undefined && !(STAGE_MODES as readonly string[]).includes(stages)) throw new OpenQodexError(`--stages must be one of ${STAGE_MODES.join(", ")}, not ${stages}`);
+  if (deep && stages === "one-step") throw new OpenQodexError("--deep takes a second look that only a staged review has, so it cannot be used with --stages one-step");
   const web = values.get("--reviewer-web");
   if (web !== undefined && web !== "on" && web !== "off") throw new OpenQodexError(`--reviewer-web must be on or off, not ${web}`);
   // Retired in 0.24.0: a model alone does not say which tool it is for.
@@ -187,6 +191,9 @@ export async function run(args: string[], drivers?: ReviewerDriver[]): Promise<n
   }
   if (bools.has(ALL) && stages === "staged") {
     throw new OpenQodexError("--all always reviews the whole repository in one pass, so it cannot be used with --stages staged");
+  }
+  if (bools.has(ALL) && deep) {
+    throw new OpenQodexError("--all always reviews the whole repository in one pass, so it cannot be used with --deep");
   }
   if (reuse && bools.has(ALL)) {
     throw new OpenQodexError("--reuse cannot be used with --all");
@@ -229,7 +236,9 @@ export async function run(args: string[], drivers?: ReviewerDriver[]): Promise<n
       web: web === undefined ? undefined : web === "on",
       reviewerEffort,
       intentFile: values.get("--intent-file"),
-      stages: stages as ReviewOptions["stages"],
+      // The second look is part of a staged review only.
+      stages: (deep ? "staged" : stages) as ReviewOptions["stages"],
+      deep,
       reuse,
       fresh,
       drivers,

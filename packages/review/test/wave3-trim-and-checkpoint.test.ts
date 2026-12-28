@@ -15,7 +15,7 @@ import {
 } from "../src/stages.js";
 import type { StagedArgs, StagedCheckpointData } from "../src/stages.js";
 import { MAX_BRIEF_BYTES, obligations } from "../src/units.js";
-import { candidate, cleanupFixtures, fixture, reply, verdict } from "./staged-fixture.js";
+import { candidate, cleanupFixtures, fixture, reply, sixOn, verdict } from "./staged-fixture.js";
 
 afterAll(cleanupFixtures);
 
@@ -39,8 +39,10 @@ function makeSetup(answerer?: Answerer, files: string[] = ["a.txt"]) {
     model: "fixture",
     maxOutputTokens: 4096,
     async complete(request) {
-      requests.push(structuredClone(request));
       const briefText = request.messages.find((m) => m.role === "user")!.text;
+      // It finds no repeats. `requests` holds what the finders and the verifiers are asked.
+      if (briefText.startsWith("# OpenQodex post-verification reconciliation")) return reply({ version: "reconcile-2", change_id: f.change.shortId, groups: [] });
+      requests.push(structuredClone(request));
       const brief = (realBriefs.get(briefText) ?? JSON.parse(briefText.split("\nPrevious answer:")[0]!)) as {
         unit?: ReviewUnit;
         batch?: VerifyBatch;
@@ -48,25 +50,15 @@ function makeSetup(answerer?: Answerer, files: string[] = ["a.txt"]) {
       };
       const answer: FindAnswer | VerifyAnswer = brief.unit
         ? {
-            version: "find-2",
+            version: "find-3",
             change_id: f.change.id,
             unit: brief.unit.id,
             examined: brief.unit.hunks.map((h) => h.id),
-            analysis: brief.unit.hunks.length
-              ? [
-                  {
-                    hunks: brief.unit.hunks.map((h) => h.id),
-                    changed: "The operation changed.",
-                    could_break: "Inputs can be unsafe.",
-                    outcome: "ruled_out" as const,
-                    why: "No defect here.",
-                  },
-                ]
-              : [],
+            summary: "The operation changed.",
             candidates: [candidate(brief.unit.files[0]!)],
           }
         : {
-            version: "verify-1",
+            version: "verify-2",
             change_id: f.change.id,
             verdicts: brief.batch!.candidates.map((c) => verdict(c)),
           };
@@ -128,8 +120,8 @@ describe("Wave 3.1b: verifier hunk trimming and mandatory deleted-evidence sizin
     lines[299] = "const unrelatedFar = 300; // line 300";
     lines[449] = "const citedEvidence = 450; // line 450";
 
-    const f = makeSetup((answer, _req, brief) => {
-      if (answer.version === "find-2") {
+    const f = makeSetup((answer) => {
+      if (answer.version === "find-3") {
         answer.candidates = [
           {
             ...candidate("big.ts", "Unsafe call uses cited helper"),
@@ -138,14 +130,6 @@ describe("Wave 3.1b: verifier hunk trimming and mandatory deleted-evidence sizin
               { file_path: "big.ts", line_number: 10, quote: "const unsafeTarget = runUnsafe();" },
               { file_path: "big.ts", line_number: 450, quote: "const citedEvidence = 450;" },
             ],
-          },
-        ];
-        answer.analysis = [
-          {
-            hunks: brief.unit!.hunks.map((h) => h.id),
-            changed: "Updated target and helper.",
-            could_break: "Unsafe call can fail.",
-            outcome: "candidate",
           },
         ];
       }
@@ -198,6 +182,7 @@ describe("Wave 3.1b: verifier hunk trimming and mandatory deleted-evidence sizin
 
   it("treats distance === -1 deleted-evidence hunks as mandatory own parts and splits batches instead of silently dropping them", async () => {
     // Two candidates in one unit on normal-length multi-line hunks:
+    // (in a shell script: source would be cut into 14 KB parts)
     // - Candidate 1 (at line 1) cites a ~95 KB pure-deletion hunk (distance === -1).
     // - Candidate 2 (at line 30) is on a ~95 KB pure-addition hunk (distance === 0).
     // - Fixed instructions take ~95 KB.
@@ -209,41 +194,33 @@ describe("Wave 3.1b: verifier hunk trimming and mandatory deleted-evidence sizin
     const midLines = Array.from({ length: 28 }, (_, i) => `const keep_${i} = ${i};`);
     const addedLines = Array.from({ length: 420 }, (_, i) => `const added_handler_${i} = "${"a".repeat(190)}";`);
     const fileLines = ["const anchor = 1;", ...midLines, ...addedLines];
-    const f = makeSetup((answer, _req, brief) => {
-      if (answer.version === "find-2") {
+    const f = makeSetup((answer) => {
+      if (answer.version === "find-3") {
         answer.candidates = [
           {
-            ...candidate("del.ts", "Guard removed"),
+            ...candidate("del.sh", "Guard removed"),
             line_number: 1,
-            evidence: [{ file_path: "del.ts", line_number: 2, quote: "removed_guard_0", removed: true as const }],
+            evidence: [{ file_path: "del.sh", line_number: 2, quote: "removed_guard_0", removed: true as const }],
           },
           {
-            ...candidate("del.ts", "Added handler issue"),
+            ...candidate("del.sh", "Added handler issue"),
             line_number: 30,
-            evidence: [{ file_path: "del.ts", line_number: 30, quote: "added_handler_0" }],
-          },
-        ];
-        answer.analysis = [
-          {
-            hunks: brief.unit!.hunks.map((h) => h.id),
-            changed: "Removed guard block and added handler block.",
-            could_break: "Unchecked request.",
-            outcome: "candidate",
+            evidence: [{ file_path: "del.sh", line_number: 30, quote: "added_handler_0" }],
           },
         ];
       }
       return answer;
-    }, ["del.ts"]);
+    }, ["del.sh"]);
 
-    writeFileSync(join(f.dir, "del.ts"), `${fileLines.join("\n")}\n`);
+    writeFileSync(join(f.dir, "del.sh"), `${fileLines.join("\n")}\n`);
     f.change.coverage.set(
-      "del.ts",
+      "del.sh",
       makeLineSet([1, ...Array.from({ length: addedLines.length }, (_, i) => 30 + i)]),
     );
-    f.change.deletionPoints.set("del.ts", [{ after: 1, lines: removedLines.length, anchors: [1, 2] }]);
+    f.change.deletionPoints.set("del.sh", [{ after: 1, lines: removedLines.length, anchors: [1, 2] }]);
     f.change.diffs = [
       {
-        path: "del.ts",
+        path: "del.sh",
         text: [
           `@@ -1,${removedLines.length + 1} +1,1 @@`,
           " const anchor = 1;",
@@ -256,7 +233,7 @@ describe("Wave 3.1b: verifier hunk trimming and mandatory deleted-evidence sizin
     // Build real obligations and keep them in one unit so both candidates enter one addBatch([k1, k2]) call.
     const inv = obligations(f.change, fragmentSnapshotText(f.dir), stagedDiffCache(f.change, []));
     f.args.inventory = inv;
-    f.args.units = [{ id: "u1", files: ["del.ts"], hunks: inv, diffBytes: 100 }];
+    f.args.units = [{ id: "u1", files: ["del.sh"], hunks: inv, diffBytes: 100 }];
     const shared = {
       change: f.change,
       scan: f.scan,
@@ -290,7 +267,7 @@ describe("Wave 3.2a: Issue #571 mid-review checkpoint and resume", () => {
 
     // Run 1: unit u1 succeeds, unit u2 fails (simulated timeout/error).
     const run1 = makeSetup((answer, _req, brief) => {
-      if (answer.version === "find-2" && brief.unit?.files.includes("b.txt")) {
+      if (answer.version === "find-3" && brief.unit?.files.includes("b.txt")) {
         throw new Error("simulated timeout on unit 2");
       }
       return answer;
@@ -357,8 +334,10 @@ describe("Wave 3.2a: Issue #571 mid-review checkpoint and resume", () => {
       { id: "u2", files: ["b.txt"], hunks: [{ id: "h2", path: "b.txt", start: 1, end: 1, deletion: false }], diffBytes: 20 },
     ];
 
+    // a.txt fills batch 1, so b.txt's candidate is in batch 2.
     const run1 = makeSetup((answer, _req, brief) => {
-      if (answer.version === "verify-1" && brief.batch?.file === "b.txt") {
+      if (answer.version === "find-3" && brief.unit?.id === "u1") return { ...answer, candidates: sixOn("a.txt") };
+      if (answer.version === "verify-2" && brief.batch?.file === "b.txt") {
         throw new Error("simulated verifier failure on batch 2");
       }
       return answer;
@@ -377,7 +356,7 @@ describe("Wave 3.2a: Issue #571 mid-review checkpoint and resume", () => {
     expect(res1.report.verdict).toBe("incomplete");
     expect(savedCheckpoint!.finders).toHaveLength(2);
     expect(savedCheckpoint!.verifiers).toHaveLength(1);
-    expect(savedCheckpoint!.verifiers[0]!.roleBase).toBe("verifier:u1:1");
+    expect(savedCheckpoint!.verifiers[0]!.roleBase).toBe("verifier:1");
 
     const run2 = makeSetup(undefined, files);
     run2.change.id = run1.change.id;
@@ -390,8 +369,9 @@ describe("Wave 3.2a: Issue #571 mid-review checkpoint and resume", () => {
     const res2 = await runStagedReview(run2.args);
     expect(res2.missing).toEqual([]);
     expect(res2.report.verdict).not.toBe("incomplete");
-    // Both finders and verifier:u1:1 were resumed; only verifier:u2:1 opened live.
-    expect(run2.openedRoles).toEqual(["verifier:u2:1"]);
+    // Both finders and verifier:1 were resumed; only verifier:2 opened live,
+    // and the reconciler that reads what the two batches confirmed.
+    expect(run2.openedRoles).toEqual(["verifier:2", "verifier:reconcile"]);
     expect(run2.says).toContain("Resumed 2 completed finder passes from checkpoint");
     expect(run2.says).toContain("Resumed 1 completed verifier batch from checkpoint");
   });
@@ -405,18 +385,18 @@ describe("Wave 3.2a: Issue #571 mid-review checkpoint and resume", () => {
     f.args.units = units;
     f.args.checkpoint = {
       initial: {
-        version: 1,
+        version: 2,
         finders: [
           {
             unitId: "u1",
             passRole: "finder:u1:all",
             hunkIds: ["h1"],
             answer: {
-              version: "find-2",
+              version: "find-3",
               change_id: f.change.id,
               unit: "u1",
               examined: ["h1"],
-              analysis: [{ hunks: ["h1"], changed: "Changed.", could_break: "Breaks.", outcome: "candidate" }],
+              summary: "Changed.",
               candidates: [
                 {
                   ...candidate("a.txt", "Forged quote"),
@@ -445,18 +425,18 @@ describe("Wave 3.2a: Issue #571 mid-review checkpoint and resume", () => {
     f2.args.units = units;
     f2.args.checkpoint = {
       initial: {
-        version: 1,
+        version: 2,
         finders: [
           {
             unitId: "u1",
             passRole: "finder:u1:all",
             hunkIds: ["h999"],
             answer: {
-              version: "find-2",
+              version: "find-3",
               change_id: f2.change.id,
               unit: "u1",
               examined: ["h1"],
-              analysis: [{ hunks: ["h1"], changed: "Changed.", could_break: "Breaks.", outcome: "ruled_out", why: "Ok." }],
+              summary: "Changed.",
               candidates: [],
             },
             briefCarried: units[0]!.hunks,
@@ -534,9 +514,9 @@ describe("Wave 3.2a: Issue #571 mid-review checkpoint and resume", () => {
     const c2 = { id: "k1", kind: "finder" as const, candidate: candidate("a.txt", "Bug B"), foundBy: ["finder:u1:all"] };
     const batchA: VerifyBatch = { file: "a.txt", hunks: [], candidates: [c1] };
     const batchB: VerifyBatch = { file: "a.txt", hunks: [], candidates: [c2] };
-    expect(verifyBatchCheckpointKey(batchA, "verifier:u1:1")).toBe(verifyBatchCheckpointKey(batchA, "verifier:u1:1"));
-    expect(verifyBatchCheckpointKey(batchA, "verifier:u1:1")).not.toBe(verifyBatchCheckpointKey(batchB, "verifier:u1:1"));
-    expect(verifyBatchCheckpointKey(batchA, "verifier:u1:1")).not.toBe(verifyBatchCheckpointKey(batchA, "verifier:u1:2"));
+    expect(verifyBatchCheckpointKey(batchA, "verifier:1")).toBe(verifyBatchCheckpointKey(batchA, "verifier:1"));
+    expect(verifyBatchCheckpointKey(batchA, "verifier:1")).not.toBe(verifyBatchCheckpointKey(batchB, "verifier:1"));
+    expect(verifyBatchCheckpointKey(batchA, "verifier:1")).not.toBe(verifyBatchCheckpointKey(batchA, "verifier:2"));
   });
 
   it("refuses to save a finder pass when hunks remain undelivered or when the unit has byte fragments", async () => {
@@ -556,11 +536,11 @@ describe("Wave 3.2a: Issue #571 mid-review checkpoint and resume", () => {
     f1.args.openSession = () => ({
       send: async () => ({
         finalText: JSON.stringify({
-          version: "find-2",
+          version: "find-3",
           change_id: f1.change.id,
           unit: "u1",
           examined: ["h1"],
-          analysis: [{ hunks: ["h1"], changed: "Changed.", could_break: "None.", outcome: "ruled_out", why: "Ok." }],
+          summary: "Changed.",
           candidates: [],
         }),
         calls: [],
@@ -622,7 +602,7 @@ describe("Wave 3.2a: Issue #571 mid-review checkpoint and resume", () => {
     ];
 
     const run1 = makeSetup((answer, _req, brief) => {
-      if (answer.version === "find-2" && brief.unit?.files.includes("b.txt")) {
+      if (answer.version === "find-3" && brief.unit?.files.includes("b.txt")) {
         throw new Error("simulated timeout on unit 2");
       }
       return answer;
@@ -694,7 +674,7 @@ describe("Wave 3.2a: Issue #571 mid-review checkpoint and resume", () => {
   it("redacts raw secrets from checkpoint data before calling checkpoint.save", async () => {
     const rawSecret = "sk-live-secret-token-987654321";
     const f = makeSetup((answer, _req, brief) => {
-      if (answer.version === "find-2" && brief.unit) {
+      if (answer.version === "find-3" && brief.unit) {
         return {
           ...answer,
           candidates: [

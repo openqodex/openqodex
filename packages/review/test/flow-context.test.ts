@@ -163,11 +163,11 @@ function capturingProvider(): ModelReviewer & { finds: CapturedFind[] } {
       finds.push({ unit, pass, files, brief });
       const hunks = [...brief.matchAll(/^### (h\d+) /gm)].map((m) => m[1]!);
       const answer = {
-        version: "find-2",
+        version: "find-3",
         change_id: changeId,
         unit,
         examined: hunks,
-        analysis: hunks.length ? [{ hunks, changed: "Code changed.", could_break: "Flow could break.", outcome: "ruled_out" as const, why: "Checked." }] : [],
+        summary: "Code changed.",
         candidates: [],
       };
       return {

@@ -1,7 +1,6 @@
 import type { Report, ReportFinding } from "../types.js";
-import { SEVERITIES_DESC, candidateLocation, coverageLine, escapeMarkdown, location, lowConfidenceReason, orderPossible, ruleLabel, sourceLabel, verdictLine } from "./common.js";
+import { SEVERITIES_DESC, candidateLocation, countLines, coverageLine, escapeMarkdown, location, lowConfidenceReason, openQuestion, orderPossible, ruleLabel, sourceLabel, verdictLine } from "./common.js";
 import { impactLine } from "./terminal.js";
-import { renderObservations } from "./review.js";
 
 const CLOSING = "Made by Qodex: review on every pull request at https://agents.qodex.ai/login/pr-review?utm_source=openqodex&utm_medium=local-report";
 
@@ -41,14 +40,17 @@ function quote(text: string): string {
     .join("\n");
 }
 
-function findingTable(findings: ReportFinding[]): string[] {
+function findingTable(findings: ReportFinding[], possible = false): string[] {
   const ordered = SEVERITIES_DESC.flatMap((s) => findings.filter((f) => f.severity === s));
   const rows = ["| Severity | Location | Finding | Source |", "|---|---|---|---|"];
   for (const f of ordered) {
     const text = f.description ? `**${cell(f.title)}**<br>${cell(f.description)}` : `**${cell(f.title)}**`;
-    const notes = f.notes.length > 0 ? `<br>_${cell(f.notes.join("; "))}_` : "";
+    const question = possible ? openQuestion(f) : null;
+    const open = question !== null ? `<br>Open question: ${cell(question)}` : "";
+    const others = f.notes.filter((note) => note !== question);
+    const notes = others.length > 0 ? `<br>_${cell(others.join("; "))}_` : "";
     const rule = f.rule ? `<br>Rule: ${cell(ruleLabel(f.rule))}` : "";
-    rows.push(`| ${f.severity} | ${code(location(f))} | ${text}${rule}${notes} | ${code(sourceLabel(f))} |`);
+    rows.push(`| ${f.severity} | ${code(location(f))} | ${text}${open}${rule}${notes} | ${code(sourceLabel(f))} |`);
   }
   return rows;
 }
@@ -72,14 +74,12 @@ export function renderMarkdown(report: Report): string {
   if (report.findings.length === 0) out.push(report.not_reviewed.length > 0 ? "No confirmed findings on the changed lines." : "No findings on the changed lines.");
   else out.push(...findingTable(report.findings));
 
-  const observations = renderObservations(report);
-  if (observations) out.push("", observations.trimEnd());
-
   const possible = orderPossible(report);
   if (possible.length > 0) {
     // wording: session
-    out.push("", "## Possible issues (not counted)", "", `<details><summary>${possible.length} possible ${possible.length === 1 ? "issue" : "issues"}</summary>`, "", ...findingTable(possible), "", "</details>");
+    out.push("", "## Possible issues (not counted)", "", ...findingTable(possible, true));
   }
+  for (const line of countLines(report)) out.push("", line);
 
   if (report.outside_change.length > 0) {
     out.push("", "## Outside the changed lines", "", "Shown for information; these never count toward the verdict.", "");

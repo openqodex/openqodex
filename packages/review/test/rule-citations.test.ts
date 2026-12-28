@@ -51,8 +51,8 @@ function setup(answer: Answer, instructionFiles: InstructionFile[] = [AGENTS]) {
     const text = request.messages.find((m) => m.role === "user")!.text;
     const brief = text.startsWith("# OpenQodex review brief: verify pass") ? { batch: batches.get(text)! } : JSON.parse(text.split("\nPrevious answer:")[0]!) as { unit?: import("@openqodex/core").ReviewUnit; batch?: VerifyBatch; pass?: string };
     const first: FindAnswer | VerifyAnswer = brief.unit
-      ? { version: "find-2", change_id: f.change.id, unit: brief.unit.id, examined: brief.unit.hunks.map((h) => h.id), analysis: (brief.unit.hunks.length ? [{ hunks: brief.unit.hunks.map((h) => h.id), changed: "The operation changed.", could_break: "Inputs can be unsafe.", outcome: "ruled_out" as const, why: "No defect here." }] : []), candidates: brief.pass === "all" || brief.pass === "local" ? [candidate("a.txt")] : [] }
-      : { version: "verify-1", change_id: f.change.id, verdicts: brief.batch!.candidates.map((c) => verdict(c)) };
+      ? { version: "find-3", change_id: f.change.id, unit: brief.unit.id, examined: brief.unit.hunks.map((h) => h.id), summary: "The operation changed.", candidates: brief.pass === "all" || brief.pass === "local" ? [candidate("a.txt")] : [] }
+      : { version: "verify-2", change_id: f.change.id, verdicts: brief.batch!.candidates.map((c) => verdict(c)) };
     return reply(answer(first));
   } };
   const batches = new Map<string, VerifyBatch>();
@@ -78,7 +78,7 @@ function setup(answer: Answer, instructionFiles: InstructionFile[] = [AGENTS]) {
 
 // Every verdict of the verifier's answer, changed by `change`.
 const verdicts = (change: (v: VerifyVerdict) => void): Answer => (answer) => {
-  if (answer.version === "verify-1") answer.verdicts.forEach(change);
+  if (answer.version === "verify-2") answer.verdicts.forEach(change);
   return answer;
 };
 
@@ -139,8 +139,12 @@ it("drops the citation of a rule whose quote sits only under another heading tha
   expect(r.report.low_confidence).toEqual([]);
 });
 
+// What the owners ask a reviewer to say beside the rules. No citation can name it.
+const ASKED = "Say which names tell the reader nothing.";
+
 it("keeps a docs or style item with no rule an observation", async () => {
   const f = setup(verdicts((v) => { v.category = "style"; v.severity = "nitpick"; v.tier = "observation"; }));
+  f.args.instructions = ASKED;
   const r = await runStagedReview(f.args);
   expect(r.report.findings).toEqual([]);
   expect(r.report.observations).toEqual([expect.objectContaining({ title: "Unsafe operation", category: "style" })]);
@@ -150,16 +154,17 @@ it("keeps a docs or style item with no rule an observation", async () => {
 it("shows a rule finding beside thirteen observations, which keep their cap of 12", async () => {
   const lines = Array.from({ length: 14 }, (_, i) => i * 4 + 1);
   const f = setup((answer) => {
-    if (answer.version === "find-2" && answer.candidates.length) answer.candidates = [
+    if (answer.version === "find-3" && answer.candidates.length) answer.candidates = [
       ...Array.from({ length: 13 }, (_, i) => ({ ...candidate("a.txt", `Observation ${i}`), line_number: lines[i]!, category: "style" as const, evidence: [{ file_path: "a.txt", line_number: lines[i]!, quote: "unsafe operation" }] })),
       { ...candidate("a.txt", "Ungated query"), line_number: lines[13]!, evidence: [{ file_path: "a.txt", line_number: lines[13]!, quote: "unsafe operation" }] },
     ];
-    if (answer.version === "verify-1") for (const v of answer.verdicts) {
+    if (answer.version === "verify-2") for (const v of answer.verdicts) {
       if (v.title === "Ungated query") { v.line_number = lines[13]!; v.rule = RULE; }
-      else { const idx = Number(v.title.replace("Observation ", "")); v.line_number = lines[idx]!; v.tier = "observation"; v.category = "style"; }
+      else { const idx = Number(v.title.replace("Observation ", "")); v.line_number = lines[idx]!; v.tier = "observation"; v.severity = "minor"; v.category = "style"; }
     }
     return answer;
   });
+  f.args.instructions = ASKED;
   writeFileSync(join(f.dir, "a.txt"), "unsafe operation\n".repeat(lines.at(-1)!));
   f.change.coverage.set("a.txt", makeLineSet(lines));
   const r = await runStagedReview(f.args);
@@ -183,13 +188,13 @@ it("asks the verifier for the citation and for a stated exception to be checked 
   const withRules = setup((answer) => answer);
   await runStagedReview(withRules.args);
   const brief = withRules.briefs[0]!;
-  expect(brief).toContain("- `rule`: only for a broken written rule of a convention file above");
+  expect(brief).toContain("- `rule`: only for a broken written rule of a convention file below");
   expect(brief).toContain('When the file states an exception that covers this code, such as "except in tests", check it before you confirm.');
   expect(brief).toContain("Set it to `finding` for defects and broken written rules.");
   const none = setup((answer) => answer, []);
   await runStagedReview(none.args);
   expect(none.briefs[0]).not.toContain("- `rule`:");
-  expect(none.briefs[0]).toContain("Set `tier` to `observation` for style, naming, wording, clarity, conventions and test coverage items. Set it to `finding` for defects.");
+  expect(none.briefs[0]).toContain("Set its `tier` to `observation` for style, naming, wording, clarity, conventions and test coverage items. Set it to `finding` for defects.");
 });
 
 it("keeps a confirmed scanner candidate whose rule quote is wrong, and the finder's, both without the citation", async () => {

@@ -67,13 +67,18 @@ export function claudeArgs(web: boolean, model: string | null = null, effort: st
   ];
 }
 
+// How long Claude Code keeps the reviewer's prompt cache: what the developer
+// chose, else five minutes. A review's sessions start minutes apart, and a
+// cache kept for an hour costs more to write.
+const CACHE_TTL = "CLAUDE_CODE_PROMPT_CACHE_TTL";
+
 // The reviewer's environment, from an allowlist: what Claude Code needs to
 // run and to find its login (the keychain needs USER on macOS) and nothing
 // else, so no token of the developer's (GITHUB_TOKEN, NPM_TOKEN, cloud keys)
 // reaches the agent. Cloud provider variables pass only when the developer
 // set Claude Code to use that provider. Nothing ties it to a running Claude
 // Code session, whether or not `review` runs inside one.
-const ALWAYS = ["PATH", "HOME", "USER", "LOGNAME", "SHELL", "TMPDIR", "LANG", "TERM", "TZ", "CLAUDE_CONFIG_DIR", "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY", "https_proxy", "http_proxy", "no_proxy", "NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE"];
+const ALWAYS = ["PATH", "HOME", "USER", "LOGNAME", "SHELL", "TMPDIR", "LANG", "TERM", "TZ", "CLAUDE_CONFIG_DIR", "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY", "https_proxy", "http_proxy", "no_proxy", "NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE", CACHE_TTL];
 const ANTHROPIC = /^ANTHROPIC_(API_KEY|AUTH_TOKEN|BASE_URL|MODEL|SMALL_FAST_MODEL|CUSTOM_HEADERS|DEFAULT_[A-Z_]+_MODEL)$/;
 const PROVIDERS: [string, RegExp][] = [
   ["CLAUDE_CODE_USE_BEDROCK", /^(AWS_[A-Z_]+|ANTHROPIC_BEDROCK_BASE_URL)$/],
@@ -88,6 +93,7 @@ export function reviewerEnv(env: NodeJS.ProcessEnv = process.env, platform: Node
     const provider = PROVIDERS.some(([flag, re]) => env[flag] && (k === flag || re.test(k)));
     if (onAllowlist(ALWAYS, k, platform) || k.startsWith("LC_") || ANTHROPIC.test(k) || provider) out[k] = v;
   }
+  if (envValue(out, CACHE_TTL, platform) === undefined) out[CACHE_TTL] = "5m";
   out[DEPTH_ENV] = "1";
   return out;
 }

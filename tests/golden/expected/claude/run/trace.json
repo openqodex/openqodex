@@ -19,7 +19,7 @@
       41
     ],
     "ok": true,
-    "session": "verifier:u1:1"
+    "session": "finder:u2:all"
   },
   {
     "tool": "Read",
@@ -30,7 +30,7 @@
       41
     ],
     "ok": true,
-    "session": "verifier:u1:2"
+    "session": "finder:u3:all"
   },
   {
     "tool": "Read",
@@ -41,7 +41,7 @@
       41
     ],
     "ok": true,
-    "session": "verifier:u1:3"
+    "session": "verifier:1"
   },
   {
     "tool": "Read",
@@ -52,7 +52,7 @@
       41
     ],
     "ok": true,
-    "session": "verifier:u1:4"
+    "session": "verifier:2"
   },
   {
     "tool": "Read",
@@ -63,7 +63,40 @@
       41
     ],
     "ok": true,
-    "session": "verifier:u1:5"
+    "session": "verifier:3"
+  },
+  {
+    "tool": "Read",
+    "path": "app/server.py",
+    "inside": true,
+    "range": [
+      1,
+      41
+    ],
+    "ok": true,
+    "session": "verifier:4"
+  },
+  {
+    "tool": "Read",
+    "path": "app/server.py",
+    "inside": true,
+    "range": [
+      1,
+      41
+    ],
+    "ok": true,
+    "session": "verifier:5"
+  },
+  {
+    "tool": "Read",
+    "path": "app/server.py",
+    "inside": true,
+    "range": [
+      1,
+      41
+    ],
+    "ok": true,
+    "session": "verifier:6"
   },
   {
     "tool": "Read",

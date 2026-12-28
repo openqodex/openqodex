@@ -39,7 +39,7 @@ export function nothingToReviewLine(change: Change): string {
   return `Nothing to review: no changes against ${change.baseRef}`;
 }
 
-function listedPaths(paths: readonly string[], limit = 5): string {
+export function listedPaths(paths: readonly string[], limit = 5): string {
   return paths.length <= limit ? paths.join(", ") : `${paths.slice(0, limit).join(", ")} (+${paths.length - limit} more)`;
 }
 

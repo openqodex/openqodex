@@ -1,6 +1,6 @@
 import { z } from "zod";
-import { lineFragments, FIELD_SENTENCE_LIMITS, FINDER_CONFIDENCE_FLOOR, HUNK_CONTEXT_ROWS, diffEntry, diffHunks, diffIndex, lengthNotes, plainTextErrors, proseErrors, scannerCategory, scannerTerms, sentences } from "@openqodex/core";
-import type { Change, EvidenceCitation, FindAnswer, FindCandidate, FindPass, HunkRef, InstructionFile, ReviewUnit, ScanResult, VerifyAnswer, VerifyBatch, VerifyCandidate, VerifyVerdict } from "@openqodex/core";
+import { lineFragments, FIELD_SENTENCE_LIMITS, FINDER_CONFIDENCE_FLOOR, HUNK_CONTEXT_ROWS, diffEntry, diffHunks, diffIndex, isActionableVerdict, isDeclaredDesign, isTestFile, lengthNotes, plainTextErrors, proseErrors, reconstructOldText, ruleProblem, scannerCategory, scannerTerms, sentences } from "@openqodex/core";
+import type { Change, EvidenceCitation, FindAnswer, FindCandidate, FindPass, HunkRef, ImpactSummary, ImpactSymbol, InstructionFile, ReviewUnit, ScanResult, VerifyAnswer, VerifyBatch, VerifyCandidate, VerifyEffect, VerifyVerdict } from "@openqodex/core";
 
 import type { FragmentRead as SnapshotText } from "./line-fragments.js";
 
@@ -34,33 +34,54 @@ const severity = z.enum(["critical", "major", "minor", "nitpick", "info"]);
 const category = z.enum(["bug", "security", "performance", "maintainability", "style"]);
 const citation = z.object({ file_path: z.string().min(1), line_number: line, quote: z.string().min(1), removed: z.literal(true).optional() });
 const candidate = z.object({ severity, category, confidence: z.number().min(FINDER_CONFIDENCE_FLOOR).max(1), file_path: z.string().min(1), line_number: line, line_end: line.optional(), title: z.string().min(1), claim: z.string().min(1), evidence: z.array(citation).min(1).max(3), lens: z.string().nullable().optional() });
-const findSchema = z.object({ version: z.literal("find-2"), change_id: z.string(), unit: z.string(), examined: z.array(z.string()), analysis: z.array(z.object({ hunks: z.array(z.string()).min(1), changed: z.string().min(1), could_break: z.string().min(1), outcome: z.enum(["candidate", "ruled_out"]), why: z.string().nullable().optional() })), candidates: z.array(candidate) });
-const verdict = z.object({ id: z.string().min(1), verdict: z.enum(["confirmed", "refuted", "unresolved"]), reason: z.string().min(1), duplicate_of: z.string().nullable().optional(), severity, category, confidence: z.number().min(0).max(1), file_path: z.string().min(1), line_number: line, line_end: line.optional(), title: z.string(), problem: z.string(), consequence: z.string(), fix: z.string(), suggested_change: z.string().nullable().optional(), tier: z.enum(["finding", "observation"]), rule: z.object({ file: z.string().min(1), heading: z.string().min(1).nullable().default(null), quote: z.string().min(1) }).nullable().optional(), relied_on: z.array(z.object({ file_path: z.string().min(1), line_number: line })).nullable().optional() });
-const verifySchema = z.object({ version: z.literal("verify-1"), change_id: z.string(), verdicts: z.array(verdict) });
+// A summary that is no text decides nothing, so it is left out, never sent back.
+const findSchema = z.object({ version: z.literal("find-3"), change_id: z.string(), unit: z.string(), examined: z.array(z.string()), summary: z.string().optional().catch(undefined), candidates: z.array(candidate) });
+// The fields a verifier may leave out, or give as null. A wrong label for the
+// disproved step decides nothing, and a quote without its parts is no quote.
+const said = <T extends z.ZodType>(schema: T) => schema.nullish().transform((value) => value ?? undefined);
+const causeFields = {
+  cause: said(z.enum(["this_change", "already_there", "cannot_tell"])),
+  cause_evidence: z.object({ file_path: z.string().min(1), line_number: line, side: z.enum(["base", "head"]), quote: z.string() }).optional().catch(undefined),
+  disproved_step: z.enum(["trigger", "path", "wrong_result"]).optional().catch(undefined),
+  only_implementation: said(z.boolean()),
+  same_fix: said(z.string()),
+};
+// A word that is none of these is asked for again with its candidate alone.
+const effect = z.enum(["wrong_result", "written_rule", "weak_check", "reader_only", "none"]).optional().catch(undefined);
+const verdict = z.object({ id: z.string().min(1), verdict: z.enum(["confirmed", "refuted", "unresolved"]), reason: z.string().min(1), duplicate_of: z.string().nullable().optional(), severity, category, confidence: z.number().min(0).max(1), file_path: z.string().min(1), line_number: line, line_end: line.optional(), title: z.string(), problem: z.string(), consequence: z.string(), fix: z.string(), suggested_change: z.string().nullable().optional(), tier: z.enum(["finding", "observation"]), effect, rule: z.object({ file: z.string().min(1), heading: z.string().min(1).nullable().default(null), quote: z.string().min(1) }).nullable().optional(), relied_on: z.array(z.object({ file_path: z.string().min(1), line_number: line })).nullable().optional(), ...causeFields });
+const verifySchema = z.object({ version: z.literal("verify-2"), change_id: z.string(), verdicts: z.array(verdict) });
 const sameChange = (id: string, change: Change) => id === change.id || id === change.shortId;
 const shapeErrors = (error: z.ZodError) => error.issues.map((e) => `${e.path.join(".")}: ${e.message}`.replace(/\s*\n\s*/g, " "));
+
+// The lines this change took out of a file within two of an old line, each with
+// the number it had. Null when they are too long to check.
+function removedNear(path: string, line: number, change: Change): { line: number; text: string }[] | null {
+  const now = diffEntry(change, path)?.path ?? change.files.find((f) => f.oldPath === path)?.path;
+  let oldLine = 0;
+  const removed: { line: number; text: string }[] = [];
+  let skipped = false;
+  for (const hunk of now ? diffHunks(change, now, { start: Math.max(1, line - 2), end: line + 2, side: "old" }, 512 * 1024, { onLimit: () => { skipped = true; } }) : []) for (const row of hunk.split("\n")) {
+    const header = /^@@ -(\d+)(?:,\d+)? \+\d+(?:,\d+)? @@/.exec(row);
+    if (header) { oldLine = Number(header[1]); continue; }
+    if (oldLine === 0) continue;
+    if (row.startsWith("-")) {
+      if (Math.abs(oldLine - line) <= 2) removed.push({ line: oldLine, text: row.slice(1) });
+      oldLine++;
+    } else if (row.startsWith(" ")) oldLine++;
+    else if (!row.startsWith("+") && !row.startsWith("\\")) oldLine = 0;
+  }
+  return skipped ? null : removed;
+}
+const holdsQuote = (rows: readonly { text: string }[], quote: string): boolean => normal(rows.map((row) => row.text).join(" ")).includes(quote);
 
 export function checkEvidence(c: EvidenceCitation, snapshotText: SnapshotText, change: Change): string | null {
   const at = `${c.file_path}:${c.line_number}${c.removed ? " (removed)" : ""}`.replace(/[\r\n]/g, " ");
   const quote = normal(c.quote);
   if (quote === "") return `evidence ${at}: the quote is empty`;
   if (c.removed) {
-    const path = diffEntry(change, c.file_path)?.path ?? change.files.find((f) => f.oldPath === c.file_path)?.path;
-    let oldLine = 0;
-    const removed: string[] = [];
-    let skipped = false;
-    for (const hunk of path ? diffHunks(change, path, { start: Math.max(1, c.line_number - 2), end: c.line_number + 2, side: "old" }, 512 * 1024, { onLimit: () => { skipped = true; } }) : []) for (const row of hunk.split("\n")) {
-      const header = /^@@ -(\d+)(?:,\d+)? \+\d+(?:,\d+)? @@/.exec(row);
-      if (header) { oldLine = Number(header[1]); continue; }
-      if (oldLine === 0) continue;
-      if (row.startsWith("-")) {
-        if (Math.abs(oldLine - c.line_number) <= 2) removed.push(row.slice(1));
-        oldLine++;
-      } else if (row.startsWith(" ")) oldLine++;
-      else if (!row.startsWith("+") && !row.startsWith("\\")) oldLine = 0;
-    }
-    if (skipped) return `evidence ${at}: the removed lines cannot be checked within the 512 KB byte budget; cite evidence from another line`;
-    return normal(removed.join(" ")).includes(quote) ? null : `evidence ${at}: the quote is not in the removed lines of this file's diff`;
+    const removed = removedNear(c.file_path, c.line_number, change);
+    if (removed === null) return `evidence ${at}: the removed lines cannot be checked within the 512 KB byte budget; cite evidence from another line`;
+    return holdsQuote(removed, quote) ? null : `evidence ${at}: the quote is not in the removed lines of this file's diff`;
   }
   const from = Math.max(1, c.line_number - 2);
   const to = c.line_number + 2;
@@ -238,14 +259,14 @@ function namesHunk(c: FindCandidate, id: string, unit: ReviewUnit, change: Chang
 }
 
 export type RejectedEvidence = { candidate: FindCandidate; errors: string[]; reasons: string[] };
-export type UnsupportedAnalysis = { hunks: string[]; error: string };
 // The finder gets all errors for correction. Only `answerErrors` reject the whole answer.
-// `unsupported`: analysis entries whose only matching candidates failed validation;
-// callers still ask for a correction and can keep valid findings as a fallback.
+// `unsupported`: the hunks where every candidate failed its checks, or null.
+// The finder saw something there that nobody can judge, so they do not count as
+// read: callers ask for a correction and can keep valid findings as a fallback.
 // `notes`: the claims' length notes (lengthNotes), never a reason to reject.
-export function checkFindAnswer(value: unknown, unit: ReviewUnit, change: Change, snapshotText: SnapshotText, lenses: readonly string[] = [], opts?: { pass?: FindPass }): { answer: FindAnswer; errors: string[]; notes: string[]; answerErrors: string[]; unsupported: UnsupportedAnalysis[]; rejected: RejectedEvidence[]; parsed: boolean } {
+export function checkFindAnswer(value: unknown, unit: ReviewUnit, change: Change, snapshotText: SnapshotText, lenses: readonly string[] = [], opts?: { pass?: FindPass }): { answer: FindAnswer; errors: string[]; notes: string[]; answerErrors: string[]; unsupported: { hunks: string[]; error: string } | null; rejected: RejectedEvidence[]; parsed: boolean } {
   const parsed = findSchema.safeParse(value);
-  if (!parsed.success) return { answer: { version: "find-2", change_id: change.id, unit: unit.id, examined: [], analysis: [], candidates: [] }, errors: shapeErrors(parsed.error), notes: [], answerErrors: shapeErrors(parsed.error), unsupported: [], rejected: [], parsed: false };
+  if (!parsed.success) return { answer: { version: "find-3", change_id: change.id, unit: unit.id, examined: [], candidates: [] }, errors: shapeErrors(parsed.error), notes: [], answerErrors: shapeErrors(parsed.error), unsupported: null, rejected: [], parsed: false };
   const answer = parsed.data;
   const deep = opts?.pass === "deep";
   const errors: string[] = [];
@@ -265,7 +286,7 @@ export function checkFindAnswer(value: unknown, unit: ReviewUnit, change: Change
     for (const h of required) if (!answer.examined.includes(h.id)) errors.push(`hunk ${h.id} of ${h.path}:${h.start}-${h.end} was not examined`);
   }
   for (const id of new Set(answer.examined.filter((id, i) => answer.examined.indexOf(id) !== i))) errors.push(`examined: hunk ${id} is listed more than once`);
-  for (const id of [...answer.examined, ...answer.analysis.flatMap((a) => a.hunks)]) if (!all.some((h) => h.id === id)) errors.push(`hunk ${id} is not in unit ${unit.id}`);
+  for (const id of answer.examined) if (!all.some((h) => h.id === id)) errors.push(`hunk ${id} is not in unit ${unit.id}`);
   const validCandidates: FindCandidate[] = [];
   const rejected: RejectedEvidence[] = [];
   expectCitations(snapshotText, answer.candidates.flatMap((c) => c.evidence));
@@ -302,28 +323,11 @@ export function checkFindAnswer(value: unknown, unit: ReviewUnit, change: Change
     if (candidateErrors.length) rejected.push({ candidate: c, errors: candidateErrors, reasons });
     else validCandidates.push(c);
   });
-  // A rejected candidate never reaches the verifier, so it cannot back the analysis.
-  const analysis: FindAnswer["analysis"] = [];
-  const unsupported: UnsupportedAnalysis[] = [];
-  for (const a of answer.analysis) {
-    const ids = a.hunks.join(", ");
-    if (a.outcome === "ruled_out" && !a.why?.trim()) errors.push(`analysis for ${ids} is ruled_out and needs \`why\`, one sentence`);
-    const matches = (c: FindCandidate) => a.hunks.some((id) => namesHunk(c, id, unit, change));
-    if (a.outcome === "candidate" && !validCandidates.some(matches)) {
-      const error = `analysis for ${ids} says candidate, and no valid candidate names those hunks`;
-      // When every matching candidate failed evidence validation, keep the error
-      // for correction and report it in `unsupported` so callers can retry without
-      // discarding independent valid candidates in the same unit. An entry that
-      // never had any matching candidate still rejects the whole answer.
-      if (rejected.some((r) => matches(r.candidate))) {
-        unsupported.push({ hunks: [...a.hunks], error });
-        continue;
-      }
-      errors.push(error);
-    }
-    analysis.push(a);
-  }
-  return { answer: { ...answer, analysis }, errors: [...errors, ...unsupported.map((u) => u.error), ...rejected.flatMap((r) => r.errors)], notes, answerErrors: errors, unsupported, rejected, parsed: true };
+  // A rejected candidate never reaches the verifier, so its hunks need another.
+  const names = (c: FindCandidate, id: string) => namesHunk(c, id, unit, change);
+  const open = required.map((h) => h.id).filter((id) => rejected.some((r) => names(r.candidate, id)) && !validCandidates.some((c) => names(c, id)));
+  const unsupported = open.length > 0 ? { hunks: open, error: `every candidate raised on ${open.join(", ")} failed a check` } : null;
+  return { answer, errors: [...errors, ...(unsupported ? [unsupported.error] : []), ...rejected.flatMap((r) => r.errors)], notes, answerErrors: errors, unsupported, rejected, parsed: true };
 }
 
 // Prose files and comment syntax by file kind, matching neighbourhood.ts.
@@ -340,8 +344,6 @@ const TRIPLE_DOUBLE = /\.(?:py|pyi|java|kts?|scala|groovy|swift|cs|dart)$/i;
 const TRIPLE_SINGLE = /\.(?:py|pyi|groovy|dart)$/i;
 const PY_DOCSTRING_OPEN = /^\s*(?:[rRuUfFbB]{0,2})("""|''')/;
 const PY_CONT_END = /(?:[=([{,+\\]|\b(?:return|yield|raise|assert))\s*$/;
-const DECLARED_DESIGN_START = /^\s*(?:[-*+>#]\s*)*(?:\*\*|__|[*_`([])*\s*declared\s+design\s*(?:\*\*|__|[*_`)\]])*\s*:/i;
-const DECLARED_DESIGN_ANY = /\bdeclared\s+design\s*(?:\*\*|__|[*_`)\]])*\s*:/i;
 const REASON_REF = /(?<![A-Za-z0-9_./\\-])([A-Za-z0-9_./\\-]*[A-Za-z0-9_][A-Za-z0-9_./\\-]*):(\d+)\b/g;
 const REASON_QUOTES = /"([^"\r\n]+)"|`([^`\r\n]+)`|(?<![A-Za-z0-9_])'([^'\r\n]+)'(?![A-Za-z0-9_])/g;
 const COMMENT_LOOKBACK = 50;
@@ -838,6 +840,177 @@ export function hasCheckedRefutationCitation(
   return false;
 }
 
+const withoutDot = (path: string): string => path.replace(/^\.\//, "");
+type CodePlace = { file: string; start: number; end: number };
+const placeOf = (c: VerifyCandidate): CodePlace => c.kind === "scanner" ? { file: c.candidate.filePath, start: c.candidate.lineStart, end: c.candidate.lineEnd } : { file: withoutDot(c.candidate.file_path), start: c.candidate.line_number, end: c.candidate.line_end ?? c.candidate.line_number };
+
+// The largest file whose old text is rebuilt to check a quote.
+const OLD_TEXT_BYTES = 5 * 1024 * 1024;
+
+// Why the line quoted for a cause is not there, or null when it is: "head" in
+// the snapshot, "base" in the version this change started from, at the number
+// it had then.
+function causeEvidenceError(e: NonNullable<VerifyVerdict["cause_evidence"]>, snapshotText: SnapshotText, change: Change): string | null {
+  const cite = { file_path: withoutDot(e.file_path), line_number: e.line_number, quote: e.quote };
+  const at = `evidence ${cite.file_path}:${cite.line_number}`.replace(/[\r\n]/g, " ");
+  if (normal(e.quote).length < 3 || !/[\p{L}\p{N}]/u.test(e.quote)) return `${at}: the quote names no code`;
+  const file = change.files.find((f) => f.path === cite.file_path) ?? change.files.find((f) => f.oldPath === cite.file_path);
+  // A file this change leaves alone is the same in the snapshot.
+  if (e.side === "head" || !file) return checkEvidence(cite, snapshotText, change);
+  if (file.status === "added") return `${at}: this change adds the file, so it has no old version`;
+  if (checkEvidence({ ...cite, removed: true }, snapshotText, change) === null) return null;
+  const now = file.status === "deleted" ? "" : snapshotText(file.path);
+  const entry = diffEntry(change, file.path);
+  // A file that was only moved has no hunk, and its old text is the new one.
+  const before = now === null || !entry ? null : diffIndex(change, file.path)?.hunks.length === 0 ? now : reconstructOldText(entry, now, OLD_TEXT_BYTES);
+  if (before === null) return `${at}: the old version of this file cannot be rebuilt here; quote a removed line`;
+  const error = checkEvidence(cite, () => before, change);
+  return error === null ? null : `${error}, in the old version`;
+}
+
+// Whether a quoted old line is the old version of the code at a place, and not
+// just any line that was there: this change took it out, and the code at the
+// place replaced it or is that line, moved. A line that is still where it was
+// proves nothing, for the code may be a copy of it, or may fail because of what
+// changed around it.
+function isOldVersionOf({ file, start, end }: CodePlace, e: NonNullable<VerifyVerdict["cause_evidence"]>, snapshotText: SnapshotText, change: Change): boolean {
+  const cite = { file_path: withoutDot(e.file_path), line_number: e.line_number, quote: e.quote };
+  if (checkEvidence({ ...cite, removed: true }, snapshotText, change) !== null) return false;
+  const names = [file, change.files.find((f) => f.path === file)?.oldPath];
+  if (names.includes(cite.file_path)) {
+    // A quote may be two lines off its number, and another edit may be as near.
+    // So its words say which removed line it is, a whole line before a part of
+    // one, and that line has to be of an edit at the place.
+    const quote = normal(e.quote);
+    const near = removedNear(cite.file_path, cite.line_number, change) ?? [];
+    const whole = near.filter((row) => normal(row.text) === quote);
+    const edits = diffIndex(change, file)?.replacements.filter((r) => r.start <= end && start <= r.end) ?? [];
+    if (holdsQuote((whole.length > 0 ? whole : near).filter((row) => edits.some((r) => r.oldStart <= row.line && row.line <= r.oldEnd)), quote)) return true;
+  }
+  // A line that any file can have, as `return null;`, does not show a move. No
+  // finding spans more than 200 lines.
+  return isSubstantiveQuote(e.quote) && quoteLines(snapshotText, file, start, Math.min(end, start + 199)).rows.some((row) => row !== null && normal(row) === normal(e.quote));
+}
+
+// Whether a file holds only new code: this change adds it, and removes no line
+// that could have been moved there.
+const isAllNew = (file: string, change: Change): boolean => change.stats.deletions === 0 && change.files.some((f) => f.path === file && f.status === "added");
+
+// How a refutation says that it rests on who calls the code. The brief asks
+// for the first form; the others are what a verifier writes on its own.
+const CALLER = "(?:callers?|call[ _-]?sites?|usages?|invocations?)";
+// "every known call site", "none of its two callers"
+const WHICH = "(?:(?:of|the|its|these|those|known|real|actual|other|direct|existing|current|remaining|in-repo|production|single|one|two|three|four|five|\\d+)\\s+)*";
+const NOT_READER = "(?!\\s+(?:sees?|gets?|receives?)\\b)";
+const CALLER_CLAIM = new RegExp([
+  "^\\W*callers checked\\b",
+  "\\ball[ _]sites[ _](?:are[ _])?safe\\b",
+  `\\b(?:no|none|neither|every|each|all|both|only|sole|single|lone|one|two|three|four|five|\\d+)\\s+${WHICH}${CALLER}\\b${NOT_READER}`,
+  // "cannot be reached from any caller"
+  `(?:\\bnot|n't|\\bnever|\\bcannot|\\bunreachable)\\b[^.;]{0,60}\\b(?:any|by|from)\\s+${WHICH}${CALLER}\\b${NOT_READER}`,
+  // "its callers always pass a literal"
+  `\\b${CALLER}\\s+(?:(?:always|never|only|all|both|each|cannot|can't|do not|don't|does not|doesn't)\\s+)?(?:pass|provid|suppl|send|giv|hand|check|validat|guard|handl|catch)`,
+  "\\b(?:never|only)\\s+(?:ever\\s+)?(?:called|invoked)\\b",
+  "\\b(?:nothing|nobody|no one|no code)\\b[^.;]{0,40}\\b(?:calls|invokes|passes)\\b",
+  // "the caller at src/a.ts:4", "called from src/a.ts:4"
+  `\\b(?:${CALLER}|called (?:from|by)|invoked (?:from|by))\\W+(?:(?:at|in|is)\\s+)?${REASON_REF.source}`,
+].join("|"), "i");
+
+// The function a finder's candidate is about, as the graph knows it: the
+// innermost changed one around its line, or a removed one it names.
+function symbolOf(c: FindCandidate, impact: ImpactSummary): ImpactSymbol | undefined {
+  const seeds = new Set(impact.unknown.seeds.map((s) => s.seed));
+  const known = impact.symbols.filter((s) => seeds.has(s.id) && s.kind !== "file" && s.file === withoutDot(c.file_path));
+  const around = known.filter((s) => s.snapshot === "current" && s.startLine <= c.line_number && s.endLine >= c.line_number);
+  const words = new Set(`${c.title} ${c.claim}`.split(/[^\p{L}\p{N}_$]+/u));
+  return around.sort((a, b) => a.endLine - a.startLine - (b.endLine - b.startLine))[0] ?? known.find((s) => s.snapshot === "base" && words.has(s.name));
+}
+
+// The calls to a function that the verdict does not account for, each by itself:
+// it names neither the call nor a line of the caller that makes no such call, as
+// a guard before it. Only a call the graph bound counts, never a place that
+// mentions the name, and a test's call only when the code is a test.
+function callsNotNamed(v: VerifyVerdict, symbol: ImpactSymbol, impact: ImpactSummary): string[] {
+  const inSymbol = (n: { file_path: string; line_number: number }) =>
+    withoutDot(n.file_path) === symbol.file && symbol.startLine <= n.line_number && n.line_number <= symbol.endLine;
+  const named = [
+    ...[...v.reason.matchAll(REASON_REF)].map((m) => ({ file_path: m[1]!, line_number: Number(m[2]) })),
+    ...(v.relied_on ?? []),
+    ...(inSymbol(v) ? [] : [v]),
+  ];
+  const callers = new Map(impact.symbols.map((s) => [s.id, s]));
+  const calls = impact.callers.flatMap(({ seed, edges: [edge, further] }) => (seed === symbol.id && !further && edge.kind === "calls" ? [edge] : []));
+  // Of any caller: a call in a function inside another lies in both.
+  const isCall = (n: (typeof named)[number]) => calls.some(({ sites }) => sites.some((site) => site.file === withoutDot(n.file_path) && site.line === n.line_number));
+  return [...new Set(calls.flatMap(({ from, sites }) => {
+    const caller = callers.get(from);
+    const covers = (site: (typeof sites)[number], n: (typeof named)[number]) =>
+      site.file === withoutDot(n.file_path) &&
+      (site.line === n.line_number ||
+        (caller !== undefined &&
+          caller.kind !== "file" &&
+          !inSymbol(n) &&
+          !isCall(n) &&
+          caller.startLine <= n.line_number &&
+          caller.endLine >= n.line_number));
+    return sites.filter((site) => !named.some((n) => covers(site, n)) && (!isTestFile(site.file) || isTestFile(symbol.file))).map((site) => `${site.file}:${site.line}`);
+  }))];
+}
+
+// The question a refutation leaves open, or null when it leaves none: it rests
+// on one implementation, or on callers that the graph cannot all list or that
+// the verifier did not all name.
+function openRefutation(v: VerifyVerdict, c: FindCandidate, impact: ImpactSummary | undefined): string | null {
+  if (v.only_implementation) return "Does another implementation or a caller outside this repository still trigger it? The verifier opened one";
+  const symbol = impact && CALLER_CLAIM.test(v.reason) ? symbolOf(c, impact) : undefined;
+  if (!impact || !symbol) return null;
+  const { floor, reasons, general = [] } = impact.unknown.seeds.find((s) => s.seed === symbol.id)!;
+  if (floor) {
+    const why = [...reasons, ...general.map((i) => impact.unknown.general?.[i] ?? "")].find(Boolean) ?? "the graph did not see every call";
+    return `Can a caller of \`${symbol.name}\` that the code graph does not list trigger it? The caller list is incomplete: ${why.replace(/[.\s]+$/, "")}. The verifier wrote`;
+  }
+  const calls = callsNotNamed(v, symbol, impact);
+  if (calls.length === 0) return null;
+  const listed = `${calls.slice(0, 3).join(", ")}${calls.length > 3 ? ` and ${calls.length - 3} more` : ""}`;
+  return `Can the ${calls.length === 1 ? "call" : "calls"} to \`${symbol.name}\` at ${listed} trigger it? The verifier did not name ${calls.length === 1 ? "it" : "them"}`;
+}
+
+// Two candidates this many lines apart may be one problem on their own word.
+const NEAR_LINES = 5;
+// Words that say two candidates share a repair without saying what it is.
+const FILLER = new Set("a an and are as at be both by can candidate candidates cause causes change changes code come comes defect defects do does each edit edits either file files fix fixed fixes for from handle handled handles has have here in is issue issues it its k line lines n na no none not of on one ones or place places problem problems repair repaired repairs resolve resolved resolves root same share shared shares single so solve solved solves that the their them there these they thing this those to together too true two way will with would yes".split(" "));
+const namesAnEdit = (text: string): boolean => (text.toLowerCase().match(/[\p{L}\p{N}_$]+/gu) ?? []).filter((word) => !FILLER.has(word) && !/^[ck]?\d+$/.test(word)).length >= 2;
+
+function areFarApart(a: VerifyCandidate, b: VerifyCandidate): boolean {
+  const [one, other] = [placeOf(a), placeOf(b)];
+  return one.file !== other.file || Math.max(one.start - other.end, other.start - one.end) > NEAR_LINES;
+}
+
+// Where the effect of a finder's confirmed defect contradicts the rest of its
+// verdict. One that asks nothing of the developer is hidden, so a severe or a
+// security defect, or a broken written rule, may not be called that.
+function effectErrors(v: VerifyVerdict, isSecurity: boolean, instructionFiles: readonly InstructionFile[], hasInstructions: boolean): string[] {
+  if (v.effect === undefined) return ["say what happens when the developer ignores it: `wrong_result`, `written_rule`, `weak_check`, `reader_only` or `none`"];
+  if (v.effect === "wrong_result") {
+    // What the owners ask a reviewer to flag may break nothing, so it may be a
+    // note, which never blocks. A severe defect breaks something.
+    const mayBeNote = hasInstructions && v.severity !== "critical" && v.severity !== "major";
+    return v.tier === "finding" || mayBeNote ? [] : ["a wrong result has `tier` `finding`, not `observation`. Set `tier` to `finding`, or choose another effect"];
+  }
+  const wrongRule = v.rule ? ruleProblem(v.rule, instructionFiles) : "none is cited";
+  if (v.effect === "written_rule") {
+    return [
+      ...(wrongRule !== null ? [`\`written_rule\` needs a rule that holds in \`rule\`: ${wrongRule}. Quote the broken rule word for word, or choose another effect`] : []),
+      ...(v.tier !== "finding" ? ["a broken written rule has `tier` `finding`, not `observation`. Set `tier` to `finding`, or choose another effect"] : []),
+    ];
+  }
+  return [
+    ...(isSecurity ? [`a security defect cannot have effect ${v.effect}; explain the concrete wrong_result`] : []),
+    ...((v.severity === "critical" || v.severity === "major") && !isDeclaredDesign(v) ? [`a ${v.severity} defect cannot have effect ${v.effect}; either lower the severity or explain the concrete wrong_result`] : []),
+    ...(wrongRule === null ? [`it cites a rule that holds, so its effect is \`written_rule\`, or \`wrong_result\` when something breaks too; otherwise leave \`rule\` out`] : []),
+  ];
+}
+
 // This repeats finalize.ts's private citesChange rule, including its
 // 200-line bound. Finalize remains the judge of the assembled submission.
 function citesChange(path: string, start: number, end: number, change: Change, lineCount: (path: string) => number | null): string | null {
@@ -854,10 +1027,12 @@ function citesChange(path: string, start: number, end: number, change: Change, l
 // `lengthErrors`: sentence-count violations on confirmed problem/consequence/fix
 // fields (FIELD_SENTENCE_LIMITS), used by stages.ts to trigger at most 1 active
 // tightening round on the verifier's first answer.
-export function checkVerifyAnswer(value: unknown, batch: VerifyBatch, change: Change, snapshotText: SnapshotText, lineCount: (path: string) => number | null, scan?: ScanResult, instructionContext?: VerifyInstructionContext): { answer: VerifyAnswer; errors: string[]; notes: string[]; lengthErrors: string[] } {
+// `impact`: the code graph's view of the change, which knows the real callers.
+export function checkVerifyAnswer(value: unknown, batch: VerifyBatch, change: Change, snapshotText: SnapshotText, lineCount: (path: string) => number | null, scan?: ScanResult, instructionContext?: VerifyInstructionContext, impact?: ImpactSummary): { answer: VerifyAnswer; errors: string[]; notes: string[]; lengthErrors: string[] } {
   const parsed = verifySchema.safeParse(value);
-  if (!parsed.success) return { answer: { version: "verify-1", change_id: change.id, verdicts: [] }, errors: shapeErrors(parsed.error), notes: [], lengthErrors: [] };
-  const answer = parsed.data;
+  if (!parsed.success) return { answer: { version: "verify-2", change_id: change.id, verdicts: [] }, errors: shapeErrors(parsed.error), notes: [], lengthErrors: [] };
+  const answer: VerifyAnswer = parsed.data;
+  const instructionFiles = instructionContext?.instructionFiles ?? [];
   const errors: string[] = [];
   const notes: string[] = [];
   const lengthErrors: string[] = [];
@@ -869,6 +1044,21 @@ export function checkVerifyAnswer(value: unknown, batch: VerifyBatch, change: Ch
     if (n !== 1) errors.push(`candidate ${c.id}: needs exactly one verdict, got ${n}`);
   }
   expectCitations(snapshotText, batch.candidates.flatMap((c) => c.kind === "finder" ? c.candidate.evidence : []));
+  // Two bugs in two places stay two, unless the verifier names the one edit
+  // that repairs both. This comes first: the rest reads the links that are left.
+  for (const v of answer.verdicts) {
+    const [own, target] = [v.id, v.duplicate_of].map((id) => batch.candidates.find((c) => c.id === id));
+    if (own && target && areFarApart(own, target) && !namesAnEdit(v.same_fix ?? "")) v.duplicate_of = null;
+  }
+  // A duplicate names no effect of its own, so it has that of the one it names.
+  // A scanner's problem is always for the developer.
+  const effectOf = (v: VerifyVerdict | undefined, from: readonly string[] = []): VerifyEffect | undefined => {
+    if (!v || from.includes(v.id)) return undefined;
+    if (batch.candidates.find((c) => c.id === v.id)?.kind === "scanner") return "wrong_result";
+    if (v.effect || !v.duplicate_of) return v.effect;
+    return effectOf(answer.verdicts.find((other) => other.id === v.duplicate_of), [...from, v.id]);
+  };
+  for (const v of answer.verdicts) if (v.verdict === "confirmed" && batch.candidates.find((c) => c.id === v.id)?.kind === "finder") v.effect = effectOf(v);
   for (const v of answer.verdicts) {
     const at = `candidate ${v.id}`;
     if (!ids.has(v.id)) errors.push(`${at}: is not in this batch`);
@@ -878,6 +1068,9 @@ export function checkVerifyAnswer(value: unknown, batch: VerifyBatch, change: Ch
     if (c?.kind === "scanner" && v.verdict === "refuted") {
       errors.push(...proseErrors(`${at}.reason`, v.reason, null));
       notes.push(...lengthNotes(`${at}.reason`, v.reason, 2));
+      // A finder's becomes an open question below. This one cannot, so it goes
+      // back instead of being dropped.
+      if (v.only_implementation && !hasCheckedRepoInstructionsCitation(v, instructionContext)) errors.push(`${at}.only_implementation: the one implementation or caller you opened does not refute a scanner candidate. Confirm it if the defect holds, or check the other implementations and callers and leave \`only_implementation\` out`);
     }
     if (v.line_end !== undefined && v.line_end < v.line_number) errors.push(`${at}.line_end: it is before line_number`);
     if (v.duplicate_of) {
@@ -887,30 +1080,61 @@ export function checkVerifyAnswer(value: unknown, batch: VerifyBatch, change: Ch
     }
     const candidateCategory = c?.kind === "finder" ? c.candidate.category : c?.kind === "scanner" ? scannerCategory(c.candidate.source) : null;
     const isSecurity = v.category === "security" || candidateCategory === "security";
-    const isDeclaredDesign = DECLARED_DESIGN_START.test(v.reason) || (v.verdict === "confirmed" && v.tier === "observation" && DECLARED_DESIGN_ANY.test(v.reason));
-    if (v.verdict === "confirmed" && v.tier === "observation" && isSecurity && !isDeclaredDesign) {
+    const declared = isDeclaredDesign(v);
+    if (v.verdict === "confirmed" && v.tier === "observation" && isSecurity && !declared) {
       errors.push(`${at}.tier: category security cannot be downgraded to observation`);
     }
-    if (isDeclaredDesign) {
+    if (c?.kind === "finder" && v.verdict === "confirmed" && !v.duplicate_of) errors.push(...effectErrors(v, isSecurity, instructionFiles, Boolean(instructionContext?.instructions?.trim())).map((error) => `${at}.effect: ${error}`));
+    if (declared) {
       if (v.verdict !== "confirmed") errors.push(`${at}.reason: declared design must be confirmed with tier observation, not ${v.verdict}`);
       else if (v.tier !== "observation") errors.push(`${at}.tier: declared design must have tier observation`);
       if (isSecurity) errors.push(`${at}.reason: declared design never applies to category security`);
       if (!hasDeclaredDesignQuote(v, c, snapshotText, change)) errors.push(`${at}.reason: declared design must cite a verified quote from a doc file or comment line in the snapshot`);
     }
-    // A finder refutation without a checked snapshot citation becomes unresolved
-    // instead of silently deleting the candidate.
-    if (c?.kind === "finder" && v.verdict === "refuted" && !isDeclaredDesign && !v.duplicate_of) {
-      if (!hasCheckedRefutationCitation(v, c, snapshotText, change, instructionContext)) {
-        v.verdict = "unresolved";
+    // A defect counts as older only on the old version of its own code, which is
+    // where it was raised, wherever the verdict puts it. A confirmed one would
+    // be hidden on that word, so it goes back. Any other cause hides nothing:
+    // what is false of its quote is left out. In a file of only new code, a
+    // defect can neither be older nor have an open cause.
+    const quote = v.cause_evidence;
+    const quoteError = quote ? causeEvidenceError(quote, snapshotText, change) : null;
+    const code = c && placeOf(c);
+    if (code && v.cause && v.cause !== "this_change" && isAllNew(code.file, change)) {
+      if (v.verdict === "confirmed" && v.tier === "finding") errors.push(`${at}.cause: this change adds ${code.file} and removes no line, so no older code can have the defect. Set \`cause\` to \`this_change\``);
+      v.cause = undefined;
+      v.cause_evidence = undefined;
+    } else if (code && v.cause === "already_there") {
+      const wrong = quote?.side !== "base" ? "`already_there` needs the old line that already had the defect" : quoteError ?? (isOldVersionOf(code, quote, snapshotText, change) ? null : `evidence ${withoutDot(quote.file_path)}:${quote.line_number}: this is not the old version of ${code.file}:${code.start}`);
+      if (wrong !== null) {
+        if (v.verdict === "confirmed") errors.push(`${at}.cause_evidence: ${wrong}. Quote the line this code was before the change, word for word, at its number in the old file, with side "base". If there is none, set \`cause\` to \`this_change\`, or to \`cannot_tell\` when that is still open`);
+        v.cause = undefined;
+        v.cause_evidence = undefined;
       }
+    } else if (quoteError !== null) v.cause_evidence = undefined;
+    // A refutation of a finder's candidate stands on a rule the owners wrote, or
+    // on a checked line of the snapshot that leaves no question open. That the
+    // old code had the defect too disproves nothing. Any other refutation becomes
+    // unresolved instead of silently deleting the candidate.
+    if (c?.kind === "finder" && v.verdict === "refuted" && !declared && !v.duplicate_of && !hasCheckedRepoInstructionsCitation(v, instructionContext)) {
+      const open = openRefutation(v, c.candidate, impact);
+      if (open !== null) v.reason = `${open}: ${v.reason}`;
+      if (open !== null || !hasCheckedRefutationCitation(v, c, snapshotText, change, instructionContext)) v.verdict = "unresolved";
+    }
+    // Only a real defect can be an older one, and nobody has settled this one.
+    if (v.verdict === "unresolved" && v.cause === "already_there") {
+      v.cause = undefined;
+      v.cause_evidence = undefined;
     }
     if (v.verdict === "confirmed") {
+      // One that asks nothing of the developer is never printed, so it needs no
+      // consequence and no fix. An older one is printed whatever its effect.
+      const printed = !c || v.cause === "already_there" || isActionableVerdict(c, v, instructionFiles);
       for (const field of ["title", "problem", "consequence", "fix"] as const) {
-        if (v[field].trim() === "") errors.push(`${at}.${field}: must not be empty`);
+        if (v[field].trim() === "" && (printed || field === "title" || field === "problem")) errors.push(`${at}.${field}: must not be empty`);
         errors.push(...proseErrors(`${at}.${field}`, v[field], banned));
         notes.push(...lengthNotes(`${at}.${field}`, v[field], field === "title" ? null : FIELD_SENTENCE_LIMITS[field]));
       }
-      if (!v.duplicate_of) {
+      if (!v.duplicate_of && printed) {
         for (const field of ["problem", "consequence", "fix"] as const) {
           const limit = FIELD_SENTENCE_LIMITS[field];
           const count = sentences(v[field]).length;

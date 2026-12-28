@@ -340,11 +340,12 @@ function quote(text: string): string[] {
 const RULE_WORK = [
   "A confirmed break of a written rule in these files is a finding, not an observation, when the rule applies to the changed code and states something the code can be checked against. Set `rule` to cite it.",
   "A defect that a rule also forbids stays a defect: keep its category and add `rule`.",
-  "A convention that is a wish or a matter of taste is an observation. Name the convention file in `problem`.",
+  "A convention that is a wish or a matter of taste is no rule: leave `rule` out, and its `effect` is `none`.",
   "When the file states an exception that covers this code, such as \"except in tests\", check it before you confirm. A covered case is refuted with a reason starting `repo instructions:`.",
 ];
 
-export const RULE_FIELD = "- `rule`: only for a broken written rule of a convention file above, else omit it or set null. `file`: the path after `From:`. `heading`: the heading or rule label the rule sits under, without `#` marks, or null. `quote`: the rule's exact words, at least three of them, copied from the file without the `> ` marks. A quote that is not in that file, or not under the heading it names, loses its citation, and the finding keeps a note saying why.";
+// `where`: on which side of the answer's shape the brief quotes the files.
+export const ruleField = (where: "above" | "below") => "- `rule`: only for a broken written rule of a convention file " + where + ", else omit it or set null. `file`: the path after `From:`. `heading`: the heading or rule label the rule sits under, without `#` marks, or null. `quote`: the rule's exact words, at least three of them, copied from the file without the `> ` marks. A quote that is not in that file, or not under the heading it names, loses its citation, and the finding keeps a note saying why.";
 
 export function conventionsBlock(files: readonly InstructionFile[], stage?: "find" | "verify"): string {
   if (files.length === 0) return "";
@@ -361,7 +362,7 @@ export function conventionsBlock(files: readonly InstructionFile[], stage?: "fin
         ? RULE_WORK.join("\n")
         : "A change breaking an applicable convention is a finding. Name the convention file in `problem`.",
     "On conflict, `.openqodex/custom-instructions.md` wins over these files. Files follow the configured order; a later file never silently overrides an earlier file.",
-    `Explain unresolved conflicts in \`${stage === "find" ? "analysis" : stage === "verify" ? "reason" : "summary"}\`.`,
+    `Explain unresolved conflicts in \`${stage === "find" ? "claim" : stage === "verify" ? "reason" : "summary"}\`.`,
     ...(stage === "find" ? [] : [stage === "verify"
       ? "Refute a candidate excluded by these conventions with a reason starting with `repo instructions:`."
       : "Drop a candidate excluded by these conventions with a reason starting with `repo instructions:`."]),
@@ -895,7 +896,7 @@ function answerBlock(change: Change, whole: boolean, floor: number = GLOBAL_CONF
         ? "- `tier`: `finding` for defects and broken written rules, `observation` for style, naming, wording, clarity, test coverage and conventions of taste. A doc the code contradicts is a defect."
         : "- `tier`: `finding` for defects, `observation` for style, naming, wording, clarity, conventions and test coverage. A doc the code contradicts is a defect."]
       : []),
-    ...(rules ? [RULE_FIELD] : []),
+    ...(rules ? [ruleField("above")] : []),
     "- `dropped`: one entry per candidate you checked and rejected: its id, the reason, and the file and line that show why.",
     "",
     ...writingRules(["problem", "consequence", "fix", "reason"], ["title", "problem", "consequence", "fix"]),

@@ -97,18 +97,18 @@ function answerForPrompt(prompt) {
   const kind = /reconcil/i.test(first) ? "reconcile" : /verif/i.test(first) ? "verify" : /find/i.test(first) ? "find" : "single";
   const change_id = /`change_id`:\s*`([0-9a-f]+)`/.exec(brief)?.[1] ?? /["`]?change_id["`]?\s*[:=]\s*["`]?([0-9a-f]{12,64})/.exec(brief)?.[1] ?? frozen.change_id;
   if (kind === "single") return JSON.stringify({ ...frozen, change_id });
-  if (kind === "reconcile") return JSON.stringify({ version: "reconcile-1", change_id, merges: [] });
+  if (kind === "reconcile") return JSON.stringify({ version: "reconcile-2", change_id, groups: [] });
   const hunks = [...brief.matchAll(/^###\s+(h\d+)\s+(.+?)\s+(\d+)-(\d+)/gm)].map((m) => ({ id: m[1], file: m[2], start: Number(m[3]), end: Number(m[4]) }));
   const digests = [...brief.matchAll(/^###\s+(d\d+)\s+(.+?) \(structural summary: (json|store)\)/gm)].map((m) => ({ id: m[1], file: m[2] }));
   if (kind === "find") {
-    const unit = /\b(u\d+)\b/.exec(first)?.[1] ?? /(?:unit|review unit)[`"\s:*]+(u\d+)/i.exec(brief)?.[1];
+    const unit = /^Unit: (u\d+)$/m.exec(brief)?.[1];
     if (!unit) throw new Error("find brief has no unit id");
-    const pass = /\b(all|local|contracts|deep)\b/.exec(first)?.[1] ?? /(?:pass)[`"\s:*]+(all|local|contracts|deep)/i.exec(brief)?.[1];
+    const pass = /^Pass: (all|local|contracts|deep)$/m.exec(brief)?.[1];
     if (!pass) throw new Error("find brief has no pass");
     if (process.env.OPENQODEX_STANDIN_FAIL_FINDER === `${unit}:${pass}`) throw new Error("selected finder fails in both sessions");
     // For the mixed evidence case, only the deep finder sees the two plants.
     const mixedDeep = process.env.OPENQODEX_STANDIN_BAD_EVIDENCE === `${unit}:deep`;
-    if (pass === "deep" && !mixedDeep) return JSON.stringify({ version: "find-2", change_id, unit, examined: [], analysis: [], candidates: [] });
+    if (pass === "deep" && !mixedDeep) return JSON.stringify({ version: "find-3", change_id, unit, examined: [], candidates: [] });
     const candidates = [];
     const seen = new Set();
     const list = existsSync(join(folder, "find-answers.json")) ? Object.values(JSON.parse(readFileSync(join(folder, "find-answers.json"), "utf8"))).flat() : frozen.findings;
@@ -132,9 +132,7 @@ function answerForPrompt(prompt) {
       for (const c of mixedDeep ? candidates.slice(1) : candidates) c.evidence[0].quote = "invented quote absent from the snapshot";
     }
     const ids = [...hunks, ...digests].map((h) => h.id);
-    const groups = mixedDeep ? ids.map((id) => [id]) : ids.length ? [ids] : [];
-    const analysis = groups.map((hunks) => ({ hunks, changed: "The planted operation changes here.", could_break: "Unsafe inputs can affect this operation.", ...(candidates.length ? { outcome: "candidate" } : { outcome: "ruled_out", why: "No planted defect sits in these lines." }) }));
-    return JSON.stringify({ version: "find-2", change_id, unit, examined: ids, analysis, candidates });
+    return JSON.stringify({ version: "find-3", change_id, unit, examined: ids, summary: "The planted operation changes here.", candidates });
   }
   const candidates = new Map();
   for (const m of brief.matchAll(/^### ([ck]\d+) \((finder|scanner)\)\n([\s\S]*?)(?=^### |^## )/gm)) {
@@ -163,7 +161,10 @@ function answerForPrompt(prompt) {
   // OPENQODEX_STANDIN_REFUTE names a finder candidate's title the verifier refutes.
   // The refutation cites the line before, as a kept refutation must.
   for (const v of verdicts) if (v.id.startsWith("k") && process.env.OPENQODEX_STANDIN_REFUTE === v.title) Object.assign(v, { verdict: "refuted", reason: "The value is checked on the line before, so this input never arrives.", relied_on: [{ file_path: v.file_path, line_number: v.line_number - 1 }], duplicate_of: null, problem: "", consequence: "", fix: "" });
-  return JSON.stringify({ version: "verify-1", change_id, verdicts });
+  // Only a finder's claim that holds has an effect. A duplicate names none, as
+  // the brief asks: it has that of the one it repeats.
+  for (const v of verdicts) if (v.id.startsWith("k") && v.verdict === "confirmed" && !v.duplicate_of) v.effect = "wrong_result";
+  return JSON.stringify({ version: "verify-2", change_id, verdicts });
 }
 
 const emit = (event) => console.log(JSON.stringify(event));

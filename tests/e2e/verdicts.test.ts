@@ -32,6 +32,10 @@ it("the saved run holds every verifier verdict with its reason, and what the rev
   expect(refuted).toMatchObject({ kind: "finder", file_path: "app/server.py", verdict: "refuted", outcome: "refuted", reason: "The value is checked on the line before, so this input never arrives." });
   expect(refuted.by).toMatch(/^verifier:/);
   expect(refuted.raised_by.length).toBeGreaterThan(0);
+  // A claim that is not true breaks nothing, so the ledger names no effect of it.
+  const said = readJson<{ events: { at: string; id?: string; verdict?: string }[] }>(join(out, "ledger.json")).events.find((e) => e.at === "verdict" && e.id === refuted.id);
+  expect(said).toMatchObject({ verdict: "refuted" });
+  expect(said).not.toHaveProperty("effect");
 
   // The stand-in marks a finder claim on a scanner's line as its duplicate:
   // the record names the scanner candidate it was folded into.

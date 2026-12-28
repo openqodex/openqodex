@@ -22,14 +22,15 @@ afterAll(cleanupFixtures);
 
 type Fixture = ReturnType<typeof fixture>;
 // Runs a staged review whose finders raise `raised` from the unit holding
-// `owner`, and whose verifiers confirm everything they are sent.
-async function staged(f: Fixture, instructions: string, raised?: { owner: (h: HunkRef) => boolean; quote: string }) {
+// `owner`, and whose verifiers confirm everything they are sent. `own`: a
+// block of every unit's own brief, which the plan does not know of.
+async function staged(f: Fixture, instructions: string, raised?: { owner: (h: HunkRef) => boolean; quote: string }, own = "") {
   const shared = { ...f, lenses: [], secrets: [], instructions };
   const mapped = new Map<string, { unit?: ReviewUnit; batch?: VerifyBatch }>();
   const batches: VerifyBatch[] = [];
   let finders = 0;
   const result = await runStagedReview({ ...f, snapshotDir: f.dir, secrets: [], deadline: Date.now() + 120_000, now: Date.now, traced: false, say: () => {},
-    findBrief: (unit, pass) => { const b = buildFindBrief(shared, unit, pass); mapped.set(b.text, { unit }); return b; },
+    findBrief: (unit, pass) => { const b = buildFindBrief(shared, unit, pass); if (unit.files.length > 0) b.text += own; mapped.set(b.text, { unit }); return b; },
     verifyBrief: (batch) => { const b = buildVerifyBrief(shared, batch); mapped.set(b.text, { batch }); return b; },
     openSession: () => ({ close() {}, async send(brief) {
       const b = mapped.get(brief)!;
@@ -38,10 +39,10 @@ async function staged(f: Fixture, instructions: string, raised?: { owner: (h: Hu
         finders++;
         const ids = b.unit.hunks.map((h) => h.id);
         const own = raised && b.unit.hunks.some(raised.owner);
-        answer = { version: "find-2", change_id: f.change.id, unit: b.unit.id, examined: ids, analysis: (ids.length ? [{ hunks: ids, changed: "Values changed.", could_break: "Unsafe inputs.", outcome: "ruled_out" as const, why: "No defect here." }] : []), candidates: own ? [{ ...candidate("a.txt"), evidence: [{ file_path: "a.txt", line_number: 1, quote: raised!.quote }] }] : [] } satisfies FindAnswer;
+        answer = { version: "find-3", change_id: f.change.id, unit: b.unit.id, examined: ids, summary: "Values changed.", candidates: own ? [{ ...candidate("a.txt"), evidence: [{ file_path: "a.txt", line_number: 1, quote: raised!.quote }] }] : [] } satisfies FindAnswer;
       } else {
         batches.push(b.batch!);
-        answer = { version: "verify-1", change_id: f.change.id, verdicts: b.batch!.candidates.map((c) => verdict(c)) };
+        answer = { version: "verify-2", change_id: f.change.id, verdicts: b.batch!.candidates.map((c) => verdict(c)) };
       }
       return { finalText: JSON.stringify(answer), calls: [], failure: null, sessionId: null, usage: { turns: 1, input_tokens: 1, output_tokens: 1, cost_usd: 0 } };
     } }),
@@ -185,7 +186,7 @@ it("R5.7 reads a 20 MB cited line once for fifty citations of it", () => {
   const read = fragmentSnapshotText(f.dir);
   const unit: ReviewUnit = { id: "u1", files: ["a.txt"], hunks: [{ id: "h1", path: "a.txt", start: 1, end: 3, deletion: false }], diffBytes: 0 };
   const candidates = Array.from({ length: 17 }, (_, i) => ({ ...candidate("a.txt"), line_number: 2, evidence: [0, 1, 2].map((k) => ({ file_path: "a.txt", line_number: 2, quote: words[i * 3 + k]! })) }));
-  const answer = { version: "find-2", change_id: f.change.id, unit: "u1", examined: ["h1"], analysis: [{ hunks: ["h1"], changed: "Values changed.", could_break: "Unsafe inputs.", outcome: "ruled_out" as const, why: "No defect here." }], candidates };
+  const answer = { version: "find-3", change_id: f.change.id, unit: "u1", examined: ["h1"], summary: "Values changed.", candidates };
   // The line index reads the file once; only the reads after it are counted.
   expect(read.longLines!("a.txt", 1, 3)).toHaveLength(1);
   const before = snapshotReads.bytes;
@@ -196,12 +197,12 @@ it("R5.7 reads a 20 MB cited line once for fifty citations of it", () => {
   expect(bytes).toBeLessThan(1.5 * long.length);
 }, 60_000);
 
-it("R5.8 starts no finder session for a unit whose brief holds only a note", async () => {
+it("R5.8 starts no finder session and writes one note when no part of a long line fits a brief", async () => {
   const f = fixture(["a.txt"]);
   writeFileSync(join(f.dir, "a.txt"), "x".repeat(1024 * 1024) + "\n");
   f.change.diffs = [{ path: "a.txt", text: `@@ -0,0 +1 @@\n+${"x".repeat(1024 * 1024)}\n` }];
   // About 250 KB of instructions put the fixed blocks within 3 KB under the bound:
-  // no fragment fits beside them, but the note-only brief does.
+  // no fragment fits beside them, so the line is refused whole, once.
   const { result, finders } = await staged(f, "r".repeat(250 * 1024));
   expect(finders).toBe(0);
   const notes = (result.report.notes ?? []).filter((n) => n.includes("MAX_BRIEF_BYTES"));
@@ -212,9 +213,10 @@ it("R5.9 names a noted fragment entry by its fragment label", async () => {
   const f = fixture(["a.txt"]);
   writeFileSync(join(f.dir, "a.txt"), "x".repeat(1024 * 1024) + "\n");
   f.change.diffs = [{ path: "a.txt", text: `@@ -0,0 +1 @@\n+${"x".repeat(1024 * 1024)}\n` }];
-  const { result } = await staged(f, "r".repeat(254 * 1024));
+  const { result } = await staged(f, "", undefined, "o".repeat(140 * 1024));
   const notes = (result.report.notes ?? []).filter((n) => n.includes("MAX_BRIEF_BYTES"));
-  expect(notes).toEqual(["h1 a.txt: line 1, bytes 1 to 1,048,576 of 1,048,576: The fixed blocks of this file's finder briefs exceed MAX_BRIEF_BYTES alone, so no fragment of this line fits a brief. It remains unread unless paged or read."]);
+  expect(notes.length).toBeGreaterThan(1);
+  for (const note of notes) expect(note).toMatch(/^h\d+ a\.txt: line 1, bytes [\d,]+ to [\d,]+ of 1,048,576: its finder brief exceeds MAX_BRIEF_BYTES$/);
 }, 120_000);
 
 it("R5.10 sends a 1,500-byte Windows-1252 line whole in the single-pass brief", () => {

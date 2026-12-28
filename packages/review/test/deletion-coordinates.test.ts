@@ -24,7 +24,8 @@ import {
 import type { Change, Report } from "@openqodex/core";
 import { converse, deliverRanges } from "../src/conversation.js";
 import { fragmentSnapshotText } from "../src/line-fragments.js";
-import { obligations, unitsOf } from "../src/units.js";
+import { obligations } from "../src/units.js";
+import { unitsOf } from "./units-of.js";
 import { git } from "./repos.js";
 import { removeTempDirs, tempDir } from "../../../tests/temp-dirs.mjs";
 

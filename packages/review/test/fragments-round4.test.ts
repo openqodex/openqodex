@@ -8,14 +8,15 @@
 import { afterAll, expect, it } from "vitest";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { buildFindBrief, buildReviewerBrief, completionRecord, readCoverage, registeredSecrets, setFragmentSource, stagedDiffCache, verifyPartDistance } from "@openqodex/core";
+import { buildFindBrief, buildReviewerBrief, completionRecord, hunkRows, readCoverage, registeredSecrets, setFragmentSource, stagedDiffCache, verifyPartDistance } from "@openqodex/core";
 import type { HunkRef, ReviewerRecord, ReviewUnit } from "@openqodex/core";
 import { makeLineSet } from "../../../tests/line-set.mjs";
-import { hunkRefs, longestBrief, obligations, unitsOf } from "../src/units.js";
+import { hunkRefs, obligations, partBudget } from "../src/units.js";
+import { unitsOf } from "./units-of.js";
 import { deliverRanges } from "../src/conversation.js";
 import { checkEvidence, evidenceCacheBytes } from "../src/evidence-check.js";
 import { fragmentSnapshotText, snapshotByteLines } from "../src/line-fragments.js";
-import { snapshotReads } from "../src/snapshot.js";
+import { lineCounter, snapshotReads } from "../src/snapshot.js";
 import { candidate, cleanupFixtures, fixture } from "./staged-fixture.js";
 afterAll(cleanupFixtures);
 
@@ -53,36 +54,33 @@ it("R4.5 keeps the inventory's secrets list when a library caller asks for hunkR
   expect(registeredSecrets(f.change)).toBe(list);
 });
 
-it("R4.17 writes one note, not one per fragment, when fixed blocks alone fill a brief", () => {
+it("R4.17 keeps a long line one entry, not hundreds of fragments, when fixed blocks alone fill a brief", () => {
   const f = fixture(["a.txt"]);
   writeFileSync(join(f.dir, "a.txt"), "x".repeat(1024 * 1024) + "\n");
   f.change.diffs = [{ path: "a.txt", text: `@@ -0,0 +1 @@\n+${"x".repeat(1024 * 1024)}\n` }];
-  const refs = obligations(f.change, fragmentSnapshotText(f.dir));
-  const units = unitsOf(f.change, refs, (unit, both) => longestBrief(unit, find(f, 254 * 1024), both));
-  // The inventory keeps one entry for the line, noted with the cause.
-  const noted = refs.filter((h) => h.note);
-  expect(units.flatMap((u) => u.hunks).filter((h) => h.fragment)).toEqual([]);
-  expect(noted).toHaveLength(1);
-  expect(noted[0]!.fragment).toMatchObject({ from: 1, to: 1024 * 1024 });
-  expect(noted[0]!.note).toMatch(/fixed blocks .* exceed MAX_BRIEF_BYTES/);
-  const coverage = readCoverage({ change: f.change, obligations: refs, briefCarried: units.flatMap((u) => u.hunks).filter((h) => !h.note), trace: [] });
+  const brief = (unit: ReviewUnit) => find(f, 254 * 1024)(unit, "all").text;
+  const refs = obligations(f.change, fragmentSnapshotText(f.dir), undefined, partBudget(Buffer.byteLength(brief({ id: "u1", files: [], hunks: [], diffBytes: 0 }))));
+  expect(refs).toHaveLength(1);
+  // One unit holds it, which the finder run refuses once (R5.8).
+  expect(unitsOf(f.change, refs, brief).map((u) => u.hunks)).toEqual([refs]);
+  const coverage = readCoverage({ change: f.change, obligations: refs, briefCarried: [], trace: [], lineCount: lineCounter(f.dir) });
   const missing = completionRecord({ change: f.change, coverage, reviewer, snapshot: { tree: null, before: "same", after: "same" }, candidates: { total: 0, disposed: 0 }, trace: [], submissionErrors: [], wholeRepo: false }).missing;
   expect(missing.filter((m) => m.includes("bytes"))).toEqual(["  a.txt: line 1, bytes 1 to 1,048,576 of 1,048,576"]);
 }, 60_000);
 
-it("R4.21 refuses to cut a removed line for a library caller on a change with no secrets list", () => {
+it("R4.21 refuses to render a removed line for a library caller on a change with no secrets list", () => {
   const f = fixture(["a.txt"]);
   f.change.deletionPoints.set("a.txt", [{ after: 0, lines: 1, anchors: [1] }]);
   f.change.diffs = [{ path: "a.txt", text: `@@ -1 +0,0 @@\n-${"o".repeat(600 * 1024)}\n` }];
   const ref: HunkRef = { id: "h1", path: "a.txt", start: 1, end: 1, deletion: { id: "a.txt#0", oldStart: 1, oldEnd: 1 }, old: [1, 1], lineBytes: 600 * 1024, fragment: { of: "h1", from: 1, to: 600 * 1024 } };
-  expect(() => unitsOf(f.change, [ref], (unit, both) => longestBrief(unit, find(f), both))).toThrow(/no secrets list registered/);
+  expect(() => hunkRows(f.change, ref)).toThrow(/no secrets list registered/);
   expect(registeredSecrets(f.change)).toBeUndefined();
 });
 
 it("R4.22 renders each short unit's brief once, by the merged all pass alone", () => {
   const f = fixture(["a.txt", "b.txt"]);
   const count = { all: 0, local: 0, contracts: 0 };
-  const units = unitsOf(f.change, obligations(f.change, fragmentSnapshotText(f.dir)), (unit, both) => longestBrief(unit, find(f, 0, count), both));
+  const units = unitsOf(f.change, obligations(f.change, fragmentSnapshotText(f.dir)), (unit) => find(f, 0, count)(unit, "all").text);
   expect(units.length).toBeGreaterThan(0);
   expect(count.contracts).toBe(0);
   expect(count.local).toBe(0);

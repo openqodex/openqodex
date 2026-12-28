@@ -13,10 +13,11 @@
 //  4. A merge is missing or put down to the wrong step: the fold before the
 //     verifiers, a verifier, the reconciler (also within one batch) or the
 //     report's last deduplication.
-//  5. A corrected verdict is missing, a verdict that did not change repeats,
-//     or a merge of the reconciler's reads as the verifier's word.
+//  5. A corrected verdict is missing, one that changes only what caused the
+//     defect included, a verdict that did not change repeats, or a merge of
+//     the reconciler's reads as the verifier's word.
 //  6. A candidate's place is not where the report put it, or the rule is not
-//     why (one row per place).
+//     why (one row per place, and every review here compared as a whole).
 //  7. A review that ran out of time, broke off or gave up on a verifier
 //     leaves a candidate without an end.
 //  8. An answer thrown out because its session breached as it closed still
@@ -27,6 +28,8 @@
 // 11. A path a finder made up is read outside the snapshot.
 // 12. The ledger changes the review: a dropped candidate gains a field in
 //     reviewer.json, or a reader can edit the record.
+// 13. The files a plan with little time read less closely are named in neither
+//     the plan nor the report, or a plan with time enough names some.
 import { writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
@@ -37,9 +40,10 @@ import { removeTempDirs, tempDir } from "../../../tests/temp-dirs.mjs";
 import { TIMED_OUT } from "../src/agents/driver.js";
 import type { Turn } from "../src/agents/driver.js";
 import { RECONCILE_ROLE, runStagedReview } from "../src/stages.js";
-import type { ReconcileMerge, StagedArgs, StagedCheckpointData } from "../src/stages.js";
-import { MAX_BRIEF_BYTES, obligations, unitsOf } from "../src/units.js";
-import { candidate, cleanupFixtures, fixture, scanner, verdict } from "./staged-fixture.js";
+import type { ReconcileGroup, StagedArgs, StagedCheckpointData } from "../src/stages.js";
+import { MAX_BRIEF_BYTES } from "../src/units.js";
+import { perFile } from "./units-of.js";
+import { candidate, cleanupFixtures, disagreements, fixture, scanner, verdict } from "./staged-fixture.js";
 
 afterAll(() => {
   cleanupFixtures();
@@ -64,7 +68,7 @@ type Script = {
   find?: (role: string, unit: ReviewUnit) => FindCandidate[];
   // Edits a verifier's answer, which confirms every candidate as raised.
   verify?: (answer: VerifyAnswer, role: string) => void;
-  merges?: ReconcileMerge[];
+  groups?: ReconcileGroup[];
   // The turn a session gives instead of an answer, by role.
   instead?: (role: string) => Turn | undefined;
   // The breach a session reports once it is closed, by role.
@@ -72,16 +76,22 @@ type Script = {
   // How long a session takes to answer, by role.
   delay?: (role: string) => number;
   tune?: (args: StagedArgs) => void;
+  // Leaves the units to the review's own plan, instead of one a file.
+  planned?: boolean;
 };
 
 // Runs a review. Whatever the script, its ledger keeps the contract's rules
-// and ends the candidates verdicts.json lists, in the same order.
+// and ends the candidates verdicts.json lists, in the same order and where the
+// report has them.
 async function review(script: Script = {}) {
   const f = fixture(script.files ?? ["a.ts"]);
   for (const file of f.change.changedPaths) {
     writeFileSync(join(f.dir, file), LINES.map((n) => `operation ${n}\n`).join(""));
     f.change.coverage.set(file, makeLineSet(LINES));
   }
+  // Every line of every file was another one before.
+  const all = (sign: string, was: string) => LINES.map((n) => `${sign}${was}operation ${n}\n`).join("");
+  f.change.diffs = f.change.diffs!.map((d) => ({ path: d.path, text: d.text!.replace(/@@[^]*$/, `@@ -1,${LINES.length} +1,${LINES.length} @@\n${all("-", "old ")}${all("+", "")}`) }));
   f.scan.candidates.push(...(script.scanners ?? []));
   const opened: string[] = [];
   const args: StagedArgs = {
@@ -96,14 +106,14 @@ async function review(script: Script = {}) {
           await new Promise((resolve) => setTimeout(resolve, script.delay?.(role) ?? 0));
           const other = script.instead?.(role);
           if (other !== undefined) return other;
-          if (role === RECONCILE_ROLE) return says({ version: "reconcile-1", change_id: f.change.shortId, merges: script.merges ?? [] });
+          if (role === RECONCILE_ROLE) return says({ version: "reconcile-2", change_id: f.change.shortId, groups: script.groups ?? [] });
           brief ??= JSON.parse(text.split("\nPrevious answer:")[0]!) as NonNullable<typeof brief>;
           if (brief.unit) {
             const hunks = brief.unit.hunks.map((h) => h.id);
-            const answer: FindAnswer = { version: "find-2", change_id: f.change.id, unit: brief.unit.id, examined: hunks, analysis: [{ hunks, changed: "The operation changed.", could_break: "Inputs can be unsafe.", outcome: "ruled_out", why: "No defect here." }], candidates: script.find ? script.find(role, brief.unit) : [raise(brief.unit.files[0]!, 3, "Missing check")] };
+            const answer: FindAnswer = { version: "find-3", change_id: f.change.id, unit: brief.unit.id, examined: hunks, summary: "The operation changed.", candidates: script.find ? script.find(role, brief.unit) : [raise(brief.unit.files[0]!, 3, "Missing check")] };
             return says(answer);
           }
-          const answer: VerifyAnswer = { version: "verify-1", change_id: f.change.id, verdicts: brief.batch!.candidates.map((c) => ({ ...verdict(c), line_number: c.kind === "finder" ? c.candidate.line_number : c.candidate.lineStart })) };
+          const answer: VerifyAnswer = { version: "verify-2", change_id: f.change.id, verdicts: brief.batch!.candidates.map((c) => ({ ...verdict(c), line_number: c.kind === "finder" ? c.candidate.line_number : c.candidate.lineStart })) };
           script.verify?.(answer, role);
           return says(answer);
         },
@@ -113,10 +123,11 @@ async function review(script: Script = {}) {
     },
   };
   script.tune?.(args);
-  const r = await runStagedReview(args);
+  const r = await runStagedReview(script.planned ? args : perFile(args));
   const { events } = r.ledger;
   expect(validateLedger(events)).toEqual({ ok: true, errors: [] });
   expect(events.filter((e) => e.at === "placed").map((e) => e.id)).toEqual(r.verdicts.map((v) => v.id));
+  expect(disagreements(r)).toEqual([]);
   // Each step of one candidate, without its number.
   const steps = (id: string) => events.filter((e) => e.at !== "plan" && e.id === id).map(({ seq: _seq, v: _v, ...step }) => step);
   const place = (id: string) => steps(id).at(-1);
@@ -124,6 +135,14 @@ async function review(script: Script = {}) {
   return { r, dir: f.dir, opened, events, steps, place, at };
 }
 const only = (answer: VerifyAnswer, id: string): VerifyVerdict => answer.verdicts.find((v) => v.id === id)!;
+// The verifier's word that one edit repairs both, wherever they are.
+const fold = (v: VerifyVerdict, into: string): void => { Object.assign(v, { duplicate_of: into, same_fix: "Check the input once in the shared guard." }); };
+// A note that the owners' instructions may ask for: only then does the verifier's
+// word that something breaks go with a note.
+const note = (v: VerifyVerdict, confidence = 0.9): void => { Object.assign(v, { tier: "observation", severity: "minor", confidence }); };
+const asked = (args: StagedArgs): void => { args.instructions = "Say which call has no test."; };
+// The verifier's word that the old code had it, with the line it was then.
+const older = (v: VerifyVerdict): void => { Object.assign(v, { cause: "already_there", cause_evidence: { file_path: v.file_path, line_number: v.line_number, side: "base", quote: `old operation ${v.line_number}` } }); };
 
 describe("every candidate, from its raise to its place", () => {
   it("writes the whole story of a small review in order", async () => {
@@ -138,11 +157,11 @@ describe("every candidate, from its raise to its place", () => {
       verify: (answer) => {
         only(answer, "c1").verdict = "refuted";
         only(answer, "c1").reason = "The linter misread the line.";
-        only(answer, "k2").duplicate_of = "k1";
+        fold(only(answer, "k2"), "k1");
       },
     });
     const raised = { v: 1, at: "raised", kind: "finder", unit: "u1", pass: "all", session: "finder:u1:all", file_path: "a.ts", category: "bug", severity: "major", confidence: 0.8 };
-    const verdictOf = { v: 1, at: "verdict", session: "verifier:u1:1", severity: "major", confidence: 0.9, tier: "finding", duplicate_of: null, reason: "The changed operation accepts unsafe input." };
+    const verdictOf = { v: 1, at: "verdict", session: "verifier:1", severity: "major", confidence: 0.9, tier: "finding", duplicate_of: null, reason: "The changed operation accepts unsafe input." };
     expect(events).toEqual([
       { v: 1, seq: 1, at: "plan", units: [{ id: "u1", files: ["a.ts"], hunks: 1, diffBytes: expect.any(Number) }], mode: "standard" },
       { v: 1, seq: 2, at: "raised", id: "c1", mark: markOf("a.ts", 1, "maintainability", scanner("a.ts", "c1").token), kind: "scanner", unit: "u1", pass: null, session: null, file_path: "a.ts", line_number: 1, line_end: 1, category: "maintainability", title: "Unsafe operation", severity: "major" },
@@ -153,14 +172,27 @@ describe("every candidate, from its raise to its place", () => {
       { ...raised, seq: 7, id: "drop:u1:1", mark: markOf("a.ts", 5), line_number: 5, title: "Invented" },
       { v: 1, seq: 8, at: "rejected", id: "drop:u1:1", stage: "finder_evidence", reason: "evidence not found" },
       { ...verdictOf, seq: 9, id: "c1", verdict: "refuted", reason: "The linter misread the line." },
-      { ...verdictOf, seq: 10, id: "k1", verdict: "confirmed" },
-      { ...verdictOf, seq: 11, id: "k2", verdict: "confirmed", duplicate_of: "k1" },
+      { ...verdictOf, seq: 10, id: "k1", verdict: "confirmed", effect: "wrong_result" },
+      { ...verdictOf, seq: 11, id: "k2", verdict: "confirmed", effect: "wrong_result", duplicate_of: "k1" },
       { v: 1, seq: 12, at: "merged", id: "k2", into: "k1", by: "verify" },
       { v: 1, seq: 13, at: "placed", id: "k1", group: "finding", rule: "confirmed" },
       { v: 1, seq: 14, at: "placed", id: "k1:folded1", group: "hidden", rule: "duplicate", folded_into: "k1" },
       { v: 1, seq: 15, at: "placed", id: "k2", group: "hidden", rule: "duplicate", folded_into: "k1" },
       { v: 1, seq: 16, at: "placed", id: "c1", group: "hidden", rule: "refuted" },
     ]);
+  });
+
+  it("names the files the plan had to read less closely, in the plan and in the report", async () => {
+    const files = "abcdefgh".split("").map((name) => `${name}.ts`);
+    // One session at a time holds one unit of eight files, four hold two.
+    const planned = (sessions: number) => review({ files, planned: true, find: () => [], tune: (args) => { args.sessionConcurrency = sessions; } });
+    const crowded = await planned(1);
+    expect(crowded.at("plan")[0]).toMatchObject({ units: [{ files }], coarse: files });
+    expect(crowded.r.report.notes).toEqual(["To end in time, the review read 8 files less closely, in bigger groups than usual: a.ts, b.ts, c.ts, d.ts, e.ts (+3 more)."]);
+    const roomy = await planned(4);
+    expect(roomy.at("plan")[0]!.units.map((u) => u.files.length)).toEqual([4, 4]);
+    expect(roomy.at("plan")[0]).not.toHaveProperty("coarse");
+    expect(roomy.r.report.notes ?? []).toEqual([]);
   });
 
   it("names the unit of a scanner candidate, or none when no unit holds its line", async () => {
@@ -170,8 +202,7 @@ describe("every candidate, from its raise to its place", () => {
       find: () => [],
       tune: (args) => {
         // The units are those of the two source files: the lockfile has none.
-        args.inventory = obligations(args.change, () => LINES.map((n) => `operation ${n}\n`).join(""));
-        args.units = unitsOf(args.change, args.inventory);
+        perFile(args);
         writeFileSync(join(args.snapshotDir, "lock.txt"), "operation 1\n");
         args.change.files.push({ path: "lock.txt", status: "modified", oldPath: null, binary: false });
         args.change.changedPaths.push("lock.txt");
@@ -180,7 +211,7 @@ describe("every candidate, from its raise to its place", () => {
     });
     expect(at("plan").map((e) => e.units.map((u) => u.id))).toEqual([["u1", "u2"]]);
     expect(at("raised").map((e) => [e.id, e.unit])).toEqual([["c1", "u2"], ["c2", null]]);
-    expect(at("verdict").map((e) => [e.id, e.session])).toEqual([["c1", "verifier:u2:1"], ["c2", "verifier:scan:1"]]);
+    expect(at("verdict").map((e) => [e.id, e.session])).toEqual([["c1", "verifier:1"], ["c2", "verifier:1"]]);
     expect(place("c2")).toEqual({ at: "placed", id: "c2", group: "finding", rule: "confirmed" });
   });
 
@@ -206,19 +237,24 @@ describe("every candidate, from its raise to its place", () => {
   });
 });
 
-describe("merges, each by the step that made it", () => {
-  const four = { files: ["a.ts", "b.ts"], find: (_: string, unit: ReviewUnit) => [raise(unit.files[0]!, 3, "Missing check"), raise(unit.files[0]!, 20, "Lost update")] };
+// Two problems in each of two files. The first file has four more, which fill
+// its verifier batch, so the second file's are read by another verifier.
+const TWO_BATCHES = {
+  files: ["a.ts", "b.ts"],
+  find: (_: string, unit: ReviewUnit) => [raise(unit.files[0]!, 3, "Missing check"), raise(unit.files[0]!, 20, "Lost update"), ...(unit.id === "u1" ? [30, 35, 40, 45].map((line) => raise(unit.files[0]!, line, `Problem ${line}`)) : [])],
+};
 
+describe("merges, each by the step that made it", () => {
   it("puts the reconciler's merges down to it, across batches and within one", async () => {
     const { at, place } = await review({
-      ...four,
-      merges: [{ keep: "k1", drop: "k1001", reason: "One helper fixes both." }, { keep: "k1", drop: "k2", reason: "One lock fixes both." }],
+      ...TWO_BATCHES,
+      groups: [{ lead: "k1", also: ["k1001"], cause: "Neither file checks its input.", fix: "Check the input." }, { lead: "k3", also: ["k2"], cause: "Neither write takes the lock.", fix: "Take the lock." }],
     });
     expect(at("merged").map(({ id, into, by, reason }) => [id, into, by, reason])).toEqual([
-      ["k1001", "k1", "reconcile", "One helper fixes both."],
-      ["k2", "k1", "reconcile", "One lock fixes both."],
+      ["k1001", "k1", "reconcile", "Neither file checks its input."],
+      ["k2", "k3", "reconcile", "Neither write takes the lock."],
     ]);
-    expect(at("verdict").map((e) => e.duplicate_of)).toEqual([null, null, null, null]);
+    expect(at("verdict").map((e) => [e.session, e.duplicate_of])).toEqual([...Array(6).fill(["verifier:1", null]), ...Array(2).fill(["verifier:2", null])]);
     expect(place("k1001")).toEqual({ at: "placed", id: "k1001", group: "hidden", rule: "duplicate", folded_into: "k1" });
   });
 
@@ -234,7 +270,7 @@ describe("merges, each by the step that made it", () => {
         // same title. The second is the more severe, so it is the one shown.
         only(answer, "k1").severity = "minor";
         only(answer, "k2").line_number = 3;
-        only(answer, "k3").duplicate_of = "k1";
+        fold(only(answer, "k3"), "k1");
       },
       tune: (args) => { args.manifest.lenses.push({ name: "correctness", confidenceFloor: 0.7 }); },
     });
@@ -259,30 +295,48 @@ describe("a correction after the verifiers", () => {
       find: () => [raise("a.ts", 3, "Missing check"), raise("a.ts", 20, "Lost update")],
       verify: (answer, role) => {
         wrongFile(answer, role);
-        if (!role.includes(":assembly")) only(answer, "k2").duplicate_of = "k1";
+        if (!role.includes(":assembly")) fold(only(answer, "k2"), "k1");
       },
     });
     expect(at("verdict").map((e) => [e.id, e.verdict, e.duplicate_of, e.session])).toEqual([
-      ["c1", "refuted", null, "verifier:u1:1"],
-      ["k1", "confirmed", null, "verifier:u1:1"],
-      ["k2", "confirmed", "k1", "verifier:u1:1"],
-      ["c1", "confirmed", null, "verifier:u1:1:assembly1"],
-      ["k2", "confirmed", null, "verifier:u1:1:assembly1"],
+      ["c1", "refuted", null, "verifier:1"],
+      ["k1", "confirmed", null, "verifier:1"],
+      ["k2", "confirmed", "k1", "verifier:1"],
+      ["c1", "confirmed", null, "verifier:1:assembly1"],
+      ["k2", "confirmed", null, "verifier:1:assembly1"],
     ]);
     expect(place("k2")).toEqual({ at: "placed", id: "k2", group: "finding", rule: "confirmed" });
     expect(summarizeLedger(r.ledger.events)).toMatchObject({ merged: { verify: 0 }, verdicts: { confirmed: 3, refuted: 0 } });
   });
 
+  it("adds a verdict whose cause alone was corrected, and names a cause only when the verifier did", async () => {
+    const { r, at, place } = await review({
+      scanners: [scanner("a.ts", "c1")],
+      verify: (answer, role) => {
+        wrongFile(answer, role);
+        if (role.includes(":assembly")) older(only(answer, "k1"));
+      },
+    });
+    expect(at("verdict").map((e) => [e.id, e.verdict, e.cause, e.session])).toEqual([
+      ["c1", "refuted", undefined, "verifier:1"],
+      ["k1", "confirmed", undefined, "verifier:1"],
+      ["c1", "confirmed", undefined, "verifier:1:assembly1"],
+      ["k1", "confirmed", "already_there", "verifier:1:assembly1"],
+    ]);
+    expect(at("verdict").map((e) => "cause" in e)).toEqual([false, false, false, true]);
+    expect(place("k1")).toEqual({ at: "placed", id: "k1", group: "hidden", rule: "already_there" });
+    expect(r.report.pre_existing!.map((f) => f.title)).toEqual(["Missing check"]);
+  });
+
   it("never takes the reconciler's merge for the verifier's word when verdicts are read again", async () => {
     const { at, place } = await review({
-      files: ["a.ts", "b.ts"],
+      ...TWO_BATCHES,
       // In the second file, so the first file's batch is never asked again.
       scanners: [scanner("b.ts", "c1")],
-      find: (_, unit) => [raise(unit.files[0]!, 3, "Missing check"), raise(unit.files[0]!, 20, "Lost update")],
       verify: wrongFile,
-      merges: [{ keep: "k1", drop: "k2", reason: "One lock fixes both." }, { keep: "k1", drop: "k1002", reason: "One helper fixes both." }],
+      groups: [{ lead: "k1", also: ["k2", "k1002"], cause: "None of them takes the lock.", fix: "Take the lock." }],
     });
-    expect(at("verdict").map((e) => [e.id, e.duplicate_of])).toEqual([["k1", null], ["k2", null], ["c1", null], ["k1001", null], ["k1002", null], ["c1", null]]);
+    expect(at("verdict").map((e) => [e.id, e.duplicate_of])).toEqual(["k1", "k2", "k3", "k4", "k5", "k6", "c1", "k1001", "k1002", "c1"].map((id) => [id, null]));
     expect(at("merged").map(({ id, into, by }) => [id, into, by])).toEqual([["k2", "k1", "reconcile"], ["k1002", "k1", "reconcile"]]);
     expect(place("k2")).toEqual({ at: "placed", id: "k2", group: "hidden", rule: "duplicate", folded_into: "k1" });
   });
@@ -293,7 +347,7 @@ describe("a correction after the verifiers", () => {
       verify: wrongFile,
       late: (role) => (role.includes(":assembly") ? "the reviewer used a tool it was not given" : null),
     });
-    expect(at("verdict").map((e) => [e.id, e.verdict, e.session])).toEqual([["c1", "refuted", "verifier:u1:1"], ["k1", "confirmed", "verifier:u1:1"]]);
+    expect(at("verdict").map((e) => [e.id, e.verdict, e.session])).toEqual([["c1", "refuted", "verifier:1"], ["k1", "confirmed", "verifier:1"]]);
     expect(place("c1")).toMatchObject({ group: "not_verified" });
     expect(summarizeLedger(r.ledger.events).verdicts).toEqual({ confirmed: 1, refuted: 0, unresolved: 0 });
   });
@@ -303,11 +357,14 @@ describe("a correction after the verifiers", () => {
 //
 //   finding         confirmed         a confirmed problem, shown
 //   possible        below_floor       confirmed, a little under the confidence floor
+//   possible        cannot_tell       confirmed, but nobody can tell whether this change caused it
 //   possible        unresolved        not settled, raised at 0.6 confidence or more
 //   observation     confirmed         a confirmed note, shown
 //   low_confidence  below_floor       confirmed, far under the floor, or a note under it
 //   low_confidence  unresolved        not settled, raised under 0.6
 //   hidden          refuted           the verifier disproved it
+//   hidden          no_action         confirmed, but nothing breaks when the developer ignores it
+//   hidden          already_there     the old code had it, folded into the older issue it repeats
 //   hidden          duplicate         folded into a shown candidate, null when that one is unknown
 //   hidden          rule_disabled     the config turned its rule off
 //   hidden          below_threshold   under the config's severity threshold
@@ -324,14 +381,20 @@ describe("the place of a candidate", () => {
     { name: "a confirmed problem", place: { group: "finding", rule: "confirmed" }, script: {} },
     { name: "a confirmed problem a little under the floor", place: { group: "possible", rule: "below_floor" }, script: { verify: (a) => { only(a, "k1").confidence = 0.6; } } },
     { name: "an unsettled problem raised with confidence", place: { group: "possible", rule: "unresolved" }, script: { verify: (a) => { only(a, "k1").verdict = "unresolved"; } } },
-    { name: "a confirmed note", place: { group: "observation", rule: "confirmed" }, script: { verify: (a) => { only(a, "k1").tier = "observation"; } } },
+    { name: "a confirmed problem whose cause is open", place: { group: "possible", rule: "cannot_tell" }, script: { verify: (a) => { only(a, "k1").cause = "cannot_tell"; } } },
+    { name: "a confirmed problem that breaks nothing", place: { group: "hidden", rule: "no_action" }, script: { verify: (a) => { Object.assign(only(a, "k1"), { effect: "reader_only", severity: "minor" }); } } },
+    { name: "a confirmed problem the old code had", place: { group: "hidden", rule: "already_there" }, script: { verify: (a) => older(only(a, "k1")) } },
+    { name: "a refuted problem the old code had too", place: { group: "hidden", rule: "refuted" }, script: { verify: (a) => { older(only(a, "k1")); only(a, "k1").verdict = "refuted"; only(a, "k1").reason = "a.ts:2 guards the input before this call."; } } },
+    { name: "a problem refuted on the word that the old code had it", place: { group: "possible", rule: "unresolved" }, script: { verify: (a) => { older(only(a, "k1")); only(a, "k1").verdict = "refuted"; } } },
+    { name: "an older problem raised twice", id: "k2", place: { group: "hidden", rule: "already_there", folded_into: "k1" }, script: { find: () => two, verify: (a) => { a.verdicts.forEach(older); fold(only(a, "k2"), "k1"); } } },
+    { name: "a confirmed note", place: { group: "observation", rule: "confirmed" }, script: { verify: (a) => note(only(a, "k1")), tune: asked } },
     { name: "a confirmed problem far under the floor", place: { group: "low_confidence", rule: "below_floor" }, script: { verify: (a) => { only(a, "k1").confidence = 0.4; } } },
-    { name: "a note under the floor", place: { group: "low_confidence", rule: "below_floor" }, script: { verify: (a) => { only(a, "k1").tier = "observation"; only(a, "k1").confidence = 0.6; } } },
+    { name: "a note under the floor", place: { group: "low_confidence", rule: "below_floor" }, script: { verify: (a) => note(only(a, "k1"), 0.6), tune: asked } },
     { name: "an unsettled problem raised with little confidence", place: { group: "low_confidence", rule: "unresolved" }, script: { find: () => [raise("a.ts", 3, "Missing check", { confidence: 0.55 })], verify: (a) => { only(a, "k1").verdict = "unresolved"; } } },
     { name: "a refuted problem", place: { group: "hidden", rule: "refuted" }, script: { verify: (a) => { only(a, "k1").verdict = "refuted"; only(a, "k1").reason = "a.ts:2 guards the input before this call."; } } },
-    { name: "a duplicate the verifier named", id: "k2", place: { group: "hidden", rule: "duplicate", folded_into: "k1" }, script: { find: () => two, verify: (a) => { only(a, "k2").duplicate_of = "k1"; } } },
+    { name: "a duplicate the verifier named", id: "k2", place: { group: "hidden", rule: "duplicate", folded_into: "k1" }, script: { find: () => two, verify: (a) => fold(only(a, "k2"), "k1") } },
     // The note is not shown: the problem folded into it is, on its own.
-    { name: "a note that gives way to its own duplicate", place: { group: "hidden", rule: "duplicate", folded_into: null }, script: { find: () => two, verify: (a) => { only(a, "k1").tier = "observation"; only(a, "k2").duplicate_of = "k1"; } } },
+    { name: "a note that gives way to its own duplicate", place: { group: "hidden", rule: "duplicate", folded_into: null }, script: { find: () => two, verify: (a) => { note(only(a, "k1")); fold(only(a, "k2"), "k1"); }, tune: asked } },
     { name: "an unsettled problem a shown finding already names", id: "k2", place: { group: "hidden", rule: "duplicate", folded_into: "k1" }, script: { find: () => [raise("a.ts", 3, "Missing check"), raise("a.ts", 5, "Missing check")], verify: (a) => { only(a, "k1").line_number = 5; only(a, "k2").verdict = "unresolved"; } } },
     { name: "an unsettled problem a possible one already names", id: "k1001", place: { group: "hidden", rule: "duplicate", folded_into: "k1" }, script: { files: ["a.ts", "b.ts"], find: () => [raise("a.ts", 3, "Missing check")], verify: (a) => { a.verdicts.forEach((v) => { v.verdict = "unresolved"; }); } } },
     { name: "a confirmed problem of a disabled rule", place: { group: "hidden", rule: "rule_disabled" }, script: { find: () => [raise("a.ts", 3, "Missing check", { lens: "correctness" })], tune: disabled } },
@@ -339,10 +402,10 @@ describe("the place of a candidate", () => {
     { name: "a confirmed problem under the severity threshold", place: { group: "hidden", rule: "below_threshold" }, script: { verify: (a) => { only(a, "k1").severity = "minor"; }, tune: (args) => { args.config.severityThreshold = "major"; } } },
     { name: "a scanner's problem under the threshold that no answer settled", id: "c1", place: { group: "hidden", rule: "below_threshold" }, script: { find: () => [], scanners: [{ ...scanner("a.ts", "c1"), reviewSeverity: "nitpick" }], verify: stuck, tune: (args) => { args.config.severityThreshold = "minor"; } } },
     { name: "a scanner's problem that no answer settled", id: "c1", place: { group: "not_verified", rule: "answer_rejected" }, script: { find: () => [], scanners: [scanner("a.ts", "c1")], verify: stuck } },
-    { name: "the thirteenth note", id: "k13", place: { group: "hidden", rule: "observation_omitted" }, script: { find: () => Array.from({ length: 13 }, (_, i) => raise("a.ts", i * 4 + 1, `Note ${i + 1}`)), verify: (a) => { a.verdicts.forEach((v) => { v.tier = "observation"; v.confidence = v.id === "k13" ? 0.8 : 0.9; }); } } },
+    { name: "the thirteenth note", id: "k13", place: { group: "hidden", rule: "observation_omitted" }, script: { find: () => Array.from({ length: 13 }, (_, i) => raise("a.ts", i * 4 + 1, `Note ${i + 1}`)), verify: (a) => a.verdicts.forEach((v) => note(v, v.id === "k13" ? 0.8 : 0.9)), tune: asked } },
     { name: "a problem whose verifier ran out of time", place: { group: "not_verified", rule: "deadline_timeout" }, script: { instead: verifiers(fails(TIMED_OUT)) } },
     { name: "a problem whose verifier failed", place: { group: "not_verified", rule: "reviewer_failed" }, script: { instead: verifiers(fails("the reviewer exited with code 1")) } },
-    { name: "a problem whose verifier never gave an answer that holds", place: { group: "not_verified", rule: "answer_rejected" }, script: { instead: verifiers(says({ version: "verify-1", verdicts: [] })) } },
+    { name: "a problem whose verifier never gave an answer that holds", place: { group: "not_verified", rule: "answer_rejected" }, script: { instead: verifiers(says({ version: "verify-2", verdicts: [] })) } },
     { name: "a problem whose verifier left its boundary", place: { group: "not_verified", rule: "boundary_breach" }, script: { instead: verifiers(fails("the reviewer used a tool it was not given", true)) } },
     { name: "a problem whose verifier brief is too big", place: { group: "not_verified", rule: "brief_too_big" }, script: { tune: (args) => { args.verifyBrief = () => ({ text: "x".repeat(MAX_BRIEF_BYTES + 1) }); } } },
   ])("$name", async ({ id = "k1", place, script }) => {
@@ -352,7 +415,7 @@ describe("the place of a candidate", () => {
 
 describe("a review that broke off", () => {
   it("still ends every candidate, and keeps the plan when no finder answered", async () => {
-    const slow = await review({ files: ["a.ts", "b.ts"], instead: (role) => (role.startsWith("verifier:u2") ? fails(TIMED_OUT) : undefined) });
+    const slow = await review({ ...TWO_BATCHES, instead: (role) => (role.startsWith("verifier:2") ? fails(TIMED_OUT) : undefined) });
     expect(slow.r.report.verdict).toBe("incomplete");
     expect(slow.steps("k1001").map((e) => e.at)).toEqual(["raised", "placed"]);
     expect(slow.place("k1")).toMatchObject({ group: "finding" });
@@ -361,7 +424,7 @@ describe("a review that broke off", () => {
   });
 
   it("leaves out what a verifier said when its session breached as it closed", async () => {
-    const { at, place } = await review({ late: (role) => (role === "verifier:u1:1" ? "the reviewer used a tool it was not given" : null) });
+    const { at, place } = await review({ late: (role) => (role === "verifier:1" ? "the reviewer used a tool it was not given" : null) });
     expect(at("verdict")).toEqual([]);
     expect(place("k1")).toEqual({ at: "placed", id: "k1", group: "not_verified", rule: "boundary_breach" });
   });
@@ -437,7 +500,7 @@ describe("what the ledger keeps to itself", () => {
   });
 
   it("adds nothing to a session's record and cannot be edited", async () => {
-    const { r } = await review({ find: () => [raise("a.ts", 9, "Invented", { evidence: [{ file_path: "a.ts", line_number: 9, quote: "nowhere in the file" }] })] });
+    const { r } = await review({ find: () => [raise("a.ts", 9, "Invented", { evidence: [{ file_path: "a.ts", line_number: 9, quote: "nowhere in the file" }] }), raise("a.ts", 3, "Missing check")] });
     expect(JSON.stringify(r.sessions[0]!.dropped)).toBe(JSON.stringify([{ title: "Invented", file_path: "a.ts", line_number: 9, confidence: 0.8, reason: "evidence not found" }]));
     expect(() => r.ledger.events.pop()).toThrow(TypeError);
     expect(() => { (r.ledger.events[0] as { mode: string }).mode = "deep"; }).toThrow(TypeError);

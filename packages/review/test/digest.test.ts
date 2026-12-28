@@ -10,7 +10,8 @@ import { buildFindBrief, buildVerifyBrief } from "@openqodex/core";
 import type { HunkRef, ReviewUnit } from "@openqodex/core";
 import { makeLineSet } from "../../../tests/line-set.mjs";
 import { jsonDigest, recognise, storeDigest } from "../src/digest.js";
-import { MAX_BRIEF_BYTES, obligations, unitsOf } from "../src/units.js";
+import { MAX_BRIEF_BYTES, obligations } from "../src/units.js";
+import { unitsOf } from "./units-of.js";
 import { cleanupFixtures, fixture, candidate } from "./staged-fixture.js";
 
 afterAll(cleanupFixtures);
@@ -86,7 +87,7 @@ it("renders a JSON summary with processed ranges, omissions and digest ids, with
   expect(unit.digest?.kind).toBe("json");
   const brief = f.render(unit);
   expect(brief).toContain("### d1 runs.json (structural summary: json)");
-  expect(brief).toContain('"examined": [\n    "d1"');
+  expect(brief).toContain('- `examined`: ["d1"], the structural summary id, exactly once.');
   expect(brief).toContain("Processed ranges:");
   expect(brief).not.toContain("```diff");
   expect(brief).not.toContain("### h1");

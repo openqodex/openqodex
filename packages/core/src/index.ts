@@ -28,6 +28,7 @@ export * from "./missing-tests.js";
 export * from "./brief.js";
 export * from "./brief-staged.js";
 export * from "./finalize.js";
+export * from "./assemble.js";
 export * from "./timings.js";
 export * from "./completion.js";
 export * from "./push-gate.js";
@@ -42,5 +43,6 @@ export * from "./instruction-files.js";
 export * from "./ledger.js";
 
 export { isShippedInstructionFile, stripInstructionSections } from "./instruction-sections.js";
-export { isGeneratedLockfilePath } from "./file-kinds.js";
+export { fileKind, isGeneratedLockfilePath, isTestFilePath } from "./file-kinds.js";
+export type { FileKind } from "./file-kinds.js";
 export { reviewSessionConcurrency, scannerConcurrency } from "./hardware.js";
