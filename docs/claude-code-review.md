@@ -17,9 +17,15 @@ A unit is a few small files, one part of a big file, or one structural summary.
 A fresh verifier process checks every candidate the finders raise.
 Only confirmed defects become findings.
 So does a confirmed break of a written rule in a chosen convention file, with the rule cited.
-Style, naming, wording and test items appear as observations.
-A changed doc line that the code contradicts is a finding.
+For each finder problem it confirms, the verifier also says what happens when you ignore it.
+When nothing breaks, the report leaves the problem out, such as a stale TODO or an unused variable.
+This never hides a scanner's finding, a security problem, or a `critical` or `major` problem.
+It also never hides a broken written rule, or behaviour your code or docs declare as intended.
+A scanner's style, naming, wording and test items appear as observations.
+A changed doc line that the code contradicts is a finding when following it gives a wrong result.
+When a session finds one mistake at several places, the report shows it once and names every place.
 Observations do not affect the verdict.
+Neither does a defect the code already had before the change, which is listed apart.
 Every scanner finding is checked too.
 Scripts check each answer before OpenQodex prints the report.
 
@@ -38,13 +44,14 @@ A changed range is a run of added or modified lines, or one deletion.
 OpenQodex cuts a large changed range into measured parts.
 Each part holds at most 4,000 rendered rows (`DELIVER_LINES`).
 Each part holds at most 120 KB of rendered diff (`MAX_UNIT_DIFF_BYTES`).
+A part of a source file holds at most 14 KB.
 KB means 1,024 bytes here.
 Headers count towards both limits.
 A finder or verifier brief also shows up to three unchanged lines on each side of a changed range.
 Those lines are for reading: they count towards neither limit, and they never count as reviewed.
 A unit is the work one finder session receives.
-A unit holds a few small files, one part or one structural summary.
-Small files share a unit until their diff reaches 30 KB.
+A unit holds a few small files of one kind, one part or one structural summary.
+Small source files share a unit up to 12 KB of diff, four files and 16 changed ranges. Tests, docs and build files share units of their own kind, until their diff reaches 30 KB. Units grow past this when a change needs more sessions than its time holds.
 Each finder brief holds at most 256 KB (`MAX_BRIEF_BYTES`), its instructions included.
 A range stays unread when its brief cannot fit that bound even alone.
 The record names each such range.
@@ -140,7 +147,7 @@ Evidence must still quote real source text.
 
 ### Verifier briefs
 
-A verifier session gets the candidates for one changed file, at most six at a time.
+A verifier session gets six candidates at a time, from any changed file, and a few more when they sit on the same lines.
 Its brief holds the parts with candidate lines first, then cited removed lines, then the nearest other parts.
 The same 256 KB brief bound applies.
 Each part left out gets one heading, such as `(part 3, lines 801 to 1200, not shown; read with your tools)`.
@@ -257,7 +264,7 @@ Add the key as a repository secret named `ANTHROPIC_API_KEY`, and set it on the 
 
 ## Where the report goes
 
-Claude Code shows you the receipt OpenQodex printed: the verdict (`passed` or `blocked`), the deciding findings with why each matters, one-line counts for any lower-severity findings or not-counted items, and the absolute paths of `report.html` and `report.md`.
+Claude Code shows you the receipt OpenQodex printed: the verdict (`passed` or `blocked`), the deciding findings with why each matters, any possible issues with their open questions, one-line counts for any lower-severity findings or other not-counted items, and the absolute paths of `report.html` and `report.md`.
 
 Open `report.html` in a browser to read the review. It shows the decision line, what OpenQodex read, scanned, reviewed and caught, each finding with its cited code lines, the problem, why it matters, the fix and its source, and the coverage, scanners and blast radius below. The page uses one small built-in script, makes no outside request, and stays readable with scripts off. Then tell Claude Code which findings to fix, by number, or say "fix all".
 
