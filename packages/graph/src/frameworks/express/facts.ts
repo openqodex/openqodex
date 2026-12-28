@@ -293,7 +293,11 @@ export function reader(root: Node): FactReader<ExpressFact> {
         const path = namePath(left);
         if (!path) return;
         if (path[0] === "module" && path[1] === "exports") {
-          out.push({ kind: "cjs-export", ...pos(node), name: path.length === 2 ? "default" : (path[2] as string), value: exportsValue(right), ...(path[2] === "default" ? { bare: true as const, onModule: true as const } : {}) });
+          // `module.exports.default.sub = x` writes below the default, not the default.
+          if (path[2] === "default" && path.length > 3) return;
+          // `onModule`: a statement of the file itself, so the write always runs.
+          const always = upType(1) === "expression_statement" && upType(2) === "program";
+          out.push({ kind: "cjs-export", ...pos(node), name: path.length === 2 ? "default" : (path[2] as string), value: exportsValue(right), ...(path[2] === "default" ? { bare: true as const, ...(always ? { onModule: true as const } : {}) } : {}) });
           return;
         }
         if (path[0] === "exports" && path.length === 2) {

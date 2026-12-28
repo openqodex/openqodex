@@ -130,4 +130,39 @@ exports.default = "/z";
     expect(a.patterns).not.toContain("/z/a");
     expect(a.gaps.length).toBeGreaterThan(0);
   });
+
+  // Third review of pull request 654: a write below `module.exports.default`
+  // is not the default, and an override that may not run proves no prefix.
+  it("does not take a write below module.exports.default for the default", async () => {
+    const config = `function mw(_req, _res, next) {
+  next();
+}
+module.exports = { default: mw };
+module.exports.default.sub = "/z";
+`;
+    const a = await read(cjs(config, defaultRead));
+    expect(a.patterns).not.toContain("/z/a");
+  });
+
+  const mayNotRun: [string, string][] = [
+    ["inside an if", `if (process.env.TENANT) module.exports.default = "/z";
+`],
+    ["inside a function", `function rename() {
+  module.exports.default = "/z";
+}
+if (process.env.TENANT) rename();
+`],
+  ];
+  it.each(mayNotRun)("lists neither prefix as certain when the override may not run: %s", async (_name, override) => {
+    const a = await read(cjs(`module.exports = { default: "/w" };\n${override}`, defaultRead));
+    expect(a.patterns).not.toContain("/z/a");
+    expect(a.patterns).not.toContain("/w/a");
+    expect(a.gaps.length).toBeGreaterThan(0);
+  });
+
+  it("control: puts the route under a default overwritten by the file itself", async () => {
+    const a = await read(cjs(`module.exports = { default: "/w" };\nmodule.exports.default = "/z";\n`, defaultRead));
+    expect(a.patterns).toEqual(["/z/a"]);
+    expect(a.gaps).toEqual([]);
+  });
 });

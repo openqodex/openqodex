@@ -422,11 +422,12 @@ function run(index: PluginIndex<ExpressFact>): Analysis {
     if (!imp || imported === undefined || !take("lookups")) return null;
     const mod = index.module(file, imp.spec);
     if (mod.kind !== "module") return null;
-    const [first, second, ...others] = imported === "default" ? fx(mod.file).cjsDefaults : [];
+    const defaults = imported === "default" ? fx(mod.file).cjsDefaults : [];
+    const [first, second] = defaults;
     // `const n = require(...)` binds the object, not a `default` property written on it.
     if (imp.namespace === name && imported === "default" && first?.bare) return null;
-    // `module.exports = { ... }` then `module.exports.default = x`: a destructured `default` reads `x`.
-    const written = imp.namespace !== name && first && !first.bare && first.value.t === "object" && second?.onModule && others.length === 0 ? second : null;
+    // `module.exports = { ... }` then `module.exports.default = x`, when the second always runs: a destructured `default` reads `x`.
+    const written = imp.namespace !== name && first && !first.bare && first.value.t === "object" && second?.onModule && defaults.length === 2 ? second : null;
     let entry = written ?? cjsEntry(mod.file, imported);
     // `const { default: n } = require(...)` reads the property `default` of what
     // `module.exports` holds, unless the file writes that property itself (`bare`).
