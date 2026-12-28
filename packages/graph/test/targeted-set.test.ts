@@ -64,6 +64,9 @@
 // 24. The change edits only a comment inside a function. The review lists the
 //     function as touched, but its body reads the same without comments, so
 //     its callers are not looked for and none is shown.
+// 25. The change edits only a comment in 200 functions, and after them a body
+//     and an export: the 200 take every place in the list of names searched
+//     for, and the callers the other two can break are not looked for.
 import { rmSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -139,6 +142,26 @@ describe("the order of a build the parse cap cuts", () => {
     expect(common.length).toBeGreaterThan(1000);
     expect(g.status.notRead.some((n) => n.file.endsWith(".test.ts"))).toBe(true);
   }, 120_000);
+
+  it("looks for the callers of a changed body and a changed export before those of functions with only a comment changed (25)", async () => {
+    const target = (note: string, value: number, outer: string) =>
+      Array.from({ length: 205 }, (_, i) => `export function noted${pad(i)}(): number {\n  // ${note}\n  return ${i};\n}\n`).join("") +
+      `${fn("bodyTarget", value)}function insideName(): number {\n  return 7;\n}\nexport { insideName as ${outer} };\n`;
+    const root = makeRepo({
+      ...filler(30),
+      "src/target.ts": target("Before.", 1, "oldOutside"),
+      "src/x-noted.ts": 'import { noted0000 } from "./target";\nexport const x = (): number => noted0000();\n',
+      "src/y-body.ts": 'import { bodyTarget } from "./target";\nexport const y = (): number => bodyTarget();\n',
+      "src/z-export.ts": 'import { oldOutside } from "./target";\nexport const z = (): number => oldOutside();\n',
+    });
+    commitAll(root);
+    writeFiles(root, { "src/target.ts": target("After.", 2, "newOutside") });
+    // Five parses: the changed file now and as it was, and the three callers.
+    const g = await build(root, { maxFiles: 5 });
+    // The names with only a comment changed keep the places that are left.
+    expect(read(g)).toEqual(["src/target.ts", "src/x-noted.ts", "src/y-body.ts", "src/z-export.ts"]);
+    expect(callSites(g, symbol(g, "src/target.ts", "bodyTarget"))).toEqual(["src/y-body.ts:2"]);
+  }, 60_000);
 });
 
 describe("a review of a large repository", () => {

@@ -431,8 +431,9 @@ function exportTable({ defs, exportsLocal, imports, defaultExport }: FileFacts):
 // order nothing, so it is left out too, unless the build reads only the files
 // the change is about (`aimed`). There the names take turns (targeted.ts), so
 // a common one cannot crowd out the rest; but no caller writes a name the
-// language runs by itself (`constructor`). At most MAX_ORDER_NAMES, the
-// telling ones first.
+// language runs by itself (`constructor`). At most MAX_ORDER_NAMES: a
+// declaration with only a changed line inside it, its body the same, comes
+// after every other, and among each of the two the telling names come first.
 export const MAX_ORDER_NAMES = 200;
 const COMMON_NAMES = new Set(["get", "set", "run", "new", "init", "close", "open", "call", "apply", "main", "test", "setUp", "tearDown", "toString", "equals", "hashCode", "valueOf", "render", "constructor", "__init__", "String", "Error", "value", "name", "type", "data", "id", "key", "size", "length", "start", "stop", "update", "create", "delete", "remove", "add", "build", "handle", "execute", "process", "load", "save", "read", "write", "reset", "clear", "list", "map", "filter", "find", "parse", "format", "validate", "next", "default", "index", "props", "self", "this", "super"]);
 const ORDER_NAME = /^[A-Za-z_$][A-Za-z0-9_$]*[?!=]?$/; // a Ruby method may end in a mark
@@ -440,11 +441,12 @@ const ORDER_NAME = /^[A-Za-z_$][A-Za-z0-9_$]*[?!=]?$/; // a Ruby method may end 
 export function changedNames(inputs: FileInput[], changed: ReadonlySet<string>, baseFacts: ReadonlyMap<string, { facts: FileFacts }>, aimed = false, coverage?: DiffCoverage): string[] {
   const out: string[] = [];
   const rebound: string[] = [];
+  const sameBody: string[] = [];
   const key = (d: DefFact) => `${d.kind}\0${d.owner ?? ""}\0${d.name}`;
-  const add = (d: DefFact, f: FileFacts) => {
+  const add = (d: DefFact, f: FileFacts, to = out) => {
     if ((!d.topLevel && d.bodyHash === undefined) || (aimed && runByLanguage(d.name, f.lang))) return;
     const under = f.exportsLocal.filter((e) => e.local === d.name && e.exported !== "default").map((e) => e.exported);
-    if (d.exported || !f.esm || f.defaultExport === d.name || under.length > 0) out.push(d.name, ...under);
+    if (d.exported || !f.esm || f.defaultExport === d.name || under.length > 0) to.push(d.name, ...under);
   };
   const current = new Map(inputs.filter((i) => changed.has(i.path)).map((i) => [i.path, i.facts]));
   for (const path of new Set([...current.keys(), ...baseFacts.keys()])) {
@@ -453,7 +455,10 @@ export function changedNames(inputs: FileInput[], changed: ReadonlySet<string>, 
     const before = new Map(was?.defs.map((d) => [key(d), d.bodyHash]));
     const after = new Set(now?.defs.map(key));
     const lines = coverage?.get(path);
-    if (now) for (const d of now.defs) if (!before.has(key(d)) || before.get(key(d)) !== d.bodyHash || lines?.overlaps(d.line, d.endLine)) add(d, now);
+    if (now) for (const d of now.defs) {
+      if (!before.has(key(d)) || before.get(key(d)) !== d.bodyHash) add(d, now);
+      else if (lines?.overlaps(d.line, d.endLine)) add(d, now, sameBody);
+    }
     if (was) for (const d of was.defs) if (!after.has(key(d))) add(d, was);
     if (was && familyOf(was.lang) === "js") {
       const [old, cur] = [exportTable(was), now ? exportTable(now) : new Map<string, string>()];
@@ -461,9 +466,12 @@ export function changedNames(inputs: FileInput[], changed: ReadonlySet<string>, 
       for (const [a, b] of [[old, cur], [cur, old]] as const) for (const [name, stands] of a) if (b.get(name) !== stands) rebound.push(name === "default" ? stands : name);
     }
   }
-  const names = [...new Set([...out, ...rebound])].filter((n) => n.length >= 3 && ORDER_NAME.test(n));
-  const telling = names.filter((n) => !COMMON_NAMES.has(n));
-  return (aimed ? [...new Set([...telling, ...names])] : telling).slice(0, MAX_ORDER_NAMES);
+  const ranked = (list: string[]) => {
+    const names = list.filter((n) => n.length >= 3 && ORDER_NAME.test(n));
+    const telling = names.filter((n) => !COMMON_NAMES.has(n));
+    return aimed ? [...telling, ...names] : telling;
+  };
+  return [...new Set([...ranked([...out, ...rebound]), ...ranked(sameBody)])].slice(0, MAX_ORDER_NAMES);
 }
 
 // The longest the search for the files that name the change may take.
