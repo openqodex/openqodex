@@ -24,7 +24,7 @@
 //     benchmark only under it, and the required check names; no sentence in
 //     AGENTS.md or CONTRIBUTING.md says less; and the gate action's steps
 //     equal scripts/gate.sh's, one for one, the full-only ones included;
-//  8. the staged part and brief budgets, the long-line limits and the
+//  8. the staged part, unit and brief budgets, the long-line limits and the
 //     --timeout maximum match the code, on every page that states them;
 //  9. every file the README shows from raw.githubusercontent.com at main,
 //     such as a picture, is in the repository;
@@ -422,8 +422,15 @@ const BUDGETS = [
 for (const { name, text } of BUDGETS) {
   if (!read(reviewPage).includes(`${text} (\`${name}\`)`)) fail(reviewPage, `must say ${text} (\`${name}\`)`);
 }
-// The other KB values a budget paragraph may hold: each is an exported constant.
-const KB_VALUES = new Set([MAX_UNIT_DIFF_BYTES, MAX_BRIEF_BYTES, GROUP_DIFF_BYTES, MAX_DIFF_BYTES, SURFACE_BLOCK_BYTES].map(kb));
+// The source limits, which the package does not export, from its source.
+const sourcePart = /export const SOURCE_PART_BYTES = (\d+) \* 1024;/.exec(read("packages/review/src/units.ts"));
+const sourceUnit = /const CLOSE: Limits = \{ bytes: (\d+) \* 1024, alone: SOURCE_PART_BYTES, files: 4, places: (\d+) \};/.exec(read("packages/review/src/plan.ts"));
+if (sourcePart === null) fail(reviewPage, "SOURCE_PART_BYTES is no longer n * 1024 in units.ts; update this check");
+if (sourceUnit === null) fail(reviewPage, "the source unit limits (CLOSE) in plan.ts no longer have the form this check reads, with four files; update the page and this check");
+const partKb = sourcePart?.[1];
+const [, unitKb, unitRanges] = sourceUnit ?? [];
+// The other KB values a budget paragraph may hold: each is a limit in the code.
+const KB_VALUES = new Set([...[MAX_UNIT_DIFF_BYTES, MAX_BRIEF_BYTES, GROUP_DIFF_BYTES, MAX_DIFF_BYTES, SURFACE_BLOCK_BYTES].map(kb), partKb, unitKb]);
 const BUDGET_NAME = /\b(?:DELIVER_LINES|MAX_UNIT_DIFF_BYTES|MAX_BRIEF_BYTES)\b|rendered rows|KB of rendered diff|brief bound/;
 for (const rel of BUDGET_PAGES) {
   const text = read(rel);
@@ -449,6 +456,9 @@ const LIMITS = [
   [reviewPage, `line over ${fmt(DELIVERY_ROW_BYTES)} bytes`, "DELIVERY_ROW_BYTES"],
   [reviewPage, `bytes 2,001 to 4,000 of 50,000,000`, "fragmentLabel"],
   [reviewPage, `until their diff reaches ${kb(GROUP_DIFF_BYTES)} KB`, "GROUP_DIFF_BYTES"],
+  [reviewPage, `A part of a source file holds at most ${partKb} KB.`, "SOURCE_PART_BYTES"],
+  [reviewPage, `Small source files share a unit up to ${unitKb} KB of diff, four files and ${unitRanges} changed ranges.`, "CLOSE in plan.ts"],
+  ["docs/config.md", `a part of a source file at most ${partKb} KB`, "SOURCE_PART_BYTES"],
   ["docs/config.md", `at most ${kb(MAX_DIFF_BYTES)} KB of diff text`, "MAX_DIFF_BYTES"],
   ["docs/config.md", `line over ${fmt(DELIVERY_ROW_BYTES)} bytes`, "DELIVERY_ROW_BYTES"],
 ];
