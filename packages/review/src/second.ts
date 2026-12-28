@@ -214,10 +214,11 @@ const current = (g: Group): Group => (g.into ? current(g.into) : g);
 // which stood there as its seat gave it, for joining changes lines and words.
 type Place = { group: Group; at: ReportFinding; stands: boolean; keys: string[] };
 // Where the group stands, then every other place of its items, with all its
-// lines: a note keeps only the first.
+// lines: a note keeps only the first. One that cites a candidate is no defect
+// by overlap, so a repeat inside its lines is a place of its own.
 const placesOf = (group: Group): Place[] => [
   { group, at: group.finding, stands: true, keys: [group.finding, ...group.versions.map((v) => v.item).filter((item) => overlap(item, group.finding))].map(findingKey) },
-  ...group.versions.flatMap(({ item }) => atEachPlace(item).map((at) => ({ group, at, stands: at === item, keys: [findingKey(at)] }))).filter(({ at }) => !overlap(at, group.finding)),
+  ...group.versions.flatMap(({ item }) => atEachPlace(item).map((at) => ({ group, at, stands: at === item, keys: [findingKey(at)] }))).filter(({ at }) => !overlap(at, group.finding) || (at.candidate === null && group.finding.candidate !== null)),
 ];
 
 const sameCandidate = (a: ReportFinding, b: ReportFinding): boolean => a.candidate !== null && a.candidate === b.candidate;

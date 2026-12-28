@@ -562,6 +562,9 @@ describe("mergeSeats: the table of findings below the threshold", () => {
     ["108. A and B hide it, and D finds it at the repeat", [A([{ ...cited, line_number: 10, line_end: 24, notes: [] }]), B([cited]), D([], { findings: [lines(20, 24)] })], 0, []],
     ["109. D hides another inside A's lines, beside the repeat", [A([], { findings: [{ ...cited, line_number: 10, line_end: 24, notes: [] }] }), B([], { findings: [cited] }), D([lines(15, 17)])], 1, []],
     ["110. D hides one at the repeat in another category", [A([], { findings: [{ ...cited, line_number: 10, line_end: 24, notes: [] }] }), B([], { findings: [cited] }), D([{ ...lines(20, 24), category: "security" }])], 1, []],
+    ["111. all three hide it, D's at the repeat", [A([{ ...cited, line_number: 10, line_end: 24, notes: [] }]), B([cited]), D([lines(20, 24)])], 1, []],
+    ["112. D comes first", [A([lines(20, 24)]), B([{ ...cited, line_number: 10, line_end: 24, notes: [] }]), D([cited])], 1, []],
+    ["113. all hide them, and D's is another beside the repeat", [A([{ ...cited, line_number: 10, line_end: 24, notes: [] }]), B([cited]), D([lines(15, 17)])], 2, []],
   ];
   it.each(rows)("%s", (_row, seats, count, disagreements) => {
     const m = merge(...seats);
