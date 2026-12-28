@@ -13,7 +13,19 @@ const repo = dirname(dirname(fileURLToPath(import.meta.url)));
 const START = "<!-- benchmark-results:start -->";
 const END = "<!-- benchmark-results:end -->";
 const percent = (n) => typeof n === "number" ? `${(n * 100).toFixed(1)}%` : "not measured";
-const pct100 = (n) => `${(Math.round((n + Number.EPSILON) * 10) / 10).toFixed(1)}%`;
+// Decimal half-up rounding to tenths (0.1%), matching openqodex.com's board table.
+function roundHalfUpTenths(value) {
+  const sign = value < 0 ? -1 : 1;
+  const [intPart, fracPart] = Math.abs(value).toFixed(10).split(".");
+  const tenths = Number(intPart) * 10 + Number(fracPart[0]);
+  return sign * (Number(fracPart[1]) >= 5 ? tenths + 1 : tenths);
+}
+function pct100(value) {
+  const tenths = roundHalfUpTenths(value);
+  const sign = tenths < 0 ? "-" : "";
+  const abs = Math.abs(tenths);
+  return `${sign}${Math.floor(abs / 10)}.${abs % 10}%`;
+}
 const ratio = (r, interval = false) => {
   if (!r || r.of === 0) return "not measured";
   const value = `${r.hit}/${r.of} (${percent(r.hit / r.of)})`;
@@ -49,7 +61,17 @@ const recall = (s, interval = false) => (unruled(s) ? "not yet ruled" : ratio(s.
 const tuned = (e, text) => (e.tunedOn === true ? `${text} (tuned on these cases)` : text);
 // The scoring rules a run was scored under; an entry from before the rules had versions is legacy.
 const rulesLabel = (e) => `scoring rules ${e.rulesVersion ?? "legacy"}`;
-const groupLabel = (e, g) => [g.config, `${e.split} split`, ...(e.subset ? [`${e.subset} subset`] : []), `${e.mode} mode`, `${e.path} path`, rulesLabel(e), ...(g.model === "unknown" && g.model !== modelName(e, g) ? [`reviewer model ${g.model}`] : []), ...(e.splitHash ? [`split hash ${e.splitHash.slice(0, 12)}`] : []), ...(e.purpose ? [`${e.purpose} purpose`] : []), ...(e.effort ? [`effort ${e.effort}`] : [])].join(", ");
+const groupLabel = (e, g) => [g.config, `${e.split} split`, ...(e.subset ? [`${e.subset} subset`] : []), `${e.mode} mode`, `${e.path} path`, rulesLabel(e), ...(e.splitHash ? [`split hash ${e.splitHash.slice(0, 12)}`] : []), ...(e.purpose ? [`${e.purpose} purpose`] : []), ...(e.effort ? [`effort ${e.effort}`] : [])].join(", ");
+// Only when two full-page rows would share the exact same reviewer, display model and group label
+// (for example, an unknown group-key model colliding with a named one, issue #310), distinguish them by group key model.
+function groupCells(rows) {
+  const seen = (r) => [reviewer(r.g), modelName(r.e, r.g), groupLabel(r.e, r.g)].join("\n");
+  const count = new Map();
+  for (const r of rows) count.set(seen(r), (count.get(seen(r)) ?? 0) + 1);
+  return new Map(rows.map((r) => [r, count.get(seen(r)) > 1 && r.g.model !== modelName(r.e, r.g)
+    ? `${groupLabel(r.e, r.g)}, group model ${r.g.model}`
+    : groupLabel(r.e, r.g)]));
+}
 // A Greptile or Martian row's repeat range: the mean, never the best repeat, with the lowest and highest.
 const repeatRange = (e, g) => e.outside?.[SUITES[e.suite]?.board]?.range?.[boardConfigOf(g.config)];
 export function rangeLine(e, g) {
@@ -164,7 +186,7 @@ function isPct(n) {
 }
 
 function martianDisplayName(row) {
-  if (row.ours) return `${row.name} ${row.version} (our run, unranked)`;
+  if (row.ours) return `${row.name} ${row.version} (our run)`;
   return row.version ? `${row.name} ${row.version}` : row.name;
 }
 
@@ -199,6 +221,30 @@ function renderMartianSection(index, accepted) {
   if (typeof entryF1 !== "number" || Math.abs(entryF1 * 100 - ours.all.f1.value) > 0.05) {
     throw new Error(`martian-board.json OpenQodex F1 ${ours.all.f1.value} disagrees with accepted run ${entry.runId} (${typeof entryF1 === "number" ? (entryF1 * 100).toFixed(2) : "missing"})`);
   }
+  // Cross-check bugs caught (mean, lowest, highest) and precision against the accepted entry's perTool repeats.
+  const repeats = Object.values(entry.outside?.martian?.perTool ?? {}).filter((t) => t.config === acceptedMatch.g.config && t.official?.core);
+  if (repeats.length !== runInfo.repeats) {
+    throw new Error(`martian-board.json repeats ${runInfo.repeats} disagrees with accepted run ${entry.runId} perTool count (${repeats.length})`);
+  }
+  const recalls = repeats.map((t) => t.official.core.recall * 100);
+  const precisions = repeats.map((t) => t.official.core.precision * 100);
+  const meanRecall = recalls.reduce((a, b) => a + b, 0) / recalls.length;
+  const minRecall = Math.min(...recalls);
+  const maxRecall = Math.max(...recalls);
+  const meanPrecision = precisions.reduce((a, b) => a + b, 0) / precisions.length;
+  if (Math.abs(meanRecall - ours.all.caught.value) > 0.05) {
+    throw new Error(`martian-board.json OpenQodex bugs caught ${ours.all.caught.value} disagrees with accepted run ${entry.runId} (${meanRecall.toFixed(2)})`);
+  }
+  if (Math.abs(minRecall - ours.all.caught.lowest) > 0.05 || Math.abs(maxRecall - ours.all.caught.highest) > 0.05) {
+    throw new Error(`martian-board.json OpenQodex bugs caught range ${ours.all.caught.lowest}-${ours.all.caught.highest} disagrees with accepted run ${entry.runId} (${minRecall.toFixed(2)}-${maxRecall.toFixed(2)})`);
+  }
+  if (Math.abs(meanPrecision - ours.all.precision.value) > 0.05) {
+    throw new Error(`martian-board.json OpenQodex precision ${ours.all.precision.value} disagrees with accepted run ${entry.runId} (${meanPrecision.toFixed(2)})`);
+  }
+  const reviewerModel = displayModel(modelName(entry, acceptedMatch.g));
+  if (runInfo.model && runInfo.model !== reviewerModel) {
+    throw new Error(`martian-board.json model ${runInfo.model} disagrees with accepted run ${entry.runId} (${reviewerModel})`);
+  }
   for (const r of data.rows) {
     if (!isPct(r.all?.caught?.value) || !isPct(r.all?.highSeverity?.value) || !isPct(r.all?.precision?.value) || !isPct(r.all?.f1?.value)) {
       throw new Error(`martian-board.json row ${r.id} has an invalid score`);
@@ -207,24 +253,25 @@ function renderMartianSection(index, accepted) {
   const codeRabbit = data.rows.find((r) => r.id === "coderabbit");
   const greptile = data.rows.find((r) => r.id === "greptile");
   if (!codeRabbit || !greptile) throw new Error("martian-board.json must include CodeRabbit and Greptile rows");
-  const highTop = data.rows.every((r) => r === ours || ours.all.highSeverity.value > r.all.highSeverity.value);
+  const highTop = data.rows.every((r) => r === ours || (ours.all.highSeverity.lowest ?? ours.all.highSeverity.value) > (r.all.highSeverity.highest ?? r.all.highSeverity.value));
   if (!highTop) throw new Error("martian-board.json: OpenQodex is no longer highest on high-severity bugs; update the lead");
-  if (!(ours.all.caught.value > codeRabbit.all.caught.value && ours.all.caught.value > greptile.all.caught.value)) {
+  if (!((ours.all.caught.lowest ?? ours.all.caught.value) > (codeRabbit.all.caught.highest ?? codeRabbit.all.caught.value) && (ours.all.caught.lowest ?? ours.all.caught.value) > (greptile.all.caught.highest ?? greptile.all.caught.value))) {
     throw new Error("martian-board.json: OpenQodex no longer beats CodeRabbit and Greptile on bugs caught; update the lead");
   }
 
-  const sorted = [...data.rows].sort((a, b) => b.all.caught.value - a.all.caught.value || martianDisplayName(a).localeCompare(martianDisplayName(b)));
-  let publishedSeen = 0;
-  let publishedRank = 0;
-  let lastCaught = null;
-  const tableRows = sorted.map((r) => {
+  // Sort by bugs caught (highest first); equal displayed figures share a place across all listed tools (matching openqodex.com).
+  const sorted = [...data.rows].sort((a, b) => b.all.caught.value - a.all.caught.value || a.name.localeCompare(b.name));
+  const caughtTenths = sorted.map((r) => roundHalfUpTenths(r.all.caught.value));
+  const tableRows = sorted.map((r, i) => {
+    const score = caughtTenths[i];
+    const place = 1 + caughtTenths.filter((o) => o > score).length;
     const caught = pct100(r.all.caught.value);
     const high = pct100(r.all.highSeverity.value);
     const prec = pct100(r.all.precision.value);
     const f1 = pct100(r.all.f1.value);
     if (r.ours) {
       return [
-        "*self-run*",
+        `**${place}**`,
         `**${martianDisplayName(r)}**`,
         `**${caught}**`,
         `**${high}**`,
@@ -233,18 +280,11 @@ function renderMartianSection(index, accepted) {
         `**${r.runDate}**`,
       ];
     }
-    publishedSeen += 1;
-    if (caught !== lastCaught) {
-      publishedRank = publishedSeen;
-      lastCaught = caught;
-    }
-    return [String(publishedRank), martianDisplayName(r), caught, high, prec, f1, r.runDate];
+    return [String(place), martianDisplayName(r), caught, high, prec, f1, r.runDate];
   });
 
   const highCount = data.severity?.find((s) => s.id === "high")?.knownBugs;
   if (!Number.isInteger(highCount)) throw new Error("martian-board.json is missing severity high knownBugs count");
-  const reviewerModel = displayModel(modelName(entry, acceptedMatch.g));
-  const publishedCount = data.rows.length - 1;
   const greptileName = martianDisplayName(greptile);
   const runRecordUrl = `https://github.com/openqodex/openqodex/blob/main/benchmark/index/runs/${runInfo.runId}.json`;
 
@@ -253,6 +293,8 @@ function renderMartianSection(index, accepted) {
     "",
     `On ${prov.benchmark.maker}, OpenQodex caught ${pct100(ours.all.highSeverity.value)} of the high-severity bugs, the highest of the ${data.rows.length} tools listed. It also caught more known bugs than CodeRabbit and Greptile.`,
     "",
+    "Sorted here by bugs caught. Equal figures share a place. These places reflect this table's sort, not an official Martian ranking.",
+    "",
     table(
       ["#", "Tool", "Bugs caught", "High severity", "Precision", "F1", "Run date"],
       tableRows,
@@ -260,7 +302,7 @@ function renderMartianSection(index, accepted) {
     ),
     "",
     `- Bugs caught is the share of the ${prov.profile.knownBugs} known bugs a tool found. High severity is the same for the ${highCount} bugs marked High. Precision is the share of a tool's issues that match a known bug. F1 blends bugs caught and precision.`,
-    `- We ran our own row, so it has no official rank. The other ${publishedCount} rows are the benchmark's published runs. One judge model, ${prov.judge.name}, scored them all.`,
+    `- We ran our own row. The other rows are the benchmark's published runs. One judge model, ${prov.judge.name}, scored them all.`,
     `- Our row is ${ours.name} ${ours.version} with ${reviewerModel}, run on ${ours.runDate}. It is the mean of ${ours.repeats} runs, which caught ${pct100(ours.all.caught.lowest)} to ${pct100(ours.all.caught.highest)} of the known bugs. Later versions are not measured here.`,
     `- We had already seen ${data.split.seenBefore} of the ${prov.pullRequests} pull requests while tuning. On the ${data.split.neverSeen} whose known bugs we never opened, OpenQodex caught ${pct100(ours.neverSeen.caught.value)}, CodeRabbit ${pct100(codeRabbit.neverSeen.caught.value)} and ${greptileName} ${pct100(greptile.neverSeen.caught.value)}. We read judge notes on the other ${data.split.readAfterRun} after the run.`,
     "- The benchmark also lists general coding agents. This table compares code review tools.",
@@ -309,35 +351,63 @@ function renderValidationBenchSection(index) {
   const selfPrecision = ((self.matchedComments + self.judgedTruePositives) / self.shownComments) * 100;
   const selfF1 = (2 * selfRecall * selfPrecision) / (selfRecall + selfPrecision);
 
-  const sorted = [...data.publishedRows].sort((a, b) => b.f1 - a.f1 || a.name.localeCompare(b.name) || a.detail.localeCompare(b.detail));
-  let rank = 0;
-  let lastF1 = null;
-  const tableRows = sorted.map((r, i) => {
+  // Place our unranked bold self-run by F1 alongside published rows, without assigning it a place
+  // or shifting published places 1..N (matching openqodex.com's unrankedOurs: true).
+  const allEntries = [
+    ...data.publishedRows.map((r) => ({
+      ours: false,
+      name: r.name,
+      detail: r.detail,
+      f1: r.f1,
+      recall: r.recall,
+      precision: r.precision,
+      pullRequests: r.pullRequests,
+      runs: r.runs,
+      date: r.endDate ? `${r.startDate} to ${r.endDate}` : r.startDate,
+    })),
+    {
+      ours: true,
+      name: self.name,
+      version: self.version,
+      detail: "",
+      f1: selfF1,
+      recall: selfRecall,
+      precision: selfPrecision,
+      pullRequests: self.pullRequests,
+      runs: self.runs,
+      date: self.date,
+    },
+  ].sort((a, b) => b.f1 - a.f1 || a.name.localeCompare(b.name) || (a.detail ?? "").localeCompare(b.detail ?? ""));
+
+  const publishedTenths = allEntries.filter((r) => !r.ours).map((r) => roundHalfUpTenths(r.f1));
+  const tableRows = allEntries.map((r) => {
     const f1 = pct100(r.f1);
-    if (f1 !== lastF1) {
-      rank = i + 1;
-      lastF1 = f1;
+    const rec = pct100(r.recall);
+    const prec = pct100(r.precision);
+    if (r.ours) {
+      return [
+        "*Self-run*",
+        `**${r.name} ${r.version} (our run)**`,
+        `**${f1}**`,
+        `**${rec}**`,
+        `**${prec}**`,
+        `**${r.pullRequests}**`,
+        `**${r.runs}**`,
+        `**${r.date}**`,
+      ];
     }
+    const score = roundHalfUpTenths(r.f1);
+    const rank = 1 + publishedTenths.filter((o) => o > score).length;
     const label = r.detail ? `${r.name} (${r.detail})` : r.name;
-    const date = r.endDate ? `${r.startDate} to ${r.endDate}` : r.startDate;
-    return [String(rank), label, f1, pct100(r.recall), pct100(r.precision), String(r.pullRequests), String(r.runs), date];
+    return [String(rank), label, f1, rec, prec, String(r.pullRequests), String(r.runs), r.date];
   });
-  // Visually separate our unranked self-run from the published 168x3 rows.
-  tableRows.push([
-    "*self-run*",
-    `**${self.name} ${self.version} (our run, unranked)**`,
-    `**${pct100(selfF1)}**`,
-    `**${pct100(selfRecall)}**`,
-    `**${pct100(selfPrecision)}**`,
-    `**${self.pullRequests}**`,
-    `**${self.runs}**`,
-    `**${self.date}**`,
-  ]);
 
   return [
     `### [${prov.benchmark.name}](${prov.benchmark.repository})`,
     "",
-    `${prov.benchmark.name} is ${prov.benchmark.maker}'s public benchmark of code review tools. Our self-run scored ${pct100(selfF1)} F1, ${pct100(selfRecall)} serious bugs caught and ${pct100(selfPrecision)} precision.`,
+    `${prov.benchmark.name} is ${prov.benchmark.maker}'s public benchmark of code review tools.`,
+    "",
+    `Published rows are ranked 1 to ${data.publishedRows.length} on ${pubProv.pullRequests} PRs across ${pubProv.runs} runs. OpenQodex is our own unranked self-run on ${self.pullRequests} PRs (${self.runs} run), with different judges.`,
     "",
     table(
       ["#", "Tool", "F1", "Serious bugs caught", "Precision", "PRs", "Runs", "Run date"],
@@ -345,10 +415,8 @@ function renderValidationBenchSection(index) {
       ["---:", "---", "---:", "---:", "---:", "---:", "---:", "---"],
     ),
     "",
-    "- Serious bugs are the ones the benchmark marks P0 or P1. Precision is the share of comments that match a known bug or that two judge models confirm. F1 blends the two.",
-    `- Our row is ${self.name} ${self.version}, self-run once on ${self.pullRequests} PRs with ${selfProv.reviewerModel} at ${selfProv.reviewerEffort} effort. It sits below the published rows and has no official rank.`,
-    `- ${selfProv.judges.join(" and ")} judged our run. The published rows ran ${pubProv.runs} times on ${pubProv.pullRequests} PRs, judged by ${pubProv.judges.join(" and ")}.`,
-    "- The benchmark lists general coding agents too. It keeps Opus 5.6 in a separate table because that model may have seen these PRs in training.",
+    "- Serious bugs are the ones the benchmark marks P0 or P1. Precision is the share of a tool's comments that match a known bug or that two judge models both confirm. F1 blends the two.",
+    `- We ran our own row, on ${self.pullRequests} PRs (${self.runs} run), with ${selfProv.reviewerModel} at ${selfProv.reviewerEffort} effort, judged by ${selfProv.judges.join(" and ")}. The benchmark keeps ${selfProv.reviewerModel} results in a separate table because that model may have seen these PRs in training. The other rows are the benchmark's published results on its ${pubProv.pullRequests} PRs (${pubProv.runs} runs each), judged by ${pubProv.judges.join(" and ")}. The benchmark lists general coding agents too.`,
   ];
 }
 
@@ -377,15 +445,19 @@ export function renderResults(index) {
     "- Noise rate is the share of findings that match no reference comment. Board numbers never decide whether a run is accepted.",
     "- A subset, such as dev-smoke, covers only the cases it names. Compare two rows only when they ran the same cases.",
     "- This page shows every accepted OpenQodex run except control runs, which are Claude Code without OpenQodex and stay in `benchmark/index`. The README shows the Martian and Validation Bench tables instead.", ""];
+  const groupsByRow = groupCells(rows);
   const suites = [...new Set(rows.map(({ e }) => e.suite))].sort();
   for (const suite of suites) {
     const selected = rows.filter(({ e }) => e.suite === suite);
     page.push(`## ${suiteName(suite)}`, "",
-      table(["Reviewer", "Model", "Group", "Repeats", "Issue recall", "Location recall", "Precision lower bound", "Precision upper bound", "Clean rate", "Cost per review", "Time per review", "openqodex", "Run date", "Run", "Accepted date"], selected.map(({ e, g, s, accepted }) => [
-        reviewer(g), modelName(e, g), groupLabel(e, g),
-        e.repeat, tuned(e, recall(s, true)), ratio(s.location?.recall), ratio(s.precision.lower), ratio(s.precision.upper), ratio(s.controls), cost(s),
-        typeof s.wallMsMean === "number" ? `${(s.wallMsMean / 1000).toFixed(1)} s` : "not measured", cliVersion(e), runDate(e), runLink(e), accepted.acceptedAt.slice(0, 10),
-      ])), "");
+      table(["Reviewer", "Model", "Group", "Repeats", "Issue recall", "Location recall", "Precision lower bound", "Precision upper bound", "Clean rate", "Cost per review", "Time per review", "openqodex", "Run date", "Run", "Accepted date"], selected.map((r) => {
+        const { e, g, s, accepted } = r;
+        return [
+          reviewer(g), modelName(e, g), groupsByRow.get(r),
+          e.repeat, tuned(e, recall(s, true)), ratio(s.location?.recall), ratio(s.precision.lower), ratio(s.precision.upper), ratio(s.controls), cost(s),
+          typeof s.wallMsMean === "number" ? `${(s.wallMsMean / 1000).toFixed(1)} s` : "not measured", cliVersion(e), runDate(e), runLink(e), accepted.acceptedAt.slice(0, 10),
+        ];
+      })), "");
     for (const { e, g, s } of selected) {
       // Published A/A twins use the parent's run id with the -aa suffix.
       const twins = entries.filter((t) => t.runId === `${e.runId}-aa` && t.build.bundleHash === e.build.bundleHash && t.caseSetHash === e.caseSetHash && t.rulesHash === e.rulesHash && t.repeat === e.repeat && groupKeys(t).some((k) => k.key === g.key));

@@ -34,7 +34,10 @@
       "date": "2026-11-28",
       "repeats": 3,
       "reviewed": 49,
-      "runId": "2026-11-28-v0.26.0"
+      "runId": "2026-11-28-v0.26.0",
+      "model": "Claude Opus 5.5",
+      "reviewer": "Claude Code",
+      "reviewerVersion": "2.1.332"
     },
     "scorerCheck": {
       "judge": {

@@ -14,8 +14,8 @@
 // 13. The planted-bug chart shows a number the index does not hold, or a hand-edited chart passes --check.
 // 14. The planted-bug chart shows a run tuned on its own cases because its scoring rules are newer.
 // 15. An internal control baseline appears in docs/benchmark-results.md or README.md.
-// 16. martian-board.json disagrees with the accepted index entry (version, date, repeats, commit, or F1) and passes.
-// 17. Our self-run gets an official numeric rank in Martian or Validation Bench, or Validation Bench mixes our 149x1 self-run into the 168x3 published rows, or drops judge/training caveats, or admits a general coding agent or invalid self-run counts.
+// 16. martian-board.json disagrees with the accepted index entry (version, date, repeats, commit, F1, bugs caught or precision) and passes.
+// 17. Martian places disagree with openqodex.com (#2 for our row, ties at 3 and 5, clarified as table sort not official Martian ranking), or Validation Bench assigns an official rank to our self-run, misplaces it, drops judge/training caveats tied to our run, or admits a general coding agent or invalid self-run counts.
 import { spawnSync } from "node:child_process";
 import { cpSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -269,7 +269,11 @@ it("gives every full-page row a distinct label when groups share a reviewer and 
   expect(new Set(labels).size, `rows a reader cannot tell apart:\n${labels.join("\n")}`).toBe(labels.length);
   expect(labels.some((l) => l.includes(`scoring rules ${rules.rulesVersion}`))).toBe(true);
   expect(labels.some((l) => l.includes(`${path.path} path`))).toBe(true);
-  expect(labels.some((l) => l.includes("reviewer model unknown"))).toBe(true);
+  expect(labels.some((l) => l.includes("group model unknown"))).toBe(true);
+  // A non-colliding row whose display model resolved from reviewers does not carry a contradictory unknown label.
+  const nonColliding = rows.find((l) => l.includes("2026-10-12-b43b25b-aacr-gpt61"));
+  expect(nonColliding).toContain("| gpt-6.1-sol |");
+  expect(nonColliding).not.toContain("unknown");
 });
 
 it("draws the planted-bug chart from the newest accepted planted-bug review by Claude Code, and rejects a hand-edited chart", () => {
@@ -340,7 +344,7 @@ it("never puts a run tuned on its own cases in the planted-bug chart, even under
   expect(page(root)).toContain(`scoring rules ${twin.rulesVersion}`);
 });
 
-it("generates separate Martian and Validation Bench README tables with no official rank for OpenQodex and full caveats", () => {
+it("generates separate Martian and Validation Bench README tables matching openqodex.com places, unranked Validation Bench self-run and caveats", () => {
   const root = fixture();
   expect(run(root).status).toBe(0);
   const out = readme(root);
@@ -355,36 +359,50 @@ it("generates separate Martian and Validation Bench README tables with no offici
   expect(martianLead).not.toMatch(/\b0\.\d+\.\d+\b|v\d|\b\d+ PRs?\b|\bpull requests\b/i);
 
   const vbLead = out.split("### [Validation Bench]")[1].split("\n\n")[1];
+  expect(vbLead).toBe("Validation Bench is Greptile's public benchmark of code review tools.");
   expect(vbLead).not.toMatch(/\b0\.\d+\.\d+\b|v\d|\b\d+ PRs?\b|\bpull requests\b|\babove\b/i);
 
-  // Martian table: 15 published tools ranked 1..15, OpenQodex unranked (*self-run*).
+  // Martian table: 16 tools sorted by bugs caught (#1 Copilot, #2 OpenQodex (our run), #3 Augment/Cubic, #5 CodeRabbit/Qodo, ..., #16 Graphite).
   const martianBlock = out.split("### [Martian]")[1].split("### [Validation Bench]")[0];
-  const martianRows = martianBlock.split("\n").filter((l) => /^\| (?:\d+|\*self-run\*) \|/.test(l));
+  expect(martianBlock).toContain("not an official Martian ranking");
+  const martianRows = martianBlock.split("\n").filter((l) => /^\| (?:\*\*)?\d+(?:\*\*)? \|/.test(l));
   expect(martianRows.length).toBe(16);
-  const martianOurs = martianRows.find((l) => l.includes("OpenQodex 0.26.0"));
-  expect(martianOurs).toBe("| *self-run* | **OpenQodex 0.26.0 (our run, unranked)** | **63.1%** | **78.4%** | **24.6%** | **35.3%** | **2026-11-28** |");
-  expect(martianRows.filter((l) => /^\| \d+ \|/.test(l)).length).toBe(15);
+  expect(martianRows[1]).toBe("| **2** | **OpenQodex 0.26.0 (our run)** | **63.1%** | **78.4%** | **24.6%** | **35.3%** | **2026-11-28** |");
+  expect(martianRows.map((l) => l.split(" | ")[0].replaceAll("*", ""))).toEqual([
+    "| 1", "| 2", "| 3", "| 3", "| 5", "| 5", "| 7", "| 8", "| 9", "| 10", "| 11", "| 12", "| 13", "| 14", "| 15", "| 16",
+  ]);
 
-  // Validation Bench table: 10 published rows ranked 1..10 (168 PRs x 3 runs), our 149x1 self-run separated at the bottom.
+  // Validation Bench table: published rows ranked 1..10 (168 PRs x 3 runs); our unranked bold self-run placed by F1 between #3 and #4.
   const vbBlock = out.split("### [Validation Bench]")[1];
-  const vbRows = vbBlock.split("\n").filter((l) => /^\| (?:\d+|\*self-run\*) \|/.test(l));
+  const vbRows = vbBlock.split("\n").filter((l) => /^\| (?:\d+|\*Self-run\*) \|/.test(l));
   expect(vbRows.length).toBe(11);
-  expect(vbRows.slice(0, 10).map((l) => l.split(" | ")[0])).toEqual(["| 1", "| 2", "| 3", "| 4", "| 5", "| 6", "| 7", "| 8", "| 9", "| 10"]);
-  expect(vbRows[10]).toBe("| *self-run* | **OpenQodex 0.31.1 (our run, unranked)** | **72.6%** | **63.1%** | **85.5%** | **149** | **1** | **2026-12-27** |");
-  expect(vbBlock).toContain("Claude Opus 5.6 and GPT-6.2 Sol judged our run.");
-  expect(vbBlock).toContain("Claude Opus 5.5 and GPT-6.2 Sol");
-  expect(vbBlock).toContain("may have seen these PRs in training");
+  expect(vbRows.map((l) => l.split(" | ")[0])).toEqual([
+    "| 1", "| 2", "| 3", "| *Self-run*", "| 4", "| 5", "| 6", "| 7", "| 8", "| 9", "| 10",
+  ]);
+  expect(vbRows[3]).toBe("| *Self-run* | **OpenQodex 0.31.1 (our run)** | **72.6%** | **63.1%** | **85.5%** | **149** | **1** | **2026-12-27** |");
+  expect(vbBlock).toContain("Published rows are ranked 1 to 10 on 168 PRs across 3 runs. OpenQodex is our own unranked self-run on 149 PRs (1 run), with different judges.");
+  expect(vbBlock).toContain("with Claude Opus 5.6 at medium effort, judged by Claude Opus 5.6 and GPT-6.2 Sol. The benchmark keeps Claude Opus 5.6 results in a separate table because that model may have seen these PRs in training.");
+  expect(vbBlock).not.toContain("sits below");
 });
 
-it("refuses martian-board.json when our OpenQodex row disagrees with the accepted index entry", () => {
+it("refuses martian-board.json when our OpenQodex F1, bugs caught, or precision disagrees with the accepted index entry", () => {
   const root = fixture();
   const path = join(root, "benchmark/index/martian-board.json");
-  const board = JSON.parse(readFileSync(path, "utf8"));
-  board.rows.find((r) => r.ours).all.f1.value = 40.0;
-  writeFileSync(path, JSON.stringify(board));
-  const result = run(root, "--check");
-  expect(result.status).toBe(1);
-  expect(result.stderr).toContain("disagrees with accepted run");
+  const original = readFileSync(path, "utf8");
+
+  for (const [field, mutate, expected] of [
+    ["f1", (o) => { o.all.f1.value = 40.0; }, "OpenQodex F1"],
+    ["caught", (o) => { o.all.caught.value = 65.0; }, "OpenQodex bugs caught"],
+    ["caught range", (o) => { o.all.caught.lowest = 50.0; }, "OpenQodex bugs caught range"],
+    ["precision", (o) => { o.all.precision.value = 30.0; }, "OpenQodex precision"],
+  ]) {
+    const board = JSON.parse(original);
+    mutate(board.rows.find((r) => r.ours));
+    writeFileSync(path, JSON.stringify(board));
+    const result = run(root, "--check");
+    expect(result.status, `${field} mismatch passed`).toBe(1);
+    expect(result.stderr, `${field} mismatch message`).toContain(expected);
+  }
 });
 
 it("refuses validation-bench-board.json with a general coding agent or invalid self-run counts", () => {
