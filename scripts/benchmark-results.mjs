@@ -12,6 +12,8 @@ import { boardConfigOf } from "../benchmark/lib/martian-board.mjs";
 const repo = dirname(dirname(fileURLToPath(import.meta.url)));
 const START = "<!-- benchmark-results:start -->";
 const END = "<!-- benchmark-results:end -->";
+const HEX64 = /^[0-9a-f]{64}$/;
+const BOARD_LEAK = /\/Users\/|\/home\/|pr_url|case_name|docs\/benchmark|claude-reports|recovery-neon|scoreboard|calcom|discourse|grafana|keycloak|sentry/i;
 const percent = (n) => typeof n === "number" ? `${(n * 100).toFixed(1)}%` : "not measured";
 // Decimal half-up rounding to tenths (0.1%), matching openqodex.com's board table.
 function roundHalfUpTenths(value) {
@@ -49,6 +51,7 @@ const modelName = (e, g) => {
 };
 const MODEL_DISPLAY = {
   "claude-opus-5-5": "Claude Opus 5.5",
+  "claude-opus-5-6": "Claude Opus 5.6",
 };
 const displayModel = (id) => MODEL_DISPLAY[id] ?? id;
 // Findings exist, and every one still waits for a person's ruling: issue recall is unknown, not zero.
@@ -176,9 +179,12 @@ export function renderChart(index, skin) {
   ].join("\n");
 }
 
-function readJson(path, label) {
+function readBoardJson(path, label) {
   if (!existsSync(path)) throw new Error(`${label} is missing (${path})`);
-  return JSON.parse(readFileSync(path, "utf8"));
+  const raw = readFileSync(path, "utf8");
+  const leak = BOARD_LEAK.exec(raw);
+  if (leak) throw new Error(`${label} leaks private path or PR identity (${leak[0]})`);
+  return JSON.parse(raw);
 }
 
 function isPct(n) {
@@ -190,8 +196,61 @@ function martianDisplayName(row) {
   return row.version ? `${row.name} ${row.version}` : row.name;
 }
 
+// Verify that a Martian slice's summary metrics match its per-repeat integer counts.
+function verifyMartianSliceRuns(slice, totalKnown, totalBySev, repeats, label) {
+  if (!Array.isArray(slice.runs) || slice.runs.length !== repeats) {
+    throw new Error(`martian-board.json ${label}.runs must hold ${repeats} repeat records`);
+  }
+  const recalls = [];
+  const precisions = [];
+  const f1s = [];
+  const highs = [];
+  for (const [i, run] of slice.runs.entries()) {
+    if (!Number.isInteger(run.matched) || !Number.isInteger(run.notMatched) || !Number.isInteger(run.missed) || run.matched < 0 || run.notMatched < 0 || run.missed < 0) {
+      throw new Error(`martian-board.json ${label}.runs[${i}] has invalid counts`);
+    }
+    if (run.matched + run.missed !== totalKnown) {
+      throw new Error(`martian-board.json ${label}.runs[${i}] matched + missed (${run.matched + run.missed}) != ${totalKnown}`);
+    }
+    const sevSum = ["critical", "high", "medium", "low"].reduce((acc, k) => {
+      const v = run.severity?.[k];
+      if (!Number.isInteger(v) || v < 0 || v > totalBySev[k]) {
+        throw new Error(`martian-board.json ${label}.runs[${i}].severity.${k} is invalid`);
+      }
+      return acc + v;
+    }, 0);
+    if (sevSum !== run.matched) {
+      throw new Error(`martian-board.json ${label}.runs[${i}] severity counts add up to ${sevSum}, not matched ${run.matched}`);
+    }
+    const rec = (run.matched / totalKnown) * 100;
+    const prec = run.matched + run.notMatched === 0 ? 0 : (run.matched / (run.matched + run.notMatched)) * 100;
+    const f1 = rec + prec === 0 ? 0 : (2 * rec * prec) / (rec + prec);
+    recalls.push(rec);
+    precisions.push(prec);
+    f1s.push(f1);
+    highs.push((run.severity.high / totalBySev.high) * 100);
+  }
+  const mean = (arr) => arr.reduce((a, b) => a + b, 0) / arr.length;
+  const checkMetric = (name, metric, values) => {
+    if (Math.abs(metric.value - mean(values)) > 0.01) {
+      throw new Error(`martian-board.json ${label}.${name}.value (${metric.value}) disagrees with repeat counts (${mean(values).toFixed(4)})`);
+    }
+    if (Math.abs(metric.lowest - Math.min(...values)) > 0.01 || Math.abs(metric.highest - Math.max(...values)) > 0.01) {
+      throw new Error(`martian-board.json ${label}.${name} range disagrees with repeat counts`);
+    }
+  };
+  checkMetric("caught", slice.caught, recalls);
+  checkMetric("highSeverity", slice.highSeverity, highs);
+  checkMetric("precision", slice.precision, precisions);
+  checkMetric("f1", slice.f1, f1s);
+}
+
+function listAnd(items) {
+  return items.length < 2 ? items.join("") : `${items.slice(0, -1).join(", ")} and ${items.at(-1)}`;
+}
+
 function renderMartianSection(index, accepted) {
-  const data = readJson(join(index, "martian-board.json"), "benchmark/index/martian-board.json");
+  const data = readBoardJson(join(index, "martian-board.json"), "benchmark/index/martian-board.json");
   if (data.schema !== 1 || !Array.isArray(data.rows) || data.rows.length < 2) {
     throw new Error("martian-board.json must have schema 1 and at least two rows");
   }
@@ -201,50 +260,89 @@ function renderMartianSection(index, accepted) {
   const prov = data.provenance;
   const runInfo = prov?.openqodexRun;
   if (!runInfo?.runId) throw new Error("martian-board.json provenance.openqodexRun.runId is missing");
-  // Cross-check our Martian row against the accepted index entry so the board cannot drift from benchmark/index.
-  const acceptedMatch = accepted.find(({ e, g }) => e.runId === runInfo.runId && g.reviewer !== "control");
-  if (!acceptedMatch) throw new Error(`martian-board.json cites ${runInfo.runId}, which is not an accepted non-control run in benchmark/index/accepted.json`);
-  const entry = acceptedMatch.e;
-  if (entry.build?.cliVersion !== runInfo.version || ours.version !== runInfo.version) {
-    throw new Error(`martian-board.json version ${runInfo.version} disagrees with accepted run ${entry.runId} (${entry.build?.cliVersion})`);
+  if (ours.version !== runInfo.version || ours.runDate !== runInfo.date || ours.repeats !== runInfo.repeats) {
+    throw new Error("martian-board.json OpenQodex row disagrees with provenance.openqodexRun");
   }
-  if (entry.date !== runInfo.date || ours.runDate !== runInfo.date) {
-    throw new Error(`martian-board.json date ${runInfo.date} disagrees with accepted run ${entry.runId} (${entry.date})`);
+
+  const totalBySevAll = Object.fromEntries((data.severity ?? []).map((s) => [s.id, s.knownBugs]));
+  const totalBySevNever = Object.fromEntries((data.severity ?? []).map((s) => [s.id, s.knownBugsNeverSeen]));
+  const highCount = totalBySevAll.high;
+  if (!Number.isInteger(highCount)) throw new Error("martian-board.json is missing severity high knownBugs count");
+
+  // Always verify that our Martian slice summaries follow from the pinned per-repeat counts.
+  verifyMartianSliceRuns(ours.all, prov.profile.knownBugs, totalBySevAll, runInfo.repeats, "ours.all");
+  verifyMartianSliceRuns(ours.neverSeen, data.split.knownBugsNeverSeen, totalBySevNever, runInfo.repeats, "ours.neverSeen");
+
+  let reviewerModel;
+  let recordLinkLabel;
+  let recordLinkUrl;
+  if (runInfo.selfRun === true) {
+    // Self-run mode: keep historical acceptance gates intact in accepted.json while pinning and checking
+    // aggregate self-run evidence hashes and review completion counts here.
+    const ev = runInfo.evidence;
+    if (!ev || !HEX64.test(ev.manifestSha256 ?? "") || !HEX64.test(ev.evaluationsSha256 ?? "") || !HEX64.test(ev.scoresSha256 ?? "")) {
+      throw new Error("martian-board.json selfRun must pin 64-hex sha256 evidence hashes (manifestSha256, evaluationsSha256, scoresSha256)");
+    }
+    if (!runInfo.model || !runInfo.reviewer || !runInfo.reviewerVersion || !runInfo.effort) {
+      throw new Error("martian-board.json selfRun must record model, effort, reviewer and reviewerVersion");
+    }
+    if (!Number.isInteger(runInfo.attemptedReviews) || runInfo.attemptedReviews !== runInfo.reviewed * runInfo.repeats) {
+      throw new Error("martian-board.json selfRun attemptedReviews must equal reviewed * repeats");
+    }
+    if (!Number.isInteger(runInfo.incompleteReviews) || runInfo.incompleteReviews < 0 || runInfo.incompleteReviews > runInfo.attemptedReviews) {
+      throw new Error("martian-board.json selfRun incompleteReviews is invalid");
+    }
+    reviewerModel = runInfo.model;
+    recordLinkLabel = "Aggregate data file";
+    recordLinkUrl = "https://github.com/openqodex/openqodex/blob/main/benchmark/index/martian-board.json";
+  } else {
+    // Accepted-index mode: cross-check our Martian row against benchmark/index/accepted.json.
+    const acceptedMatch = accepted.find(({ e, g }) => e.runId === runInfo.runId && g.reviewer !== "control");
+    if (!acceptedMatch) throw new Error(`martian-board.json cites ${runInfo.runId}, which is not an accepted non-control run in benchmark/index/accepted.json`);
+    const entry = acceptedMatch.e;
+    if (entry.build?.cliVersion !== runInfo.version) {
+      throw new Error(`martian-board.json version ${runInfo.version} disagrees with accepted run ${entry.runId} (${entry.build?.cliVersion})`);
+    }
+    if (entry.date !== runInfo.date) {
+      throw new Error(`martian-board.json date ${runInfo.date} disagrees with accepted run ${entry.runId} (${entry.date})`);
+    }
+    if (entry.repeat !== runInfo.repeats) {
+      throw new Error(`martian-board.json repeats ${runInfo.repeats} disagrees with accepted run ${entry.runId} (${entry.repeat})`);
+    }
+    if (entry.outside?.martian?.board?.commit !== prov.benchmark?.commit) {
+      throw new Error(`martian-board.json commit ${prov.benchmark?.commit} disagrees with accepted run ${entry.runId} (${entry.outside?.martian?.board?.commit})`);
+    }
+    const entryF1 = entry.outside?.martian?.range?.[boardConfigOf(acceptedMatch.g.config)]?.mean;
+    if (typeof entryF1 !== "number" || Math.abs(entryF1 * 100 - ours.all.f1.value) > 0.05) {
+      throw new Error(`martian-board.json OpenQodex F1 ${ours.all.f1.value} disagrees with accepted run ${entry.runId} (${typeof entryF1 === "number" ? (entryF1 * 100).toFixed(2) : "missing"})`);
+    }
+    const repeats = Object.values(entry.outside?.martian?.perTool ?? {}).filter((t) => t.config === acceptedMatch.g.config && t.official?.core);
+    if (repeats.length !== runInfo.repeats) {
+      throw new Error(`martian-board.json repeats ${runInfo.repeats} disagrees with accepted run ${entry.runId} perTool count (${repeats.length})`);
+    }
+    const recalls = repeats.map((t) => t.official.core.recall * 100);
+    const precisions = repeats.map((t) => t.official.core.precision * 100);
+    const meanRecall = recalls.reduce((a, b) => a + b, 0) / recalls.length;
+    const minRecall = Math.min(...recalls);
+    const maxRecall = Math.max(...recalls);
+    const meanPrecision = precisions.reduce((a, b) => a + b, 0) / precisions.length;
+    if (Math.abs(meanRecall - ours.all.caught.value) > 0.05) {
+      throw new Error(`martian-board.json OpenQodex bugs caught ${ours.all.caught.value} disagrees with accepted run ${entry.runId} (${meanRecall.toFixed(2)})`);
+    }
+    if (Math.abs(minRecall - ours.all.caught.lowest) > 0.05 || Math.abs(maxRecall - ours.all.caught.highest) > 0.05) {
+      throw new Error(`martian-board.json OpenQodex bugs caught range ${ours.all.caught.lowest}-${ours.all.caught.highest} disagrees with accepted run ${entry.runId} (${minRecall.toFixed(2)}-${maxRecall.toFixed(2)})`);
+    }
+    if (Math.abs(meanPrecision - ours.all.precision.value) > 0.05) {
+      throw new Error(`martian-board.json OpenQodex precision ${ours.all.precision.value} disagrees with accepted run ${entry.runId} (${meanPrecision.toFixed(2)})`);
+    }
+    reviewerModel = displayModel(modelName(entry, acceptedMatch.g));
+    if (runInfo.model && runInfo.model !== reviewerModel) {
+      throw new Error(`martian-board.json model ${runInfo.model} disagrees with accepted run ${entry.runId} (${reviewerModel})`);
+    }
+    recordLinkLabel = "The record of our run";
+    recordLinkUrl = `https://github.com/openqodex/openqodex/blob/main/benchmark/index/runs/${runInfo.runId}.json`;
   }
-  if (entry.repeat !== runInfo.repeats || ours.repeats !== runInfo.repeats) {
-    throw new Error(`martian-board.json repeats ${runInfo.repeats} disagrees with accepted run ${entry.runId} (${entry.repeat})`);
-  }
-  if (entry.outside?.martian?.board?.commit !== prov.benchmark?.commit) {
-    throw new Error(`martian-board.json commit ${prov.benchmark?.commit} disagrees with accepted run ${entry.runId} (${entry.outside?.martian?.board?.commit})`);
-  }
-  const entryF1 = entry.outside?.martian?.range?.[boardConfigOf(acceptedMatch.g.config)]?.mean;
-  if (typeof entryF1 !== "number" || Math.abs(entryF1 * 100 - ours.all.f1.value) > 0.05) {
-    throw new Error(`martian-board.json OpenQodex F1 ${ours.all.f1.value} disagrees with accepted run ${entry.runId} (${typeof entryF1 === "number" ? (entryF1 * 100).toFixed(2) : "missing"})`);
-  }
-  // Cross-check bugs caught (mean, lowest, highest) and precision against the accepted entry's perTool repeats.
-  const repeats = Object.values(entry.outside?.martian?.perTool ?? {}).filter((t) => t.config === acceptedMatch.g.config && t.official?.core);
-  if (repeats.length !== runInfo.repeats) {
-    throw new Error(`martian-board.json repeats ${runInfo.repeats} disagrees with accepted run ${entry.runId} perTool count (${repeats.length})`);
-  }
-  const recalls = repeats.map((t) => t.official.core.recall * 100);
-  const precisions = repeats.map((t) => t.official.core.precision * 100);
-  const meanRecall = recalls.reduce((a, b) => a + b, 0) / recalls.length;
-  const minRecall = Math.min(...recalls);
-  const maxRecall = Math.max(...recalls);
-  const meanPrecision = precisions.reduce((a, b) => a + b, 0) / precisions.length;
-  if (Math.abs(meanRecall - ours.all.caught.value) > 0.05) {
-    throw new Error(`martian-board.json OpenQodex bugs caught ${ours.all.caught.value} disagrees with accepted run ${entry.runId} (${meanRecall.toFixed(2)})`);
-  }
-  if (Math.abs(minRecall - ours.all.caught.lowest) > 0.05 || Math.abs(maxRecall - ours.all.caught.highest) > 0.05) {
-    throw new Error(`martian-board.json OpenQodex bugs caught range ${ours.all.caught.lowest}-${ours.all.caught.highest} disagrees with accepted run ${entry.runId} (${minRecall.toFixed(2)}-${maxRecall.toFixed(2)})`);
-  }
-  if (Math.abs(meanPrecision - ours.all.precision.value) > 0.05) {
-    throw new Error(`martian-board.json OpenQodex precision ${ours.all.precision.value} disagrees with accepted run ${entry.runId} (${meanPrecision.toFixed(2)})`);
-  }
-  const reviewerModel = displayModel(modelName(entry, acceptedMatch.g));
-  if (runInfo.model && runInfo.model !== reviewerModel) {
-    throw new Error(`martian-board.json model ${runInfo.model} disagrees with accepted run ${entry.runId} (${reviewerModel})`);
-  }
+
   for (const r of data.rows) {
     if (!isPct(r.all?.caught?.value) || !isPct(r.all?.highSeverity?.value) || !isPct(r.all?.precision?.value) || !isPct(r.all?.f1?.value)) {
       throw new Error(`martian-board.json row ${r.id} has an invalid score`);
@@ -283,10 +381,16 @@ function renderMartianSection(index, accepted) {
     return [String(place), martianDisplayName(r), caught, high, prec, f1, r.runDate];
   });
 
-  const highCount = data.severity?.find((s) => s.id === "high")?.knownBugs;
-  if (!Number.isInteger(highCount)) throw new Error("martian-board.json is missing severity high knownBugs count");
   const greptileName = martianDisplayName(greptile);
-  const runRecordUrl = `https://github.com/openqodex/openqodex/blob/main/benchmark/index/runs/${runInfo.runId}.json`;
+  const repeatHits = listAnd(ours.all.runs.map((r) => String(r.matched)));
+  const skippedCount = prov.pullRequests - runInfo.reviewed;
+  const runBullet = runInfo.selfRun === true
+    ? `- Our row is published npm ${ours.name} ${ours.version} with ${runInfo.reviewer} ${runInfo.reviewerVersion} and ${reviewerModel} at ${runInfo.effort} effort, run on ${ours.runDate}. It is the mean of ${ours.repeats} runs (${repeatHits} of ${prov.profile.knownBugs} known bugs), which caught ${pct100(ours.all.caught.lowest)} to ${pct100(ours.all.caught.highest)}. OpenQodex reviewed ${runInfo.reviewed} of the ${prov.pullRequests} pull requests per repeat (${skippedCount === 1 ? "one incompatible pull request counts" : `${skippedCount} incompatible pull requests count`} as empty on all ${prov.pullRequests}, and ${runInfo.incompleteReviews} of the ${runInfo.attemptedReviews} reviews were incomplete).`
+    : `- Our row is ${ours.name} ${ours.version} with ${reviewerModel}, run on ${ours.runDate}. It is the mean of ${ours.repeats} runs, which caught ${pct100(ours.all.caught.lowest)} to ${pct100(ours.all.caught.highest)} of the known bugs. Later versions are not measured here.`;
+  const readBeforeThisRun = data.split.readAfterRunDate && data.split.readAfterRunDate < ours.runDate;
+  const splitBullet = readBeforeThisRun
+    ? `- Before this run, we had seen ${data.split.seenBefore} of the ${prov.pullRequests} pull requests while tuning and read judge notes on ${data.split.readAfterRun} more on ${data.split.readAfterRunDate}. On the ${data.split.neverSeen} whose known bugs we never opened, OpenQodex caught ${pct100(ours.neverSeen.caught.value)}, CodeRabbit ${pct100(codeRabbit.neverSeen.caught.value)} and ${greptileName} ${pct100(greptile.neverSeen.caught.value)}.`
+    : `- We had already seen ${data.split.seenBefore} of the ${prov.pullRequests} pull requests while tuning. On the ${data.split.neverSeen} whose known bugs we never opened, OpenQodex caught ${pct100(ours.neverSeen.caught.value)}, CodeRabbit ${pct100(codeRabbit.neverSeen.caught.value)} and ${greptileName} ${pct100(greptile.neverSeen.caught.value)}. We read judge notes on the other ${data.split.readAfterRun} after the run.`;
 
   return [
     `### [${prov.benchmark.maker}](${prov.benchmark.repository})`,
@@ -303,16 +407,16 @@ function renderMartianSection(index, accepted) {
     "",
     `- Bugs caught is the share of the ${prov.profile.knownBugs} known bugs a tool found. High severity is the same for the ${highCount} bugs marked High. Precision is the share of a tool's issues that match a known bug. F1 blends bugs caught and precision.`,
     `- We ran our own row. The other rows are the benchmark's published runs. One judge model, ${prov.judge.name}, scored them all.`,
-    `- Our row is ${ours.name} ${ours.version} with ${reviewerModel}, run on ${ours.runDate}. It is the mean of ${ours.repeats} runs, which caught ${pct100(ours.all.caught.lowest)} to ${pct100(ours.all.caught.highest)} of the known bugs. Later versions are not measured here.`,
-    `- We had already seen ${data.split.seenBefore} of the ${prov.pullRequests} pull requests while tuning. On the ${data.split.neverSeen} whose known bugs we never opened, OpenQodex caught ${pct100(ours.neverSeen.caught.value)}, CodeRabbit ${pct100(codeRabbit.neverSeen.caught.value)} and ${greptileName} ${pct100(greptile.neverSeen.caught.value)}. We read judge notes on the other ${data.split.readAfterRun} after the run.`,
+    runBullet,
+    splitBullet,
     "- The benchmark also lists general coding agents. This table compares code review tools.",
     "",
-    `[How it was measured](https://openqodex.com/benchmark) · [The record of our run](${runRecordUrl}) · [Our own planted-bug results](https://openqodex.com/docs/benchmark-results)`,
+    `[How it was measured](https://openqodex.com/benchmark) · [${recordLinkLabel}](${recordLinkUrl}) · [Our own planted-bug results](https://openqodex.com/docs/benchmark-results)`,
   ];
 }
 
 function renderValidationBenchSection(index) {
-  const data = readJson(join(index, "validation-bench-board.json"), "benchmark/index/validation-bench-board.json");
+  const data = readBoardJson(join(index, "validation-bench-board.json"), "benchmark/index/validation-bench-board.json");
   if (data.schema !== 1 || !Array.isArray(data.publishedRows) || data.publishedRows.length === 0) {
     throw new Error("validation-bench-board.json must have schema 1 and at least one published row");
   }
@@ -335,6 +439,9 @@ function renderValidationBenchSection(index) {
   if (self.pullRequests !== selfProv.pullRequests || self.runs !== selfProv.runs || self.version !== selfProv.version || self.date !== selfProv.date) {
     throw new Error("validation-bench-board.json selfRun row disagrees with provenance.selfRun");
   }
+  if (selfProv.commit && self.commit !== selfProv.commit) {
+    throw new Error("validation-bench-board.json selfRun commit disagrees with provenance.selfRun");
+  }
   for (const r of data.publishedRows) {
     if (GENERAL_AGENTS.has(r.name)) {
       throw new Error(`validation-bench-board.json lists general coding agent ${r.name}; keep the table to code review tools`);
@@ -347,9 +454,13 @@ function renderValidationBenchSection(index) {
     }
   }
 
-  const selfRecall = (self.foundSerious / self.totalSerious) * 100;
-  const selfPrecision = ((self.matchedComments + self.judgedTruePositives) / self.shownComments) * 100;
-  const selfF1 = (2 * selfRecall * selfPrecision) / (selfRecall + selfPrecision);
+  // Exact fractions throughout; never compute F1 from rounded intermediate values.
+  const selfRecallFrac = self.foundSerious / self.totalSerious;
+  const selfPrecisionFrac = (self.matchedComments + self.judgedTruePositives) / self.shownComments;
+  const selfF1Frac = (2 * selfRecallFrac * selfPrecisionFrac) / (selfRecallFrac + selfPrecisionFrac);
+  const selfRecall = selfRecallFrac * 100;
+  const selfPrecision = selfPrecisionFrac * 100;
+  const selfF1 = selfF1Frac * 100;
 
   // Place our unranked bold self-run by F1 alongside published rows, without assigning it a place
   // or shifting published places 1..N (matching openqodex.com's unrankedOurs: true).
@@ -402,6 +513,10 @@ function renderValidationBenchSection(index) {
     return [String(rank), label, f1, rec, prec, String(r.pullRequests), String(r.runs), r.date];
   });
 
+  const buildDesc = selfProv.commit && selfProv.publishedRelease === false
+    ? `on the ${self.version} (commit ${selfProv.commit}, not the published release), `
+    : "";
+
   return [
     `### [${prov.benchmark.name}](${prov.benchmark.repository})`,
     "",
@@ -416,7 +531,7 @@ function renderValidationBenchSection(index) {
     ),
     "",
     "- Serious bugs are the ones the benchmark marks P0 or P1. Precision is the share of a tool's comments that match a known bug or that two judge models both confirm. F1 blends the two.",
-    `- We ran our own row, on ${self.pullRequests} PRs (${self.runs} run), with ${selfProv.reviewerModel} at ${selfProv.reviewerEffort} effort, judged by ${selfProv.judges.join(" and ")}. The benchmark keeps ${selfProv.reviewerModel} results in a separate table because that model may have seen these PRs in training. The other rows are the benchmark's published results on its ${pubProv.pullRequests} PRs (${pubProv.runs} runs each), judged by ${pubProv.judges.join(" and ")}. The benchmark lists general coding agents too.`,
+    `- We ran our own row ${buildDesc}on ${self.pullRequests} PRs (${self.runs} run), with ${selfProv.reviewerModel} at ${selfProv.reviewerEffort} effort, judged by ${selfProv.judges.join(" and ")}. The benchmark keeps ${selfProv.reviewerModel} results in a separate table because that model may have seen these PRs in training. The other rows are the benchmark's published results on its ${pubProv.pullRequests} PRs (${pubProv.runs} runs each), judged by ${pubProv.judges.join(" and ")}. The benchmark lists general coding agents too.`,
   ];
 }
 

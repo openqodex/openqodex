@@ -68,14 +68,14 @@ We ran OpenQodex on Martian, Validation Bench and ReviewBench.
 
 ### [Martian](https://github.com/withmartian/code-review-benchmark)
 
-On Martian, OpenQodex caught 78.4% of the high-severity bugs, the highest of the 16 tools listed. It also caught more known bugs than CodeRabbit and Greptile.
+On Martian, OpenQodex caught 80.9% of the high-severity bugs, the highest of the 16 tools listed. It also caught more known bugs than CodeRabbit and Greptile.
 
 Sorted here by bugs caught. Equal figures share a place. These places reflect this table's sort, not an official Martian ranking.
 
 | # | Tool | Bugs caught | High severity | Precision | F1 | Run date |
 |---:|---|---:|---:|---:|---:|---|
-| 1 | GitHub Copilot v2 | 63.3% | 68.5% | 33.2% | 43.6% | 2026-06-24 |
-| **2** | **OpenQodex 0.26.0 (our run)** | **63.1%** | **78.4%** | **24.6%** | **35.3%** | **2026-11-28** |
+| **1** | **OpenQodex 0.32.0 (our run)** | **63.7%** | **80.9%** | **23.4%** | **34.2%** | **2026-12-28** |
+| 2 | GitHub Copilot v2 | 63.3% | 68.5% | 33.2% | 43.6% | 2026-06-24 |
 | 3 | Augment | 60.8% | 68.5% | 49.5% | 54.5% | 2026-01-22 |
 | 3 | Cubic v2 | 60.8% | 64.8% | 56.8% | 58.7% | 2026-03-13 |
 | 5 | CodeRabbit | 59.5% | 64.8% | 28.6% | 38.6% | 2026-01-22 |
@@ -93,11 +93,11 @@ Sorted here by bugs caught. Equal figures share a place. These places reflect th
 
 - Bugs caught is the share of the 158 known bugs a tool found. High severity is the same for the 54 bugs marked High. Precision is the share of a tool's issues that match a known bug. F1 blends bugs caught and precision.
 - We ran our own row. The other rows are the benchmark's published runs. One judge model, GPT-5.2, scored them all.
-- Our row is OpenQodex 0.26.0 with Claude Opus 5.5, run on 2026-11-28. It is the mean of 3 runs, which caught 61.4% to 64.6% of the known bugs. Later versions are not measured here.
-- We had already seen 26 of the 50 pull requests while tuning. On the 22 whose known bugs we never opened, OpenQodex caught 65.6%, CodeRabbit 58.1% and Greptile v5 45.2%. We read judge notes on the other 2 after the run.
+- Our row is published npm OpenQodex 0.32.0 with Claude Code 2.1.358 and Claude Opus 5.6 at medium effort, run on 2026-12-28. It is the mean of 3 runs (98, 102 and 102 of 158 known bugs), which caught 62.0% to 64.6%. OpenQodex reviewed 49 of the 50 pull requests per repeat (one incompatible pull request counts as empty on all 50, and 2 of the 147 reviews were incomplete).
+- Before this run, we had seen 26 of the 50 pull requests while tuning and read judge notes on 2 more on 2026-12-04. On the 22 whose known bugs we never opened, OpenQodex caught 58.1%, CodeRabbit 58.1% and Greptile v5 45.2%.
 - The benchmark also lists general coding agents. This table compares code review tools.
 
-[How it was measured](https://openqodex.com/benchmark) · [The record of our run](https://github.com/openqodex/openqodex/blob/main/benchmark/index/runs/2026-11-28-v0.26.0.json) · [Our own planted-bug results](https://openqodex.com/docs/benchmark-results)
+[How it was measured](https://openqodex.com/benchmark) · [Aggregate data file](https://github.com/openqodex/openqodex/blob/main/benchmark/index/martian-board.json) · [Our own planted-bug results](https://openqodex.com/docs/benchmark-results)
 
 ### [Validation Bench](https://github.com/greptileai/validation-bench)
 
@@ -110,7 +110,7 @@ Published rows are ranked 1 to 10 on 168 PRs across 3 runs. OpenQodex is our own
 | 1 | Greptile v6 (Apex) | 82.4% | 83.3% | 81.5% | 168 | 3 | 2026-12-21 |
 | 2 | Greptile v6 (Plus) | 81.3% | 76.2% | 87.1% | 168 | 3 | 2026-12-21 |
 | 3 | Greptile v6 (Base) | 76.3% | 69.8% | 84.1% | 168 | 3 | 2026-12-20 |
-| *Self-run* | **OpenQodex 0.31.1 (our run)** | **72.6%** | **63.1%** | **85.5%** | **149** | **1** | **2026-12-27** |
+| *Self-run* | **OpenQodex 0.32.0 release candidate (our run)** | **71.5%** | **60.5%** | **87.3%** | **149** | **1** | **2026-12-27** |
 | 4 | Devin Review (Normal) | 69.5% | 54.5% | 95.9% | 168 | 3 | 2026-12-15 |
 | 5 | Greptile v5 (Apex) | 58.2% | 44.8% | 83.2% | 168 | 3 | 2026-12-21 |
 | 6 | Greptile v5 (Plus) | 57.2% | 43.3% | 84.1% | 168 | 3 | 2026-12-21 |
@@ -120,7 +120,7 @@ Published rows are ranked 1 to 10 on 168 PRs across 3 runs. OpenQodex is our own
 | 10 | CodeRabbit (CLI · deep) | 20.5% | 11.9% | 73.8% | 168 | 3 | 2026-12-15 |
 
 - Serious bugs are the ones the benchmark marks P0 or P1. Precision is the share of a tool's comments that match a known bug or that two judge models both confirm. F1 blends the two.
-- We ran our own row, on 149 PRs (1 run), with Claude Opus 5.6 at medium effort, judged by Claude Opus 5.6 and GPT-6.2 Sol. The benchmark keeps Claude Opus 5.6 results in a separate table because that model may have seen these PRs in training. The other rows are the benchmark's published results on its 168 PRs (3 runs each), judged by Claude Opus 5.5 and GPT-6.2 Sol. The benchmark lists general coding agents too.
+- We ran our own row on the 0.32.0 release candidate (commit 758765c1, not the published release), on 149 PRs (1 run), with Claude Opus 5.6 at medium effort, judged by Claude Opus 5.6 and GPT-6.2 Sol. The benchmark keeps Claude Opus 5.6 results in a separate table because that model may have seen these PRs in training. The other rows are the benchmark's published results on its 168 PRs (3 runs each), judged by Claude Opus 5.5 and GPT-6.2 Sol. The benchmark lists general coding agents too.
 <!-- benchmark-results:end -->
 
 ## Common questions
@@ -131,7 +131,7 @@ OpenQodex is free. A review uses your Claude Code or Codex plan, or your own API
 
 ### Will it bury me in noise?
 
-On Martian above, 24.6% of the issues OpenQodex raised matched a known bug. An issue with no match counts against precision there, even when the problem is real. To see less, set `review.severity_threshold: major` and the report leaves out findings below major. It still lists added suppression comments and changed scanner settings files.
+On Martian above, 23.4% of the issues OpenQodex raised matched a known bug. An issue with no match counts against precision there, even when the problem is real. To see less, set `review.severity_threshold: major` and the report leaves out findings below major. It still lists added suppression comments and changed scanner settings files.
 
 ### Why not use Claude Code's or Codex's own review?
 

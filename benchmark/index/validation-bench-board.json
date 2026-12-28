@@ -16,7 +16,9 @@
       ]
     },
     "selfRun": {
-      "version": "0.31.1",
+      "version": "0.32.0 release candidate",
+      "commit": "758765c1",
+      "publishedRelease": false,
       "date": "2026-12-27",
       "reviewerModel": "Claude Opus 5.6",
       "reviewerEffort": "medium",
@@ -134,15 +136,16 @@
   ],
   "selfRun": {
     "name": "OpenQodex",
-    "version": "0.31.1",
+    "version": "0.32.0 release candidate",
+    "commit": "758765c1",
     "ours": true,
     "pullRequests": 149,
     "runs": 1,
     "date": "2026-12-27",
-    "foundSerious": 123,
+    "foundSerious": 118,
     "totalSerious": 195,
-    "matchedComments": 358,
-    "judgedTruePositives": 230,
-    "shownComments": 688
+    "matchedComments": 416,
+    "judgedTruePositives": 371,
+    "shownComments": 901
   }
 }

@@ -14,8 +14,8 @@
 // 13. The planted-bug chart shows a number the index does not hold, or a hand-edited chart passes --check.
 // 14. The planted-bug chart shows a run tuned on its own cases because its scoring rules are newer.
 // 15. An internal control baseline appears in docs/benchmark-results.md or README.md.
-// 16. martian-board.json disagrees with the accepted index entry (version, date, repeats, commit, F1, bugs caught or precision) and passes.
-// 17. Martian places disagree with openqodex.com (#2 for our row, ties at 3 and 5, clarified as table sort not official Martian ranking), or Validation Bench assigns an official rank to our self-run, misplaces it, drops judge/training caveats tied to our run, or admits a general coding agent or invalid self-run counts.
+// 16. martian-board.json disagrees with its pinned repeat counts, aggregate evidence hashes, or leaks private paths/PR identities and passes.
+// 17. Martian places disagree with openqodex.com (#1 for 0.32.0 our run, #2 Copilot, ties at 3 and 5, clarified as table sort not official Martian ranking, no beat-Copilot-every-run claim), or Validation Bench assigns an official rank to our 0.32.0 RC self-run, misplaces it, drops judge/training caveats tied to our run, or admits a general coding agent or invalid self-run counts.
 import { spawnSync } from "node:child_process";
 import { cpSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -69,7 +69,7 @@ it("rejects a hand-edited README number in Martian or Validation Bench and names
   const path = join(root, "README.md");
   const original = readme(root);
   const lines = original.split("\n");
-  for (const marker of ["OpenQodex 0.26.0", "OpenQodex 0.31.1"]) {
+  for (const marker of ["OpenQodex 0.32.0 (our run)", "OpenQodex 0.32.0 release candidate"]) {
     const editedLines = [...lines];
     const index = editedLines.findIndex((l) => l.includes(marker) && /\d+\.\d%/.test(l));
     expect(index).toBeGreaterThan(-1);
@@ -344,60 +344,68 @@ it("never puts a run tuned on its own cases in the planted-bug chart, even under
   expect(page(root)).toContain(`scoring rules ${twin.rulesVersion}`);
 });
 
-it("generates separate Martian and Validation Bench README tables matching openqodex.com places, unranked Validation Bench self-run and caveats", () => {
+it("generates separate Martian 0.32.0 and Validation Bench 0.32.0 RC README tables with accurate places, unranked Validation Bench self-run and caveats", () => {
   const root = fixture();
   expect(run(root).status).toBe(0);
   const out = readme(root);
   expect(out).toContain("We ran OpenQodex on Martian, Validation Bench and ReviewBench.");
   expect(out).not.toContain("\u2014");
-  expect(out).not.toContain("0.32");
 
-  // Marketing leads contain no version numbers, no PR counts, no "Greptile v5", and scope the win to Martian.
+  // Marketing leads contain no version numbers, no PR counts, no "Greptile v5", scope win to Martian, and do not claim beating Copilot every run.
   const martianLead = out.split("### [Martian]")[1].split("\n\n")[1];
   expect(martianLead).toContain("On Martian,");
+  expect(martianLead).toContain("80.9%");
   expect(martianLead).toContain("CodeRabbit and Greptile.");
-  expect(martianLead).not.toMatch(/\b0\.\d+\.\d+\b|v\d|\b\d+ PRs?\b|\bpull requests\b/i);
+  expect(martianLead).not.toMatch(/Copilot|\b0\.\d+\.\d+\b|v\d|\b\d+ PRs?\b|\bpull requests\b/i);
 
   const vbLead = out.split("### [Validation Bench]")[1].split("\n\n")[1];
   expect(vbLead).toBe("Validation Bench is Greptile's public benchmark of code review tools.");
   expect(vbLead).not.toMatch(/\b0\.\d+\.\d+\b|v\d|\b\d+ PRs?\b|\bpull requests\b|\babove\b/i);
 
-  // Martian table: 16 tools sorted by bugs caught (#1 Copilot, #2 OpenQodex (our run), #3 Augment/Cubic, #5 CodeRabbit/Qodo, ..., #16 Graphite).
+  // Martian table: 16 tools sorted by bugs caught (#1 OpenQodex 0.32.0 (our run), #2 Copilot, #3 Augment/Cubic, #5 CodeRabbit/Qodo, ..., #16 Graphite).
   const martianBlock = out.split("### [Martian]")[1].split("### [Validation Bench]")[0];
   expect(martianBlock).toContain("not an official Martian ranking");
   const martianRows = martianBlock.split("\n").filter((l) => /^\| (?:\*\*)?\d+(?:\*\*)? \|/.test(l));
   expect(martianRows.length).toBe(16);
-  expect(martianRows[1]).toBe("| **2** | **OpenQodex 0.26.0 (our run)** | **63.1%** | **78.4%** | **24.6%** | **35.3%** | **2026-11-28** |");
+  expect(martianRows[0]).toBe("| **1** | **OpenQodex 0.32.0 (our run)** | **63.7%** | **80.9%** | **23.4%** | **34.2%** | **2026-12-28** |");
+  expect(martianRows[1]).toBe("| 2 | GitHub Copilot v2 | 63.3% | 68.5% | 33.2% | 43.6% | 2026-06-24 |");
   expect(martianRows.map((l) => l.split(" | ")[0].replaceAll("*", ""))).toEqual([
     "| 1", "| 2", "| 3", "| 3", "| 5", "| 5", "| 7", "| 8", "| 9", "| 10", "| 11", "| 12", "| 13", "| 14", "| 15", "| 16",
   ]);
+  expect(martianBlock).toContain("published npm OpenQodex 0.32.0 with Claude Code 2.1.358 and Claude Opus 5.6 at medium effort, run on 2026-12-28.");
+  expect(martianBlock).toContain("(98, 102 and 102 of 158 known bugs), which caught 62.0% to 64.6%.");
+  expect(martianBlock).toContain("49 of the 50 pull requests per repeat (one incompatible pull request counts as empty on all 50, and 2 of the 147 reviews were incomplete).");
+  expect(martianBlock).toContain("On the 22 whose known bugs we never opened, OpenQodex caught 58.1%, CodeRabbit 58.1% and Greptile v5 45.2%.");
 
-  // Validation Bench table: published rows ranked 1..10 (168 PRs x 3 runs); our unranked bold self-run placed by F1 between #3 and #4.
+  // Validation Bench table: published rows ranked 1..10 (168 PRs x 3 runs); our unranked bold 0.32.0 RC self-run placed by F1 between #3 and #4.
   const vbBlock = out.split("### [Validation Bench]")[1];
   const vbRows = vbBlock.split("\n").filter((l) => /^\| (?:\d+|\*Self-run\*) \|/.test(l));
   expect(vbRows.length).toBe(11);
   expect(vbRows.map((l) => l.split(" | ")[0])).toEqual([
     "| 1", "| 2", "| 3", "| *Self-run*", "| 4", "| 5", "| 6", "| 7", "| 8", "| 9", "| 10",
   ]);
-  expect(vbRows[3]).toBe("| *Self-run* | **OpenQodex 0.31.1 (our run)** | **72.6%** | **63.1%** | **85.5%** | **149** | **1** | **2026-12-27** |");
+  expect(vbRows[3]).toBe("| *Self-run* | **OpenQodex 0.32.0 release candidate (our run)** | **71.5%** | **60.5%** | **87.3%** | **149** | **1** | **2026-12-27** |");
   expect(vbBlock).toContain("Published rows are ranked 1 to 10 on 168 PRs across 3 runs. OpenQodex is our own unranked self-run on 149 PRs (1 run), with different judges.");
-  expect(vbBlock).toContain("with Claude Opus 5.6 at medium effort, judged by Claude Opus 5.6 and GPT-6.2 Sol. The benchmark keeps Claude Opus 5.6 results in a separate table because that model may have seen these PRs in training.");
-  expect(vbBlock).not.toContain("sits below");
+  expect(vbBlock).toContain("on the 0.32.0 release candidate (commit 758765c1, not the published release), on 149 PRs (1 run), with Claude Opus 5.6 at medium effort, judged by Claude Opus 5.6 and GPT-6.2 Sol. The benchmark keeps Claude Opus 5.6 results in a separate table because that model may have seen these PRs in training.");
 });
 
-it("refuses martian-board.json when our OpenQodex F1, bugs caught, or precision disagrees with the accepted index entry", () => {
+it("refuses martian-board.json when self-run summaries disagree with pinned repeat counts, evidence hashes are missing, or private info leaks", () => {
   const root = fixture();
   const path = join(root, "benchmark/index/martian-board.json");
   const original = readFileSync(path, "utf8");
 
   for (const [field, mutate, expected] of [
-    ["f1", (o) => { o.all.f1.value = 40.0; }, "OpenQodex F1"],
-    ["caught", (o) => { o.all.caught.value = 65.0; }, "OpenQodex bugs caught"],
-    ["caught range", (o) => { o.all.caught.lowest = 50.0; }, "OpenQodex bugs caught range"],
-    ["precision", (o) => { o.all.precision.value = 30.0; }, "OpenQodex precision"],
+    ["f1", (b) => { b.rows.find((r) => r.ours).all.f1.value = 40.0; }, "ours.all.f1.value"],
+    ["caught", (b) => { b.rows.find((r) => r.ours).all.caught.value = 65.0; }, "ours.all.caught.value"],
+    ["highSeverity", (b) => { b.rows.find((r) => r.ours).all.highSeverity.value = 78.4; }, "ours.all.highSeverity.value"],
+    ["precision", (b) => { b.rows.find((r) => r.ours).all.precision.value = 24.6; }, "ours.all.precision.value"],
+    ["neverSeen", (b) => { b.rows.find((r) => r.ours).neverSeen.caught.value = 65.6; }, "ours.neverSeen.caught.value"],
+    ["severity sum", (b) => { b.rows.find((r) => r.ours).all.runs[0].severity.high += 1; }, "severity counts add up to"],
+    ["evidence hash", (b) => { b.provenance.openqodexRun.evidence.scoresSha256 = "not-a-hash"; }, "64-hex sha256 evidence hashes"],
+    ["private path leak", (b) => { b.provenance.note = "/Users/s/private"; }, "leaks private path or PR identity"],
   ]) {
     const board = JSON.parse(original);
-    mutate(board.rows.find((r) => r.ours));
+    mutate(board);
     writeFileSync(path, JSON.stringify(board));
     const result = run(root, "--check");
     expect(result.status, `${field} mismatch passed`).toBe(1);

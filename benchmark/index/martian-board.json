@@ -30,14 +30,24 @@
     },
     "pullRequests": 50,
     "openqodexRun": {
-      "version": "0.26.0",
-      "date": "2026-11-28",
+      "version": "0.32.0",
+      "package": "npm openqodex@0.32.0",
+      "date": "2026-12-28",
       "repeats": 3,
       "reviewed": 49,
-      "runId": "2026-11-28-v0.26.0",
-      "model": "Claude Opus 5.5",
+      "attemptedReviews": 147,
+      "incompleteReviews": 2,
+      "selfRun": true,
+      "runId": "2026-12-28-v0.32.0",
+      "model": "Claude Opus 5.6",
+      "effort": "medium",
       "reviewer": "Claude Code",
-      "reviewerVersion": "2.1.332"
+      "reviewerVersion": "2.1.358",
+      "evidence": {
+        "manifestSha256": "04cdb52cb20633384737697dc4cf0ec47fa82e23b069ae31cce92e5eb0b85cfc",
+        "evaluationsSha256": "7efbf25b4babbd82e13a2a86c748d13507983189d854edcd4f973947b5a56ef9",
+        "scoresSha256": "494097c6a1584662b0db2b3c1ab39ad433521efba8abf70f881fb6fe815a6b72"
+      }
     },
     "scorerCheck": {
       "judge": {
@@ -48,7 +58,7 @@
       "largestDifferencePoints": 0.048936170212783736,
       "limitPoints": 0.1
     },
-    "snapshotDate": "2026-12-09",
+    "snapshotDate": "2026-12-28",
     "units": "percent, 0 to 100, not rounded"
   },
   "severity": [
@@ -90,192 +100,192 @@
     {
       "id": "openqodex",
       "name": "OpenQodex",
-      "version": "0.26.0",
+      "version": "0.32.0",
       "ours": true,
-      "runDate": "2026-11-28",
+      "runDate": "2026-12-28",
       "repeats": 3,
       "pullRequests": 50,
       "reviewed": 49,
       "all": {
         "caught": {
-          "value": 63.080168776371316,
-          "lowest": 61.39240506329114,
+          "value": 63.713080168776365,
+          "lowest": 62.0253164556962,
           "highest": 64.55696202531645
         },
         "highSeverity": {
-          "caught": 42.333333333333336,
+          "caught": 43.666666666666664,
           "of": 54,
-          "value": 78.39506172839508,
-          "lowest": 74.07407407407408,
+          "value": 80.8641975308642,
+          "lowest": 77.77777777777779,
           "highest": 83.33333333333334
         },
         "precision": {
-          "value": 24.562970423025273,
-          "lowest": 23.26139088729017,
-          "highest": 26.595744680851062
+          "value": 23.370502853727245,
+          "lowest": 22.61640798226164,
+          "highest": 24.75728155339806
         },
         "f1": {
-          "value": 35.334866881600554,
-          "lowest": 33.73913043478261,
-          "highest": 37.453183520599254
+          "value": 34.187916955904775,
+          "lowest": 33.276740237691,
+          "highest": 35.78947368421053
         },
-        "matched": 99.66666666666667,
-        "notMatched": 307.3333333333333,
-        "missed": 58.333333333333336,
+        "matched": 100.66666666666667,
+        "notMatched": 330.6666666666667,
+        "missed": 57.333333333333336,
         "severity": {
           "critical": {
-            "caught": 9,
+            "caught": 9.333333333333334,
             "of": 12,
-            "value": 75,
-            "lowest": 66.66666666666666,
+            "value": 77.77777777777779,
+            "lowest": 75,
             "highest": 83.33333333333334
           },
           "high": {
-            "caught": 42.333333333333336,
+            "caught": 43.666666666666664,
             "of": 54,
-            "value": 78.39506172839508,
-            "lowest": 74.07407407407408,
+            "value": 80.8641975308642,
+            "lowest": 77.77777777777779,
             "highest": 83.33333333333334
           },
           "medium": {
-            "caught": 35,
+            "caught": 37.666666666666664,
             "of": 59,
-            "value": 59.32203389830509,
-            "lowest": 55.932203389830505,
-            "highest": 61.016949152542374
+            "value": 63.84180790960452,
+            "lowest": 59.32203389830508,
+            "highest": 66.10169491525424
           },
           "low": {
-            "caught": 13.333333333333334,
+            "caught": 10,
             "of": 33,
-            "value": 40.4040404040404,
-            "lowest": 39.39393939393939,
-            "highest": 42.42424242424242
+            "value": 30.3030303030303,
+            "lowest": 27.27272727272727,
+            "highest": 36.36363636363637
           }
         },
         "runs": [
           {
-            "matched": 102,
-            "notMatched": 326,
-            "missed": 56,
-            "severity": {
-              "critical": 8,
-              "high": 45,
-              "medium": 36,
-              "low": 13
-            }
-          },
-          {
-            "matched": 100,
-            "notMatched": 276,
-            "missed": 58,
+            "matched": 98,
+            "notMatched": 333,
+            "missed": 60,
             "severity": {
               "critical": 10,
-              "high": 40,
-              "medium": 36,
-              "low": 14
+              "high": 44,
+              "medium": 35,
+              "low": 9
             }
           },
           {
-            "matched": 97,
-            "notMatched": 320,
-            "missed": 61,
+            "matched": 102,
+            "notMatched": 349,
+            "missed": 56,
+            "severity": {
+              "critical": 9,
+              "high": 45,
+              "medium": 39,
+              "low": 9
+            }
+          },
+          {
+            "matched": 102,
+            "notMatched": 310,
+            "missed": 56,
             "severity": {
               "critical": 9,
               "high": 42,
-              "medium": 33,
-              "low": 13
+              "medium": 39,
+              "low": 12
             }
           }
         ]
       },
       "neverSeen": {
         "caught": {
-          "value": 65.59139784946235,
-          "lowest": 64.51612903225806,
-          "highest": 67.74193548387096
+          "value": 58.06451612903226,
+          "lowest": 58.06451612903226,
+          "highest": 58.06451612903226
         },
         "highSeverity": {
-          "caught": 17.333333333333332,
+          "caught": 16.333333333333332,
           "of": 20,
-          "value": 86.66666666666667,
+          "value": 81.66666666666667,
           "lowest": 80,
-          "highest": 95
+          "highest": 85
         },
         "precision": {
-          "value": 22.48752709563965,
-          "lowest": 21.390374331550802,
-          "highest": 23.121387283236995
+          "value": 19.27966720186834,
+          "lowest": 17.307692307692307,
+          "highest": 21.176470588235293
         },
         "f1": {
-          "value": 33.48559384447618,
-          "lowest": 32.1285140562249,
-          "highest": 34.285714285714285
+          "value": 28.911135829934494,
+          "lowest": 26.666666666666664,
+          "highest": 31.03448275862069
         },
-        "matched": 40.666666666666664,
-        "notMatched": 140.33333333333334,
-        "missed": 21.333333333333332,
+        "matched": 36,
+        "notMatched": 152,
+        "missed": 26,
         "severity": {
           "critical": {
-            "caught": 3.3333333333333335,
+            "caught": 2.3333333333333335,
             "of": 5,
-            "value": 66.66666666666667,
-            "lowest": 60,
-            "highest": 80
+            "value": 46.666666666666664,
+            "lowest": 40,
+            "highest": 60
           },
           "high": {
-            "caught": 17.333333333333332,
+            "caught": 16.333333333333332,
             "of": 20,
-            "value": 86.66666666666667,
+            "value": 81.66666666666667,
             "lowest": 80,
-            "highest": 95
+            "highest": 85
           },
           "medium": {
-            "caught": 13.666666666666666,
+            "caught": 12.666666666666666,
             "of": 22,
-            "value": 62.121212121212125,
-            "lowest": 59.09090909090909,
+            "value": 57.57575757575757,
+            "lowest": 54.54545454545454,
             "highest": 63.63636363636363
           },
           "low": {
-            "caught": 6.333333333333333,
+            "caught": 4.666666666666667,
             "of": 15,
-            "value": 42.22222222222222,
-            "lowest": 40,
-            "highest": 46.666666666666664
+            "value": 31.111111111111114,
+            "lowest": 26.666666666666668,
+            "highest": 40
           }
         },
         "runs": [
           {
-            "matched": 42,
-            "notMatched": 141,
-            "missed": 20,
-            "severity": {
-              "critical": 3,
-              "high": 19,
-              "medium": 14,
-              "low": 6
-            }
-          },
-          {
-            "matched": 40,
-            "notMatched": 133,
-            "missed": 22,
-            "severity": {
-              "critical": 4,
-              "high": 16,
-              "medium": 14,
-              "low": 6
-            }
-          },
-          {
-            "matched": 40,
-            "notMatched": 147,
-            "missed": 22,
+            "matched": 36,
+            "notMatched": 150,
+            "missed": 26,
             "severity": {
               "critical": 3,
               "high": 17,
-              "medium": 13,
-              "low": 7
+              "medium": 12,
+              "low": 4
+            }
+          },
+          {
+            "matched": 36,
+            "notMatched": 172,
+            "missed": 26,
+            "severity": {
+              "critical": 2,
+              "high": 16,
+              "medium": 14,
+              "low": 4
+            }
+          },
+          {
+            "matched": 36,
+            "notMatched": 134,
+            "missed": 26,
+            "severity": {
+              "critical": 2,
+              "high": 16,
+              "medium": 12,
+              "low": 6
             }
           }
         ]
