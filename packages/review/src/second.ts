@@ -277,13 +277,14 @@ function joinSeats(lists: { seat: number; name: string; items: readonly ReportFi
   return groups;
 }
 
-// Every source each merged item's group joined, which its representative
-// alone may not carry.
-const groupSources = new WeakMap<ReportFinding, Set<string>>();
+// What each merged item's group joined that its representative alone may not
+// carry: every source, and every place of its items with all its lines, for a
+// note keeps only the first.
+const joinedOf = new WeakMap<ReportFinding, { sources: Set<string>; places: ReportFinding[] }>();
 const named = (groups: Group[]): ReportFinding[] =>
   groups.map((g) => {
     const f = { ...g.finding, found_by: [...new Set([...g.versions].sort((a, b) => a.seat - b.seat).map((v) => v.name))] };
-    groupSources.set(f, new Set(sourcesOf(g)));
+    joinedOf.set(f, { sources: new Set(sourcesOf(g)), places: placesOf(g).slice(1).map((p) => p.at) });
     return f;
   });
 
@@ -291,13 +292,18 @@ const named = (groups: Group[]): ReportFinding[] =>
 // by overlap alone, and two that one seat raised both of.
 const sameItem = (a: ReportFinding, b: ReportFinding): boolean => sameCandidate(a, b) || findingKey(a) === findingKey(b);
 const mayBeOne = (a: ReportFinding, b: ReportFinding): boolean => oneDefect(a, b) && sourcesFit(a, b);
-const sourcesFit = (a: ReportFinding, b: ReportFinding): boolean => new Set([...(groupSources.get(a) ?? []), ...(groupSources.get(b) ?? [])]).size <= 1;
+const sourcesFit = (a: ReportFinding, b: ReportFinding): boolean => new Set([...(joinedOf.get(a)?.sources ?? []), ...(joinedOf.get(b)?.sources ?? [])]).size <= 1;
 const shareSeat = (a: ReportFinding, b: ReportFinding): boolean => (a.found_by ?? []).some((n) => (b.found_by ?? []).includes(n));
 
 // The places of `f`, by number, where it is one with `item` by `same`: 0 where
 // it stands, then each one outside its own lines where it names a repeat of its
 // mistake. One of the two stands there, as in joinSeats.
-const placesApart = (f: ReportFinding): ReportFinding[] => atEachPlace(f).filter((at) => at === f || !overlap(at, f));
+const placesApart = (f: ReportFinding): ReportFinding[] =>
+  atEachPlace(f).filter((at) => at === f || !overlap(at, f)).map((at) => {
+    if (at === f) return f;
+    const all = [at, ...(joinedOf.get(f)?.places ?? []).filter((p) => overlap(p, at))];
+    return { ...at, line_number: Math.min(...all.map((p) => p.line_number)), line_end: Math.max(...all.map((p) => p.line_end)) };
+  });
 const placesMet = (f: ReportFinding, item: ReportFinding, same: (a: ReportFinding, b: ReportFinding) => boolean): number[] =>
   placesApart(f).flatMap((at, i) => (placesApart(item).some((on) => (at === f || on === item) && same(at, on)) ? [i] : []));
 
@@ -321,10 +327,10 @@ function noteNeighbours(findings: ReportFinding[]): ReportFinding[] {
       .filter((e) => near(e, f) && !(e.found_by ?? []).some((n) => (f.found_by ?? []).includes(n)))
       .map((e) => `May be the same defect as "${e.title}" at ${e.file_path}:${e.line_number}, found by ${(e.found_by ?? []).join(", ")}.`);
     if (notes.length === 0) return f;
-    // The copy keeps the sources its group joined.
+    // The copy keeps what its group joined.
     const noted = { ...f, notes: [...f.notes, ...notes] };
-    const sources = groupSources.get(f);
-    if (sources) groupSources.set(noted, sources);
+    const joined = joinedOf.get(f);
+    if (joined) joinedOf.set(noted, joined);
     return noted;
   });
 }

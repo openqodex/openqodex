@@ -520,6 +520,15 @@ describe("mergeSeats: the table of findings below the threshold", () => {
     ["77. B finds it there, in other words", [A([repeated]), B([], { findings: [lines(20, 22)] })], 0, []],
     ["78. B finds it there by its key, and has a possible issue on that line too", [A([repeated]), B([], { findings: [low({ title: repeated.title, line_number: 20, line_end: 20 })], possible: [lines(19, 21)] })], 0, []],
     ["79. B finds another beside that line", [A([repeated]), B([], { findings: [lines(21, 22)] })], 1, []],
+    // B stands at the repeat that A names, on more lines than the note keeps.
+    ["80. D hides it on the last of those lines", [A([], { findings: [repeated] }), B([], { findings: [lines(20, 24)] }), D([lines(22, 24)])], 0, []],
+    ["81. D hides it on the first of those lines, above the one the note names", [A([], { findings: [repeated] }), B([], { findings: [lines(17, 21)] }), D([lines(17, 18)])], 0, []],
+    ["82. D hides two on those lines", [A([], { findings: [repeated] }), B([], { findings: [lines(20, 24)] }), D([lines(21, 22), lines(23, 24)])], 2, []],
+    ["83. D hides another beside those lines", [A([], { findings: [repeated] }), B([], { findings: [lines(20, 24)] }), D([lines(25, 26)])], 1, []],
+    ["84. D hides one there, over A's possible issue too", [A([], { findings: [repeated], possible: [lines(23, 25)] }), B([], { findings: [lines(20, 24)] }), D([lines(22, 24)])], 1, []],
+    ["85. A and B hide it, and D finds it on the last of those lines", [A([repeated]), B([lines(20, 24)]), D([], { findings: [lines(22, 24)] })], 0, []],
+    ["86. a fourth hides it there, and the finding has a note on its neighbour", [A([], { findings: [lines(6, 7)] }), B([], { findings: [repeated] }), D([], { findings: [lines(20, 24)] }), seat(4, "E", {}, "complete", [lines(22, 24)])], 0, []],
+    ["87. A hides another between two repeats", [A([lines(30, 31)]), B([], { findings: [{ ...repeated, notes: ["Also at lines 20, 40"] }] })], 1, []],
   ];
   it.each(rows)("%s", (_row, seats, count, disagreements) => {
     const m = merge(...seats);
