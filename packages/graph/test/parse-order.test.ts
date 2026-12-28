@@ -32,12 +32,14 @@
 import { cpSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
-import { getChange } from "@openqodex/core";
+import { getChange, safeGitConfig } from "@openqodex/core";
 import { buildGraph, detectImpact } from "../src/index.js";
-import { callerFiles } from "../src/build.js";
-import { blobId } from "../src/capture/inventory.js";
+import { blobId, takeInventory } from "../src/capture/inventory.js";
 import { showBlob } from "../src/capture/git.js";
+import { RepoReader } from "../src/safe-fs.js";
 import { openStore } from "../src/store/store.js";
+import { TextHits, spelling } from "../src/text-hits.js";
+import type { Spelling } from "../src/text-hits.js";
 import { callSites, commitAll, makeHome, makeRepo, symbol, writeFiles } from "./helpers.js";
 import { removeTempDirs, tempDir } from "../../../tests/temp-dirs.mjs";
 
@@ -100,12 +102,24 @@ describe("the read order of a build the time budget cuts", () => {
     expect(callSites(graph, symbol(graph, "src/target.ts", "uniqueTarget"))).toEqual(["src/zz.ts:3"]);
   }, 60_000);
 
+  // Enough files that git does most of the search.
   it("searches only the source files the graph reads (8)", async () => {
-    const root = makeRepo({ "src/a.ts": "export const a = uniqueTarget;\n", "app/b.py": "uniqueTarget()\n", "README.md": "Call uniqueTarget.\n", "data/names.json": '["uniqueTarget"]\n', "src/c.ts": "export const c = 1;\n" });
+    const root = makeRepo({ ...filler(230), "src/a.ts": "export const a = uniqueTarget;\n", "app/b.py": "uniqueTarget()\n", "README.md": "Call uniqueTarget.\n", "data/names.json": '["uniqueTarget"]\n', "src/c.ts": "export const c = 1;\n" });
     commitAll(root);
     writeFiles(root, { "src/new.go": "package src\n\nvar X = uniqueTarget\n" });
-    const found = await callerFiles(root, ["uniqueTarget"], 60_000);
-    expect(found instanceof Set ? [...found].sort() : found).toEqual(["app/b.py", "src/a.ts", "src/new.go"]);
+    const opened: string[] = [];
+    class Listed extends RepoReader {
+      override readBytes(path: string, max: number): Buffer | null {
+        opened.push(path);
+        return super.readBytes(path, max);
+      }
+    }
+    const { entries } = await takeInventory(root, new RepoReader(root), { maxFileBytes: 1 << 20 });
+    const hits = new TextHits(new Listed(root), () => 0, { git: { root, config: await safeGitConfig(root) } });
+    expect(hits.search(entries.map((e) => e.path), [spelling("uniqueTarget") as Spelling], 60_000)).toBe(true);
+    expect([...hits.filesWith("uniqueTarget")].sort()).toEqual(["app/b.py", "src/a.ts", "src/new.go"]);
+    // The others that hold the name, no source of the graph, were never opened.
+    expect(opened.sort()).toEqual(["app/b.py", "src/a.ts", "src/new.go"]);
   }, 60_000);
 
   it("reads in git's order and says so when the search runs out of time (9)", async () => {
@@ -113,7 +127,7 @@ describe("the read order of a build the time budget cuts", () => {
     commitAll(root);
     writeFiles(root, { "src/target.ts": TARGET_AFTER });
     const change = await getChange({ repoRoot: root, scope: { uncommitted: true }, exclude: [] });
-    expect(await callerFiles(root, ["uniqueTarget"], 0)).toBe("timeout");
+    expect(new TextHits(new RepoReader(root), () => 0).search(["src/zz.ts"], [spelling("uniqueTarget") as Spelling], 0)).toBe(false);
     const graph = await buildGraph({ repoRoot: root, store: null, budgetMs: 1000, now: stepClock(), maxOrderMs: 0, files: change.changedPaths, base: { sha: change.baseSha, files: change.files } });
     expect(graph.status.reasons).toContain("the search for files naming the changed code passed its 0 ms limit, so files were read in git's order");
     expect(graph.status.status).toBe("partial");

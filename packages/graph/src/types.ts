@@ -520,8 +520,10 @@ export const ESCAPES_CUT = "the budget ran out before every way a function escap
 // The floor reason of a graph whose escape analysis the memory bound cut.
 export const ESCAPES_CUT_MEMORY = "the memory bound was reached before every way a function escapes was found, so any caller list may miss callers";
 
-// An eligible file the graph did not read, and why.
-export type NotRead = { file: string; reason: "size" | "budget" | "parse-cap" | "memory" | "parse-error" | "slow-parse" | "unreadable" };
+// An eligible file the graph did not read, and why. "not-selected": a build
+// for a change to a large repository reads the files the change is about
+// (targeted.ts), and this is none of them.
+export type NotRead = { file: string; reason: "size" | "budget" | "parse-cap" | "memory" | "parse-error" | "slow-parse" | "unreadable" | "not-selected" };
 
 export type UnreadSkipReason = "time" | "size" | "unreadable" | "encoding";
 
@@ -532,8 +534,11 @@ export type UnreadSearch = {
   // Symbol id to the unread files that write a name of it: true for its own
   // name, false for one it is exported under only. No entry: none.
   found: Map<string, Map<string, boolean>>;
-  // Unread files whose text was not searched, and why.
+  // Unread files whose text was not searched for every name, and why.
   skipped: Map<string, UnreadSkipReason>;
+  // When the time ran out ("time" above): the symbols whose every name had
+  // been looked for in every file that can be read.
+  settled?: ReadonlySet<string>;
 };
 
 export type GraphStatus = {
@@ -541,7 +546,7 @@ export type GraphStatus = {
   reason: string | null;
   reasons: string[];
   filesParsed: number; // files in the graph: facts from a parse or the cache
-  filesSkipped: number; // eligible but left out (size, budget, parse cap, memory)
+  filesSkipped: number; // eligible but left out (size, budget, parse cap, memory, not selected)
   durationMs: number;
   eligibleFiles: number;
   cacheHits: number;

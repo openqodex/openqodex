@@ -207,7 +207,7 @@ export function frameworkImpact(graph: Graph, change: Pick<Change, "files" | "co
   }
   const unknowns = [...cutsOf(touched.length, seeds.length, walksCut), ...layer.unknownsFor(allChanged, routeRows.map((r) => r.registration))];
   return {
-    plugins: layer.data.plugins.filter((p) => p.apps > 0 || p.status === "failed" || p.status === "stopped").map((p) => ({ id: p.id, status: p.status, reason: p.reason, apps: p.apps })),
+    plugins: layer.data.plugins.filter((p) => p.apps > 0 || p.status === "failed" || p.status === "stopped").map((p) => ({ id: p.id, status: p.status, reason: p.reason, apps: p.apps, ...(p.stoppedBy ? { stoppedBy: p.stoppedBy } : {}) })),
     routes: routeRows.slice(0, MAX_ROUTES),
     routesTotal: routeRows.length,
     renders: renders.slice(0, MAX_ROWS),

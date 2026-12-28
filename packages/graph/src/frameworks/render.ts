@@ -15,6 +15,7 @@
 // line of the brief.
 import { display, escapeMarkdown } from "@openqodex/core";
 import type { ImpactFrameworkRoute, ImpactFrameworks, ImpactTier } from "@openqodex/core";
+import type { Part } from "../render.js";
 
 const MAX_ROWS = 12;
 export const MAX_LITERAL = 120;
@@ -65,18 +66,32 @@ const VERB: Record<string, string> = {
   "type-or-value-reference": "references",
 };
 
-export function renderFrameworkLines(fw: ImpactFrameworks | undefined, packet: string | null = null): string[] {
+// The plugins that could not say their part. The time budget stops every
+// plugin left alike, and the graph's own status says it ran out, so one it
+// stopped gets no line.
+export function unfinishedPlugins(fw: ImpactFrameworks | undefined): string[] {
+  const failed = (fw?.plugins ?? []).filter((p) => p.status === "failed" || (p.status === "stopped" && p.stoppedBy === "memory"));
+  return failed.map((p) => `The ${p.id} plugin did not finish (${p.status}), so its routes and links are missing: ${p.reason ? prose(p.reason) : "no reason recorded"}.`);
+}
+
+// `partial`: files were left out, so a root or a migration no file read
+// holds may be in one of them.
+export function frameworkParts(fw: ImpactFrameworks | undefined, packet: string | null = null, partial = false): Part[] {
   if (!fw) return [];
   // A cut names the packet file that holds the rest, when there is a packet.
   const rest = packet ? `, every one in \`${packet}frameworks.json\`` : "";
-  const table = (head: string[], rows: string[][], total: number): string[] => {
-    const out = [`| ${head.join(" | ")} |`, `|${head.map(() => "---").join("|")}|`];
-    for (const r of rows.slice(0, MAX_ROWS)) out.push(`| ${r.join(" | ")} |`);
+  const table = (title: string, head: string[], rows: string[][], total: number, what: string): Part => {
     const shown = Math.min(rows.length, MAX_ROWS);
-    if (total > shown) out.push(`| and ${total - shown} more${rest} |${head.slice(1).map(() => " ").join("|")}|`);
-    return out;
+    return {
+      title: [title, `| ${head.join(" | ")} |`, `|${head.map(() => "---").join("|")}|`].join("\n"),
+      rows: rows.map((r) => `| ${r.join(" | ")} |`),
+      max: MAX_ROWS,
+      after: total > shown ? [`| and ${total - shown} more${rest} |${head.slice(1).map(() => " ").join("|")}|`] : [],
+      what,
+      total,
+    };
   };
-  const blocks: string[][] = [];
+  const parts: Part[] = [];
   if (fw.routes.length > 0) {
     const rows = fw.routes.map((r) => {
       let what: string;
@@ -87,48 +102,44 @@ export function renderFrameworkLines(fw: ImpactFrameworks | undefined, packet: s
       else if (r.reach && r.reach.hops === 0) what = `handles ${literal(r.reach.seedName)} (${tierText(r.reach.tier, r.reach.note)})`;
       else if (r.reach) what = `reaches ${literal(r.reach.seedName)} in ${r.reach.hops} ${r.reach.hops === 1 ? "hop" : "hops"} (${tierText(r.reach.tier, r.reach.note)})`;
       else what = "declared by this change";
-      if (!r.mounted) what += "; no application root includes its route table";
+      if (!r.mounted) what += partial ? "; no application root in the files read includes its route table, so its path may lack a prefix" : "; no application root includes its route table";
       return [routeText(r), r.name ? literal(r.name) : "none", at(r.site.file, r.site.line), literal(r.handler), what];
     });
-    blocks.push(["Routes:", ...table(["Route", "Name", "Declared at", "Handler as written", "How it relates to the change"], rows, fw.routesTotal)]);
+    parts.push(table("Routes:", ["Route", "Name", "Declared at", "Handler as written", "How it relates to the change"], rows, fw.routesTotal, "route"));
   }
   if (fw.renders.length > 0) {
     const rows = fw.renders.map((t) => [literal(t.fromName), t.file ? literal(t.file) : `${literal(t.template)}, not in the repository`, tierText(t.tier, t.note)]);
-    blocks.push(["Templates the touched code renders:", ...table(["Code", "Template", "Tier"], rows, fw.renders.length)]);
+    parts.push(table("Templates the touched code renders:", ["Code", "Template", "Tier"], rows, fw.renders.length, "template"));
   }
   if (fw.renderedBy.length > 0) {
     const rows = fw.renderedBy.map((t) => [literal(t.template), literal(t.byName), at(t.site.file, t.site.line)]);
-    blocks.push(["Changed templates and the code that renders them:", ...table(["Template", "Rendered by", "At"], rows, fw.renderedBy.length)]);
+    parts.push(table("Changed templates and the code that renders them:", ["Template", "Rendered by", "At"], rows, fw.renderedBy.length, "changed template"));
   }
   if (fw.models.length > 0) {
-    const rows = fw.models.map((m) => [literal(m.name), m.migrations.length === 0 ? "none in the repository" : m.migrations.map((x) => `${literal(x.file)}${x.operation ? ` (${literal(x.operation)})` : ""}`).join(", ")]);
-    blocks.push(["Touched models and the migrations that name them:", ...table(["Model", "Migrations"], rows, fw.models.length)]);
+    const rows = fw.models.map((m) => [literal(m.name), m.migrations.length === 0 ? `none in the ${partial ? "files read" : "repository"}` : m.migrations.map((x) => `${literal(x.file)}${x.operation ? ` (${literal(x.operation)})` : ""}`).join(", ")]);
+    parts.push(table("Touched models and the migrations that name them:", ["Model", "Migrations"], rows, fw.models.length, "touched model"));
   }
   if (fw.migrations.length > 0) {
     const rows = fw.migrations.map((m) => {
       const what = m.models.length > 0 ? m.models : m.operations;
       return [literal(m.file), what.length > 0 ? what.map(literal).join(", ") : "nothing the graph can name"];
     });
-    blocks.push(["Changed migrations:", ...table(["Migration", "Changes"], rows, fw.migrations.length)]);
+    parts.push(table("Changed migrations:", ["Migration", "Changes"], rows, fw.migrations.length, "changed migration"));
   }
   if (fw.roles.length > 0) {
     const rows = fw.roles.map((r) => [literal(r.name), `${r.role.replaceAll("_", " ")}${r.detail ? ` (${literal(r.detail)})` : ""}`]);
-    blocks.push(["Framework roles of the touched code:", ...table(["Code", "Role"], rows, fw.roles.length)]);
+    parts.push(table("Framework roles of the touched code:", ["Code", "Role"], rows, fw.roles.length, "framework role"));
   }
   if (fw.tests.length > 0) {
     const rows = fw.tests.map((t) => [literal(t.testName), at(t.site.file, t.site.line), `${VERB[t.category] ?? "references"}${t.through ? ` through route ${literal(t.through)}` : ""}`, literal(t.targetName), tierText(t.tier, t.note)]);
-    blocks.push(["Tests that reference, call or may request the touched code (static links, not coverage):", ...table(["Test", "At", "Link", "Touched code", "Tier"], rows, fw.testsTotal)]);
+    parts.push(table("Tests that reference, call or may request the touched code (static links, not coverage):", ["Test", "At", "Link", "Touched code", "Tier"], rows, fw.testsTotal, "test link"));
   }
-  const failed = fw.plugins.filter((p) => p.status === "failed" || p.status === "stopped");
-  if (failed.length > 0) blocks.push(failed.map((p) => `The ${p.id} plugin did not finish (${p.status}), so its routes and links are missing: ${p.reason ? prose(p.reason) : "no reason recorded"}.`));
-  const out: string[] = [];
-  if (blocks.length > 0) {
-    out.push("", "Framework entries this change reaches. Every value in backticks is quoted from the repository, on one line and cut to 120 characters.");
-    for (const b of blocks) out.push("", ...b);
-  }
+  const failed = unfinishedPlugins(fw);
+  if (failed.length > 0) parts.push({ title: failed.join("\n"), rows: [] });
+  if (parts.length > 0) parts.unshift({ title: "Framework entries this change reaches. Every value in backticks is quoted from the repository, on one line and cut to 120 characters.", rows: [] });
   if (fw.unknown.length > 0) {
     const rows = fw.unknown.map((u) => [u.file ? at(u.file, u.line) : "the repository", u.cause, prose(u.note)]);
-    out.push("", "What the framework plugins could not see that can hide an entry of this change:", ...table(["Where", "Cause", "What"], rows, fw.unknownTotal));
+    parts.push(table("What the framework plugins could not see that can hide an entry of this change:", ["Where", "Cause", "What"], rows, fw.unknownTotal, "framework gap"));
   }
-  return out;
+  return parts;
 }

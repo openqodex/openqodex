@@ -1,19 +1,21 @@
 // Which files the graph did not read write the name of a changed symbol.
-// One pass over their text, in this process and inside one time limit, for
-// the changed symbols, the removed ones and their direct callers. A symbol
-// gets one of three answers: the files that write a name of it, that none
-// does, or that its name can be used without being written, so no text
-// search settles it. The last one is a plain test of the symbol, never a
-// reading of how a language gets there: one more "cannot settle" costs
-// little, and a caller said to be absent that is there costs a bug.
+// The build's text search (text-hits.ts), inside one time limit, for the
+// changed symbols, the removed ones and their direct callers: only for the
+// names it has not looked for already. A symbol gets one of three answers:
+// the files that write a name of it, that none does, or that its name can
+// be used without being written, so no text search settles it. The last one
+// is a plain test of the symbol, never a reading of how a language gets
+// there: one more "cannot settle" costs little, and a caller said to be
+// absent that is there costs a bug.
 import { symbolId } from "./resolve.js";
 import type { RepoReader } from "./safe-fs.js";
-import type { DefFact, Family, FileFacts, GraphEdge, GraphNode, Miss, UnreadSearch, UnreadSkipReason } from "./types.js";
+import { TextHits, spelling } from "./text-hits.js";
+import type { Spelling } from "./text-hits.js";
+import type { DefFact, Family, FileFacts, GraphEdge, GraphNode, Lang, Miss, UnreadSearch, UnreadSkipReason } from "./types.js";
 import { familyOf } from "./types.js";
 
 export const SEARCH_MS = 0.1; // ms kept per unread file
 export const MAX_SEARCH_MS = 1500;
-const SEARCH_FILE_BYTES = 16 * 1024 * 1024;
 
 export type Asked = Pick<GraphNode, "id" | "name" | "kind" | "file" | "lang" | "snapshot">;
 // One version of a file the graph read.
@@ -79,6 +81,10 @@ const IMPLICIT: Partial<Record<Family, ReadonlySet<string>>> = {
   go: new Set(["init", "main", "String", "GoString", "Error", "Format", "MarshalJSON", "UnmarshalJSON", "MarshalText", "UnmarshalText", "Len", "Less", "Swap"]),
 };
 
+export function runByLanguage(name: string, lang: Lang): boolean {
+  return IMPLICIT[familyOf(lang)]?.has(name) === true || (lang === "python" && /^__.+__$/.test(name));
+}
+
 const RUN_BY_LANGUAGE = "the language can run it without writing its name";
 
 // A name code has to write to use it. A Ruby setter (`total=`, run by
@@ -99,7 +105,7 @@ function fitsUnnamed({ d, facts }: Definition): boolean {
 function cannotSettle(s: Asked, names: ReadonlySet<string>, def: Definition | undefined): string | null {
   const family = s.lang ? familyOf(s.lang) : null;
   if (family === "js" && s.kind !== "method" && names.has("default")) return "its name is a default export, so a file can import it under any name";
-  if ((family && IMPLICIT[family]?.has(s.name)) || (s.lang === "python" && /^__.+__$/.test(s.name))) return RUN_BY_LANGUAGE;
+  if (s.lang && runByLanguage(s.name, s.lang)) return RUN_BY_LANGUAGE;
   if (def && fitsUnnamed(def)) return "code can use it without writing its name";
   if ([...names].some((n) => !PLAIN_NAME.test(n))) return "its name is not one a text search can settle";
   return null;
@@ -113,30 +119,30 @@ export function searchUnread(args: {
   now: () => number;
   stopAt: number; // on `now`'s clock; what the search prepares counts too
   maxBytes?: number;
+  // What the build's text search has found so far; a search of its own when not given.
+  hits?: TextHits;
 }): UnreadSearch {
-  const maxBytes = args.maxBytes ?? SEARCH_FILE_BYTES;
+  const hits = args.hits ?? new TextHits(args.reader, args.now, args.maxBytes === undefined ? {} : { maxBytes: args.maxBytes });
   const late = () => args.now() >= args.stopAt;
-  const asked = new Map<string, string | null>(args.asked.map((s) => [s.id, null]));
-  const found = new Map<string, Map<string, boolean>>();
-  const skipped = new Map<string, UnreadSkipReason>();
-
-  const outOfTime = (from: number) => {
-    for (const file of args.files.slice(from)) skipped.set(file, "time");
-    return { asked, found, skipped };
-  };
 
   const aliases: Aliases = new Map();
   const defs = new Map<string, Definition>();
   const askedFiles = new Set(args.asked.map((s) => s.file));
+  let prepared = true;
   for (const r of args.read) {
-    if (late()) break;
+    if (late()) {
+      prepared = false;
+      break;
+    }
     addAliases(aliases, r);
     if (askedFiles.has(r.file)) for (const d of r.facts.defs) defs.set(`${r.snapshot === "base" ? "base:" : ""}${symbolId(r.file, d)}`, { d, facts: r.facts });
   }
-  if (late()) return outOfTime(0);
+  prepared &&= !late();
 
-  // The first word of each name to look for, with the whole name when it is more than that word.
-  const byWord = new Map<string, { id: string; own: boolean; whole: RegExp | null }[]>();
+  // Each symbol with the names to look for: whether each is its own name.
+  const asked = new Map<string, string | null>();
+  const wanted = new Map<string, Spelling>();
+  const namesOf = new Map<string, Map<string, boolean>>();
   for (const s of args.asked) {
     const def = defs.get(s.id);
     const names = new Set([s.name]);
@@ -147,44 +153,36 @@ export function searchUnread(args: {
       for (const n of names) for (const a of aliases.get(`${family}\0${n}`) ?? []) if (a.only === null || a.only === s.file) names.add(a.to);
     }
     const reason = cannotSettle(s, names, def);
-    asked.set(s.id, reason);
+    // Out of time before every file read was looked at, a name it is exported under may be missing: nothing is claimed.
+    asked.set(s.id, prepared ? reason : null);
+    const keys = new Map<string, boolean>();
+    namesOf.set(s.id, keys);
     if (reason === RUN_BY_LANGUAGE) continue;
     for (const n of names) {
       // The word `default` stands in most JavaScript files and names nothing there.
       if (n === "default" && reason !== null) continue;
-      // Most uses of a Ruby setter write its name without the `=`.
-      const text = n.replace(/(\w)=$/, "$1");
-      const word = /\w+/.exec(text)?.[0];
-      if (word === undefined) continue;
-      const whole = word === text ? null : new RegExp(`${/^\w/.test(text) ? "\\b" : ""}${text.replace(/\W/g, "\\$&")}${/\w$/.test(text) ? "\\b" : ""}`);
-      const list = byWord.get(word);
-      if (list) list.push({ id: s.id, own: n === s.name, whole });
-      else byWord.set(word, [{ id: s.id, own: n === s.name, whole }]);
+      const w = spelling(n);
+      if (w === null) continue;
+      wanted.set(w.key, w);
+      keys.set(w.key, n === s.name || keys.get(w.key) === true);
     }
   }
 
-  for (const [i, file] of (byWord.size > 0 ? args.files : []).entries()) {
-    if (late()) return outOfTime(i);
-    const bytes = args.reader.readBytes(file, maxBytes);
-    if (bytes === null || bytes.includes(0)) {
-      const entry = args.reader.entry(file);
-      const big = entry.ok && entry.stat.isFile() && entry.stat.size > BigInt(maxBytes);
-      skipped.set(file, bytes !== null ? "encoding" : big ? "size" : "unreadable");
-      continue;
-    }
-    const text = bytes.toString("latin1");
-    const seen = new Set<string>();
-    for (const [word] of text.matchAll(/\w+/g)) {
-      const names = byWord.get(word);
-      if (!names || seen.has(word)) continue;
-      seen.add(word);
-      for (const n of names) {
-        if (n.whole && !n.whole.test(text)) continue;
-        const files = found.get(n.id) ?? new Map<string, boolean>();
-        files.set(file, n.own || files.get(file) === true);
-        found.set(n.id, files);
-      }
-    }
+  const list = [...wanted.values()];
+  const whole = prepared && hits.search(args.files, list, args.stopAt);
+
+  // The files found, in the order of `files`; an earlier round's too when this one had no time.
+  const at = new Map(args.files.map((f, i) => [f, i]));
+  const found = new Map<string, Map<string, boolean>>();
+  for (const [id, keys] of namesOf) {
+    const files = new Map<string, boolean>();
+    for (const [key, own] of keys) for (const f of hits.filesWith(key)) if (at.has(f)) files.set(f, own || files.get(f) === true);
+    if (files.size > 0) found.set(id, new Map([...files].sort(([a], [b]) => (at.get(a) as number) - (at.get(b) as number))));
   }
-  return { asked, found, skipped };
+  if (!prepared) return { asked, found, skipped: new Map<string, UnreadSkipReason>(args.files.map((f) => [f, "time"])) };
+  const skipped = list.length > 0 ? hits.unanswered(args.files, list) : new Map<string, UnreadSkipReason>();
+  if (whole) return { asked, found, skipped };
+  const everywhere = hits.everywhere(args.files);
+  const settled = new Set([...namesOf].flatMap(([id, keys]) => (keys.size > 0 && [...keys.keys()].every((key) => everywhere.has(key)) ? [id] : [])));
+  return { asked, found, skipped, settled };
 }
