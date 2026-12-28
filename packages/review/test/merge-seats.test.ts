@@ -557,6 +557,11 @@ describe("mergeSeats: the table of findings below the threshold", () => {
     // One candidate's group stands at 22 to 24, where A's lines start earlier, and D's own lines are no part of that place.
     ["105. A, B and D hide it, and C finds another on the first of D's lines", [A([lines(20, 24)]), B([low({ ...cited, line_number: 22, line_end: 24, notes: [], category: "security" })]), seat(3, "C", { findings: [lines(10, 12)] }), E([low({ ...cited, line_number: 10, line_end: 20, notes: ["Also at line 22"] })])], 1, []],
     ["106. A and B find one candidate, B on lines that reach A's repeat, and D hides another on the last of them", [A([], { findings: [{ ...cited, notes: ["Also at line 14"] }] }), B([], { findings: [{ ...cited, line_number: 12, line_end: 16, notes: [], category: "security" }] }), D([{ ...lines(15, 16), category: "security" }])], 1, []],
+    // A finding that cites a candidate is no defect by overlap, so a repeat inside its lines is a place of its own.
+    ["107. A and B find one candidate, B names a repeat inside A's lines, and D hides it there", [A([], { findings: [{ ...cited, line_number: 10, line_end: 24, notes: [] }] }), B([], { findings: [cited] }), D([lines(20, 24)])], 0, []],
+    ["108. A and B hide it, and D finds it at the repeat", [A([{ ...cited, line_number: 10, line_end: 24, notes: [] }]), B([cited]), D([], { findings: [lines(20, 24)] })], 0, []],
+    ["109. D hides another inside A's lines, beside the repeat", [A([], { findings: [{ ...cited, line_number: 10, line_end: 24, notes: [] }] }), B([], { findings: [cited] }), D([lines(15, 17)])], 1, []],
+    ["110. D hides one at the repeat in another category", [A([], { findings: [{ ...cited, line_number: 10, line_end: 24, notes: [] }] }), B([], { findings: [cited] }), D([{ ...lines(20, 24), category: "security" }])], 1, []],
   ];
   it.each(rows)("%s", (_row, seats, count, disagreements) => {
     const m = merge(...seats);

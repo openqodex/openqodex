@@ -281,10 +281,11 @@ function joinSeats(lists: { seat: number; name: string; items: readonly ReportFi
 // carry: every source, and every place of its items with all its lines, for a
 // note keeps only the first and does not say whether an item stands there. A
 // place counts too when joining widened the lines that stand up to it, as long
-// as it goes on beyond them; an item that cites a candidate stands with them.
+// as it goes on beyond them, and always when they cite a candidate, for those
+// match no finding by overlap; an item that cites a candidate stands with them.
 type Named = Pick<Place, "at" | "stands">;
 const joinedOf = new WeakMap<ReportFinding, { sources: Set<string>; places: Named[] }>();
-const goesBeyond = (at: ReportFinding, f: ReportFinding): boolean => !overlap(at, f) || (at.candidate === null && (at.line_number < f.line_number || at.line_end > f.line_end));
+const goesBeyond = (at: ReportFinding, f: ReportFinding): boolean => !overlap(at, f) || (at.candidate === null && (f.candidate !== null || at.line_number < f.line_number || at.line_end > f.line_end));
 const placesBeyond = (g: Group): Named[] => g.versions.flatMap(({ item }) => atEachPlace(item).map((at) => ({ at, stands: at === item }))).filter(({ at }) => goesBeyond(at, g.finding));
 const named = (groups: Group[]): ReportFinding[] =>
   groups.map((g) => {
