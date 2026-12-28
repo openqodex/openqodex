@@ -524,6 +524,17 @@ for (const rel of AUTO_PAGES) {
   if (!read(rel).includes(AUTO_SENTENCE)) fail(rel, `must state the auto limits as the code has them: "${AUTO_SENTENCE}"`);
 }
 
+// 12. The README noise answer matches our Martian precision in martian-board.json.
+const martianBoard = JSON.parse(read("benchmark/index/martian-board.json"));
+const ourMartian = martianBoard.rows?.find((r) => r.ours === true);
+if (!ourMartian) fail(README, "benchmark/index/martian-board.json has no ours: true row");
+else {
+  const expectedPrecision = `${(Math.round((ourMartian.all.precision.value + Number.EPSILON) * 10) / 10).toFixed(1)}%`;
+  const noiseMatch = /### Will it bury me in noise\?\n\n[^\n]*?(\d+\.\d%) of the issues OpenQodex raised matched a known bug\./.exec(readmeText);
+  if (!noiseMatch) fail(README, "must state the matched-bug percentage in the noise answer");
+  else if (noiseMatch[1] !== expectedPrecision) fail(README, `noise answer states ${noiseMatch[1]}; benchmark/index/martian-board.json has ${expectedPrecision}`);
+}
+
 if (errors.length) {
   for (const error of errors) console.error(`docs-facts: ${error}`);
   process.exit(1);

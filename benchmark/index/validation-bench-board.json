@@ -1,0 +1,148 @@
+{
+  "schema": 1,
+  "provenance": {
+    "benchmark": {
+      "name": "Validation Bench",
+      "maker": "Greptile",
+      "repository": "https://github.com/greptileai/validation-bench",
+      "revision": "v0.1.0"
+    },
+    "published": {
+      "pullRequests": 168,
+      "runs": 3,
+      "judges": [
+        "Claude Opus 5.5",
+        "GPT-6.2 Sol"
+      ]
+    },
+    "selfRun": {
+      "version": "0.31.1",
+      "date": "2026-12-27",
+      "reviewerModel": "Claude Opus 5.6",
+      "reviewerEffort": "medium",
+      "pullRequests": 149,
+      "runs": 1,
+      "judges": [
+        "Claude Opus 5.6",
+        "GPT-6.2 Sol"
+      ]
+    },
+    "units": "percent, 0 to 100"
+  },
+  "publishedRows": [
+    {
+      "name": "Greptile v6",
+      "detail": "Apex",
+      "f1": 82.35,
+      "recall": 83.26,
+      "precision": 81.47,
+      "pullRequests": 168,
+      "runs": 3,
+      "startDate": "2026-12-21"
+    },
+    {
+      "name": "Greptile v6",
+      "detail": "Plus",
+      "f1": 81.3,
+      "recall": 76.21,
+      "precision": 87.12,
+      "pullRequests": 168,
+      "runs": 3,
+      "startDate": "2026-12-21"
+    },
+    {
+      "name": "Greptile v6",
+      "detail": "Base",
+      "f1": 76.25,
+      "recall": 69.75,
+      "precision": 84.09,
+      "pullRequests": 168,
+      "runs": 3,
+      "startDate": "2026-12-20"
+    },
+    {
+      "name": "Devin Review",
+      "detail": "Normal",
+      "f1": 69.49,
+      "recall": 54.48,
+      "precision": 95.92,
+      "pullRequests": 168,
+      "runs": 3,
+      "startDate": "2026-12-15"
+    },
+    {
+      "name": "Greptile v5",
+      "detail": "Apex",
+      "f1": 58.23,
+      "recall": 44.79,
+      "precision": 83.21,
+      "pullRequests": 168,
+      "runs": 3,
+      "startDate": "2026-12-21"
+    },
+    {
+      "name": "Greptile v5",
+      "detail": "Plus",
+      "f1": 57.17,
+      "recall": 43.32,
+      "precision": 84.05,
+      "pullRequests": 168,
+      "runs": 3,
+      "startDate": "2026-12-21"
+    },
+    {
+      "name": "Greptile v5",
+      "detail": "Base",
+      "f1": 45.38,
+      "recall": 30.54,
+      "precision": 88.26,
+      "pullRequests": 168,
+      "runs": 3,
+      "startDate": "2026-12-21"
+    },
+    {
+      "name": "Qodo",
+      "detail": "CLI · Auto",
+      "f1": 40.37,
+      "recall": 27.02,
+      "precision": 79.77,
+      "pullRequests": 168,
+      "runs": 3,
+      "startDate": "2026-12-01",
+      "endDate": "2026-12-15"
+    },
+    {
+      "name": "Copilot CLI",
+      "detail": "Sonnet 5.5",
+      "f1": 21.11,
+      "recall": 12.33,
+      "precision": 73.21,
+      "pullRequests": 168,
+      "runs": 3,
+      "startDate": "2026-12-21"
+    },
+    {
+      "name": "CodeRabbit",
+      "detail": "CLI · deep",
+      "f1": 20.49,
+      "recall": 11.89,
+      "precision": 73.77,
+      "pullRequests": 168,
+      "runs": 3,
+      "startDate": "2026-12-15"
+    }
+  ],
+  "selfRun": {
+    "name": "OpenQodex",
+    "version": "0.31.1",
+    "ours": true,
+    "pullRequests": 149,
+    "runs": 1,
+    "date": "2026-12-27",
+    "foundSerious": 123,
+    "totalSerious": 195,
+    "matchedComments": 358,
+    "judgedTruePositives": 230,
+    "shownComments": 688
+  }
+}

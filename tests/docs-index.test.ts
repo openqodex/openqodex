@@ -96,3 +96,19 @@ it("12. two escaped backticks are not a code span", () => {
 it("13. an escaped backslash before a backtick still opens a code span", () => {
   expect(lineFor("Keep \\\\`a. b` together. More.")).toBe("- [Page](page.md): Keep \\\\`a. b` together.");
 });
+
+it("14. index.md supplies the full opening paragraph as the blockquote lead and its second paragraph below it, while keeping page bullets to one sentence", () => {
+  const root = tempDir("oq-docs-index-");
+  mkdirSync(join(root, "scripts"));
+  mkdirSync(join(root, "docs"));
+  copyFileSync(script, join(root, "scripts", "docs-index.mjs"));
+  writeFileSync(
+    join(root, "docs", "index.md"),
+    "# OpenQodex docs\n\nFirst sentence. Second sentence.\n\nSecond paragraph note.\n\nThird paragraph.\n\n## More\n",
+  );
+  execFileSync(process.execPath, [join(root, "scripts", "docs-index.mjs")], { encoding: "utf8" });
+  const out = readFileSync(join(root, "docs", "llms.txt"), "utf8");
+  expect(out).toBe(
+    "# OpenQodex docs\n\n> First sentence. Second sentence.\n\nSecond paragraph note.\n\n- [OpenQodex docs](index.md): First sentence.\n",
+  );
+});

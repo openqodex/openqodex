@@ -1,21 +1,21 @@
 // Failure list, written before the code:
-// 1. A hand-edited README number passes --check.
+// 1. A hand-edited README number (in Martian or Validation Bench) passes --check.
 // 2. Missing board numbers are presented as measured numbers.
 // 3. A results folder supplies a number absent from the index.
 // 4. A stale full page passes --check, or checking rewrites it.
 // 5. Historical accepted runs appear instead of the current group pointers.
 // 6. Board metrics and A/A noise are lost or mixed with issue recall.
 // 7. A run whose findings all wait for a ruling shows 0% issue recall as if measured.
-// 8. The README shows an AACR-Bench row with no board numbers and no ruled hit, or the page drops it.
-// 9. The README admits a board-scored row but drops its six board metrics.
-// 10. An accepted entry's board numbers are edited after they were recorded, and the page shows them.
-// 11. A number tuned on its own cases (tunedOn) is shown as if it were a score.
-// 12. A Greptile or Martian row shows its best repeat, or its range as a confidence interval (O9).
-// 13. Two README rows of one reviewer and model read alike when their groups differ (issue #280).
-// 14. The README chart shows a number the index does not hold, or a hand-edited chart passes --check.
-// 15. The README chart shows a run tuned on its own cases because its scoring rules are newer.
-// 16. Two README rows read alike when an unknown reviewer model resolves to the same display model (issue #310).
-// 17. An internal control baseline appears in docs/benchmark-results.md or README.md.
+// 8. An AACR-Bench row with no board numbers and no ruled hit is dropped from docs/benchmark-results.md.
+// 9. An accepted entry's board numbers are edited after they were recorded, and the page shows them.
+// 10. A number tuned on its own cases (tunedOn) is shown as if it were a score.
+// 11. A Greptile or Martian row shows its best repeat, or its range as a confidence interval (O9).
+// 12. Two full-page rows of one reviewer and model read alike when their groups differ, including unknown reviewer model resolution (issues #280, #310).
+// 13. The planted-bug chart shows a number the index does not hold, or a hand-edited chart passes --check.
+// 14. The planted-bug chart shows a run tuned on its own cases because its scoring rules are newer.
+// 15. An internal control baseline appears in docs/benchmark-results.md or README.md.
+// 16. martian-board.json disagrees with the accepted index entry (version, date, repeats, commit, or F1) and passes.
+// 17. Our self-run gets an official numeric rank in Martian or Validation Bench, or Validation Bench mixes our 149x1 self-run into the 168x3 published rows, or drops judge/training caveats, or admits a general coding agent or invalid self-run counts.
 import { spawnSync } from "node:child_process";
 import { cpSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -38,6 +38,7 @@ function fixture() {
 }
 const run = (root, ...args) => spawnSync(process.execPath, [script, "--root", root, ...args], { encoding: "utf8" });
 const page = (root) => readFileSync(join(root, "docs/benchmark-results.md"), "utf8");
+const readme = (root) => readFileSync(join(root, "README.md"), "utf8");
 // The tests read the accepted pointer, so a newly accepted run does not break them.
 const pointer = (root) => JSON.parse(readFileSync(join(root, "benchmark/index/accepted.json"), "utf8"));
 const entryFile = (root, runId) => join(root, "benchmark/index/runs", `${runId}.json`);
@@ -61,23 +62,27 @@ const aacrGroup = (root, { boarded = false } = {}) => {
   return { runId, config: groupKeys(entry).find((g) => g.key === key).config };
 };
 
-it("rejects a hand-edited README number and names its first differing line", () => {
+it("rejects a hand-edited README number in Martian or Validation Bench and names its first differing line", () => {
   const root = fixture();
   expect(run(root).status).toBe(0);
   expect(run(root, "--check").status).toBe(0);
   const path = join(root, "README.md");
-  const original = readFileSync(path, "utf8");
+  const original = readme(root);
   const lines = original.split("\n");
-  const index = lines.findIndex((l) => /^\| .*\d+\.\d%/.test(l));
-  expect(index).toBeGreaterThan(-1);
-  lines[index] = lines[index].replace(/(\d+)\.(\d)%/, (_, whole, tenth) => `${whole}.${(Number(tenth) + 1) % 10}%`);
-  const edited = lines.join("\n");
-  expect(edited).not.toBe(original);
-  writeFileSync(path, edited);
-  const result = run(root, "--check");
-  expect(result.status).toBe(1);
-  expect(result.stderr).toContain(`README.md:${index + 1}`);
-  expect(readFileSync(path, "utf8")).toBe(edited);
+  for (const marker of ["OpenQodex 0.26.0", "OpenQodex 0.31.1"]) {
+    const editedLines = [...lines];
+    const index = editedLines.findIndex((l) => l.includes(marker) && /\d+\.\d%/.test(l));
+    expect(index).toBeGreaterThan(-1);
+    editedLines[index] = editedLines[index].replace(/(\d+)\.(\d)%/, (_, whole, tenth) => `${whole}.${(Number(tenth) + 1) % 10}%`);
+    const edited = editedLines.join("\n");
+    expect(edited).not.toBe(original);
+    writeFileSync(path, edited);
+    const result = run(root, "--check");
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain(`README.md:${index + 1}`);
+    expect(readFileSync(path, "utf8")).toBe(edited);
+    writeFileSync(path, original);
+  }
 });
 
 it("labels an accepted AACR row without board numbers as not yet board-scored", () => {
@@ -126,8 +131,7 @@ it("publishes only the current accepted non-control groups", () => {
   for (const [, { runId }] of groups) expect(page(root)).toContain(`[${runId}]`);
   // Internal plain-agent control baselines stay in accepted.json and off public docs and README.
   for (const [, { runId }] of controlGroups) expect(page(root)).not.toContain(runId);
-  // The README names a run by its config, never by its run id.
-  for (const text of [page(root), readFileSync(join(root, "README.md"), "utf8")]) expect(text).not.toContain("control-graph-off");
+  for (const text of [page(root), readme(root)]) expect(text).not.toContain("control-graph-off");
   // A legacy run that no group points at.
   expect(page(root)).not.toContain("2026-10-08-752b77f");
 });
@@ -160,9 +164,6 @@ it("keeps indexed board metrics and A/A issue noise separate", () => {
   writeFileSync(entryFile(root, twin.runId), JSON.stringify(twin));
   expect(run(root).status).toBe(0);
   expect(page(root)).toContain("20.0% | 25.0% | 22.2% | 80.0% | 40.0% | 50.0%");
-  const headline = readFileSync(join(root, "README.md"), "utf8");
-  expect(headline).toContain("Semantic precision");
-  expect(headline.split("\n").find((l) => l.includes(`(${aacrConfig})`) && l.includes("AACR-Bench"))).toContain("20.0% | 25.0% | 22.2% | 80.0% | 40.0% | 50.0%");
   expect(page(root)).toContain(`The difference is 3 issues across ${parent.repeat} repeats`);
 });
 
@@ -181,12 +182,12 @@ it("shows a run whose findings all wait for a ruling as not yet ruled, never as 
   for (const a of [accepted, ...Object.values(accepted.groups)]) if (a.runId === runId) a.scoreHash = scoreHash(entry);
   writeFileSync(join(root, "benchmark/index/accepted.json"), JSON.stringify(accepted));
   expect(run(root).status).toBe(0);
-  const row = readFileSync(join(root, "README.md"), "utf8").split("\n").find((l) => l.includes(`(${config})`));
+  const row = page(root).split("\n").find((l) => l.includes(`[${runId}]`));
   expect(row).toContain("not yet ruled");
   expect(row).not.toContain(`0/${s.issueRecall.all.of}`);
 });
 
-it("keeps an AACR-Bench row with no board numbers and no ruled hit off the README, and on the page", () => {
+it("keeps an AACR-Bench row on docs/benchmark-results.md whether or not it has board numbers", () => {
   const root = fixture();
   const { runId, config } = aacrGroup(root);
   const entry = JSON.parse(readFileSync(entryFile(root, runId), "utf8"));
@@ -194,14 +195,12 @@ it("keeps an AACR-Bench row with no board numbers and no ruled hit off the READM
   expect(entry.scores[config].issueRecall.all.hit).toBe(0);
   putRecorded(root, entry);
   expect(run(root).status).toBe(0);
-  const block = (r) => readFileSync(join(r, "README.md"), "utf8").split("\n").filter((l) => l.startsWith("| "));
-  expect(block(root).some((l) => l.includes(`(${config})`) && l.includes("AACR-Bench"))).toBe(false);
   expect(page(root).split("\n").some((l) => l.startsWith("| ") && l.includes(`[${runId}]`))).toBe(true);
-  // The same row with board numbers is on the README.
+  expect(readme(root)).not.toContain("AACR-Bench");
   entry.outside = aacrOutside(config);
   putRecorded(root, entry);
   expect(run(root).status).toBe(0);
-  expect(block(root).some((l) => l.includes(`(${config})`) && l.includes("AACR-Bench"))).toBe(true);
+  expect(page(root)).toContain("Semantic precision");
 });
 
 it("rejects an accepted entry whose board numbers were edited after they were recorded", () => {
@@ -242,13 +241,12 @@ it("a board score line of an entry tuned on its own cases carries the label", ()
   expect(rangeLine(greptile, { config: "model-gpt-6.1-sol-graph-on" }), "a tuned board score is shown without its label").toContain("caught 30.0 of 50 cases on average (60.0%), from 28 to 33 (tuned on these cases) across 3 repeats");
 });
 
-it("gives every README row a label of its own when two groups share a reviewer and a model", () => {
+it("gives every full-page row a distinct label when groups share a reviewer and model, including unknown reviewer models", () => {
   const root = fixture();
   const accepted = pointer(root);
   const [key, { runId }] = Object.entries(accepted.groups).find(([k]) => k.startsWith("planted|") && k.includes("|review|"));
   const entry = JSON.parse(readFileSync(entryFile(root, runId), "utf8"));
   const { config } = groupKeys(entry).find((g) => g.key === key);
-  // Groups that differ from an accepted planted one in a single part of the key, accepted beside it.
   const plant = (suffix, edit) => {
     const twin = structuredClone(entry);
     twin.runId = `${runId}-${suffix}`;
@@ -260,22 +258,21 @@ it("gives every README row a label of its own when two groups share a reviewer a
     accepted.groups[twinKey] = { ...accepted.groups[key], runId: twin.runId, scoreHash: scoreHash(twin) };
     return twin;
   };
-  // The case of issue #280: only the scoring rules differ.
   const rules = plant("rules", (t) => { t.rulesVersion = entry.rulesVersion + 100; });
-  // Same scoring rules, another path: the rules alone cannot tell these apart.
   const path = plant("path", (t) => { t.path = entry.path === "server" ? "laptop" : "server"; });
+  plant("unknown-model", (t) => { t.reviewers = { "model:claude": { version: null, model: "claude-opus-5-5" } }; });
   writeFileSync(join(root, "benchmark/index/accepted.json"), JSON.stringify(accepted));
   const r = run(root);
   expect(r.status, r.stderr).toBe(0);
-  const rows = readFileSync(join(root, "README.md"), "utf8").split("\n").filter((l) => l.startsWith("| ") && !l.startsWith("| Reviewer") && !l.startsWith("| ---"));
-  // The reviewer, model and cases cells are what a reader tells two rows apart by.
+  const rows = page(root).split("\n").filter((l) => l.startsWith("| ") && l.includes("/releases/download/"));
   const labels = rows.map((l) => l.split(" | ").slice(0, 3).join(" | "));
   expect(new Set(labels).size, `rows a reader cannot tell apart:\n${labels.join("\n")}`).toBe(labels.length);
-  expect(labels.some((l) => l.includes(`(${config})`) && l.includes(`scoring rules ${rules.rulesVersion}`))).toBe(true);
-  expect(labels.some((l) => l.includes(`(${config})`) && l.includes(`${path.path} path`))).toBe(true);
+  expect(labels.some((l) => l.includes(`scoring rules ${rules.rulesVersion}`))).toBe(true);
+  expect(labels.some((l) => l.includes(`${path.path} path`))).toBe(true);
+  expect(labels.some((l) => l.includes("reviewer model unknown"))).toBe(true);
 });
 
-it("draws the README chart from the newest accepted planted-bug review by Claude Code, and rejects a hand-edited chart", () => {
+it("draws the planted-bug chart from the newest accepted planted-bug review by Claude Code, and rejects a hand-edited chart", () => {
   const root = fixture();
   expect(run(root).status).toBe(0);
   // The headline rule, read here from the pointer and the entries: the highest scoring rules, then the latest accepted.
@@ -311,7 +308,7 @@ it("draws the README chart from the newest accepted planted-bug review by Claude
   expect(run(root, "--check").status).toBe(0);
 });
 
-it("never puts a run tuned on its own cases in the README chart, even under newer scoring rules", () => {
+it("never puts a run tuned on its own cases in the planted-bug chart, even under newer scoring rules", () => {
   const root = fixture();
   expect(run(root).status).toBe(0);
   const before = readFileSync(join(root, ".github/assets/benchmark-light.svg"), "utf8");
@@ -339,46 +336,69 @@ it("never puts a run tuned on its own cases in the README chart, even under newe
     expect(svg, `${skin} chart shows the tuned run`).not.toContain(`scoring rules ${twin.rulesVersion}`);
   }
   expect(readFileSync(join(root, ".github/assets/benchmark-light.svg"), "utf8")).toBe(before);
-  // The tuned run is still in the table, labelled.
-  expect(readFileSync(join(root, "README.md"), "utf8")).toContain(`scoring rules ${twin.rulesVersion}`);
+  // The tuned run is still in the full results page, labelled.
+  expect(page(root)).toContain(`scoring rules ${twin.rulesVersion}`);
 });
 
-it("distinguishes README rows when an unknown reviewer model resolves to the same display model", () => {
+it("generates separate Martian and Validation Bench README tables with no official rank for OpenQodex and full caveats", () => {
   const root = fixture();
-  const accepted = pointer(root);
-  const [, record] = Object.entries(accepted.groups).find(([k]) =>
-    k.startsWith("planted|") && k.includes("|review|")
-  );
-  const entry = JSON.parse(readFileSync(entryFile(root, record.runId), "utf8"));
+  expect(run(root).status).toBe(0);
+  const out = readme(root);
+  expect(out).toContain("We ran OpenQodex on Martian, Validation Bench and ReviewBench.");
+  expect(out).not.toContain("\u2014");
+  expect(out).not.toContain("0.32");
 
-  const twin = structuredClone(entry);
-  twin.runId = `${entry.runId}-unknown-model`;
-  twin.asset.url = entry.asset.url.replace(
-    `/${entry.runId}.tar.gz`,
-    `/${twin.runId}.tar.gz`
-  );
-  twin.reviewers = { "model:claude": { version: null, model: "claude-opus-5-5" } };
+  // Marketing leads contain no version numbers, no PR counts, no "Greptile v5", and scope the win to Martian.
+  const martianLead = out.split("### [Martian]")[1].split("\n\n")[1];
+  expect(martianLead).toContain("On Martian,");
+  expect(martianLead).toContain("CodeRabbit and Greptile.");
+  expect(martianLead).not.toMatch(/\b0\.\d+\.\d+\b|v\d|\b\d+ PRs?\b|\bpull requests\b/i);
 
-  writeFileSync(entryFile(root, twin.runId), JSON.stringify(twin));
+  const vbLead = out.split("### [Validation Bench]")[1].split("\n\n")[1];
+  expect(vbLead).not.toMatch(/\b0\.\d+\.\d+\b|v\d|\b\d+ PRs?\b|\bpull requests\b|\babove\b/i);
 
-  const twinKey = groupKeys(twin).find((g) => g.config === "claude-graph-on").key;
-  accepted.groups[twinKey] = {
-    ...record,
-    runId: twin.runId,
-    scoreHash: scoreHash(twin),
-  };
+  // Martian table: 15 published tools ranked 1..15, OpenQodex unranked (*self-run*).
+  const martianBlock = out.split("### [Martian]")[1].split("### [Validation Bench]")[0];
+  const martianRows = martianBlock.split("\n").filter((l) => /^\| (?:\d+|\*self-run\*) \|/.test(l));
+  expect(martianRows.length).toBe(16);
+  const martianOurs = martianRows.find((l) => l.includes("OpenQodex 0.26.0"));
+  expect(martianOurs).toBe("| *self-run* | **OpenQodex 0.26.0 (our run, unranked)** | **63.1%** | **78.4%** | **24.6%** | **35.3%** | **2026-11-28** |");
+  expect(martianRows.filter((l) => /^\| \d+ \|/.test(l)).length).toBe(15);
 
-  writeFileSync(join(root, "benchmark/index/accepted.json"), JSON.stringify(accepted));
+  // Validation Bench table: 10 published rows ranked 1..10 (168 PRs x 3 runs), our 149x1 self-run separated at the bottom.
+  const vbBlock = out.split("### [Validation Bench]")[1];
+  const vbRows = vbBlock.split("\n").filter((l) => /^\| (?:\d+|\*self-run\*) \|/.test(l));
+  expect(vbRows.length).toBe(11);
+  expect(vbRows.slice(0, 10).map((l) => l.split(" | ")[0])).toEqual(["| 1", "| 2", "| 3", "| 4", "| 5", "| 6", "| 7", "| 8", "| 9", "| 10"]);
+  expect(vbRows[10]).toBe("| *self-run* | **OpenQodex 0.31.1 (our run, unranked)** | **72.6%** | **63.1%** | **85.5%** | **149** | **1** | **2026-12-27** |");
+  expect(vbBlock).toContain("Claude Opus 5.6 and GPT-6.2 Sol judged our run.");
+  expect(vbBlock).toContain("Claude Opus 5.5 and GPT-6.2 Sol");
+  expect(vbBlock).toContain("may have seen these PRs in training");
+});
 
-  const r = run(root);
-  expect(r.status, r.stderr).toBe(0);
+it("refuses martian-board.json when our OpenQodex row disagrees with the accepted index entry", () => {
+  const root = fixture();
+  const path = join(root, "benchmark/index/martian-board.json");
+  const board = JSON.parse(readFileSync(path, "utf8"));
+  board.rows.find((r) => r.ours).all.f1.value = 40.0;
+  writeFileSync(path, JSON.stringify(board));
+  const result = run(root, "--check");
+  expect(result.status).toBe(1);
+  expect(result.stderr).toContain("disagrees with accepted run");
+});
 
-  const rows = readFileSync(join(root, "README.md"), "utf8")
-    .split("\n")
-    .filter((l) => l.startsWith("| ") && !l.startsWith("| Reviewer") && !l.startsWith("| ---"));
+it("refuses validation-bench-board.json with a general coding agent or invalid self-run counts", () => {
+  const root = fixture();
+  const path = join(root, "benchmark/index/validation-bench-board.json");
+  const original = readFileSync(path, "utf8");
 
-  const labels = rows.map((l) => l.split(" | ").slice(0, 3).join(" | "));
+  const withAgent = JSON.parse(original);
+  withAgent.publishedRows.push({ name: "Claude Code", detail: "Opus 5.5", f1: 61.69, recall: 72.54, precision: 53.66, pullRequests: 168, runs: 3, startDate: "2026-12-16" });
+  writeFileSync(path, JSON.stringify(withAgent));
+  expect(run(root, "--check").stderr).toContain("general coding agent");
 
-  expect(new Set(labels).size, `duplicate README rows:\n${labels.join("\n")}`)
-    .toBe(labels.length);
+  const badCounts = JSON.parse(original);
+  badCounts.selfRun.foundSerious = badCounts.selfRun.totalSerious + 1;
+  writeFileSync(path, JSON.stringify(badCounts));
+  expect(run(root, "--check").stderr).toContain("serious-bug counts are invalid");
 });
