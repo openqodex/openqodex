@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import { FINDER_CONFIDENCE_FLOOR, GLOBAL_CONFIDENCE_FLOOR, hunkFragmentLabel, isScannerOrigin, matchesGlob, oldPathOf, redactByFingerprint, redactSecrets, VERIFY_BATCH_SIZE, verifyPartDistance, hunksBlock, checkSubmission, findingKey, modelCoverage, leftSnapshot, readCoverage, requiredCandidates, severityRank, stagedDiffCache } from "@openqodex/core";
-import type { Candidate, Change, Config, FindAnswer, FindCandidate, FindPass, FindPrior, FindingV2, Hunk, HunkRef, InstructionFile, Report, ReportFinding, ReviewerSessionRecord, ReviewerUsage, ReviewUnit, RunManifest, ScanResult, SelectedLens, SubmissionV2, TraceEntry, VerifyAnswer, VerifyBatch, VerifyCandidate, VerifyVerdict } from "@openqodex/core";
+import type { Candidate, Change, Config, FindAnswer, FindCandidate, FindPass, FindPrior, FindingV2, Hunk, HunkRef, InstructionFile, LedgerRecord, Report, ReportFinding, ReviewerSessionRecord, ReviewerUsage, ReviewUnit, RunManifest, ScanResult, SelectedLens, SubmissionV2, TraceEntry, VerifyAnswer, VerifyBatch, VerifyCandidate, VerifyVerdict } from "@openqodex/core";
 import { MAX_CORRECTIONS, converse, deliverRanges, parseAnswer } from "./conversation.js";
 import { SILENCE_TIMED_OUT, TIMED_OUT } from "./agents/driver.js";
 import type { Turn } from "./agents/driver.js";
@@ -9,6 +9,8 @@ import { classify } from "./agents/trace.js";
 import type { Conversation, CorrectionRound, Speaker } from "./conversation.js";
 import { checkFindAnswer, checkVerifyAnswer } from "./evidence-check.js";
 import { isNonCodePath } from "./flow-context.js";
+import { createRunLedger } from "./ledger.js";
+import type { Unshown } from "./ledger.js";
 import { fragmentSnapshotText } from "./line-fragments.js";
 import { lineCounter } from "./snapshot.js";
 import { MAX_BRIEF_BYTES, longestBrief, obligations, unitsOf, citedDigest } from "./units.js";
@@ -279,7 +281,8 @@ export type SavedFinderPass = {
   briefCarried: HunkRef[];
   digestCarried: HunkRef[];
   delivered: HunkRef[];
-  dropped?: { title: string; file_path: string; line_number?: number; confidence: number; reason: string }[];
+  dropped?: { title: string; file_path: string; line_number?: number; confidence: number; reason: string; line_end?: number; category?: string; severity?: string; session?: string }[];
+  candidateSessions?: string[];
 };
 export type SavedVerifyBatch = {
   key: string;
@@ -395,6 +398,8 @@ export type StagedResult = {
   rounds: CorrectionRound[];
   // One row per candidate that reached the verifiers (verdicts.json).
   verdicts: VerdictRecord[];
+  // Every step of every candidate, in order (ledger.json).
+  ledger: LedgerRecord;
   missing: string[];
   // Why each line of `missing` is there, as a code, with its unit when a
   // finder unit is to blame (outcome.ts).
@@ -430,6 +435,9 @@ export type VerdictRecord = {
   severity: VerifyVerdict["severity"] | null; confidence: number | null; tier: VerifyVerdict["tier"] | null; outcome: VerdictOutcome;
 };
 export type StagedSessionRecord = ReviewerSessionRecord & { dropped?: { title: string; file_path: string; line_number: number; reason: string; confidence: number }[] };
+// The same with the rest of what the ledger says of a candidate. A session's
+// record leaves it out.
+export type DroppedCandidate = NonNullable<StagedSessionRecord["dropped"]>[number] & { line_end?: number; category?: string; severity?: string; session?: string };
 // Collision-free sort key for staged sessions and verifier batches:
 // group 0 = finders, group 1 = unit verifiers, group 2 = out-of-unit scanner verifiers, group 3 = reconciler.
 type RunOrder = readonly [group: number, unitIndex: number, batchIndex: number, attempt: number, assembly: number, assemblyAttempt: number];
@@ -443,8 +451,9 @@ const compareRunOrder = (a: RunOrder | number, b: RunOrder | number): number => 
   }
   return 0;
 };
-type Run = { order: RunOrder; name: string; dropped?: StagedSessionRecord["dropped"]; role: ReviewerRole; unit?: string; resumed?: boolean; session: StagedSession; talk: Conversation; briefCarried: HunkRef[]; digestCarried: HunkRef[]; examined?: string[] };
-type Verified = { batch: VerifyBatch; run: Run; answer: VerifyAnswer; brief: string; roleBase: string; order: RunOrder; corrections: number };
+type Run = { order: RunOrder; name: string; dropped?: DroppedCandidate[]; role: ReviewerRole; unit?: string; resumed?: boolean; session: StagedSession; talk: Conversation; briefCarried: HunkRef[]; digestCarried: HunkRef[]; examined?: string[] };
+// `session` gave the answer that stands: `run`, or a later correction's.
+type Verified = { batch: VerifyBatch; run: Run; answer: VerifyAnswer; session: ReviewerRole; brief: string; roleBase: string; order: RunOrder; corrections: number };
 type QueuedVerifyBatch = { batch: VerifyBatch; brief: string; roleBase: string; label: string; order: RunOrder };
 const emptyUsage = (): ReviewerUsage => ({ turns: 0, input_tokens: null, output_tokens: null, cost_usd: null });
 const noDelivery = () => ({ text: "", delivered: [], left: [], later: 0, leak: false });
@@ -461,7 +470,10 @@ const MAX_ISOLATED_STUCK_SCANNERS = 2;
 export type FoldedCandidateGroup = {
   candidate: FindCandidate;
   foundBy: string[];
-  folded: { candidate: FindCandidate; foundBy: string[] }[];
+  // The pass whose candidate was kept; `foundBy` holds every pass.
+  primaryFoundBy: string[];
+  primarySession?: string;
+  folded: { candidate: FindCandidate; foundBy: string[]; session?: string }[];
 };
 
 const formatMergedClaim = (base: string, folded: readonly { candidate: FindCandidate }[]): string => {
@@ -490,17 +502,21 @@ const sameNormalizedText = (a: string, b: string): boolean => {
 // separate and are co-located in the same verifier batch so the verifier's
 // `duplicate_of` decides true duplicates.
 export function foldNearDuplicateCandidates(
-  candidates: readonly { candidate: FindCandidate; foundBy: readonly string[] }[],
+  candidates: readonly { candidate: FindCandidate; foundBy: readonly string[]; session?: string }[],
 ): FoldedCandidateGroup[] {
   type Group = {
-    primary: { candidate: FindCandidate; foundBy: string[] };
+    primary: { candidate: FindCandidate; foundBy: string[]; session?: string };
     foundBy: string[];
-    folded: { candidate: FindCandidate; foundBy: string[] }[];
+    folded: { candidate: FindCandidate; foundBy: string[]; session?: string }[];
   };
   const groups: Group[] = [];
   const evidenceKey = (e: FindCandidate["evidence"][number]) => `${e.file_path}\0${e.line_number}\0${e.removed ? "1" : "0"}\0${e.quote}`;
   for (const item of candidates) {
-    const copy = { candidate: { ...item.candidate, evidence: [...item.candidate.evidence] }, foundBy: [...item.foundBy] };
+    const copy = {
+      candidate: { ...item.candidate, evidence: [...item.candidate.evidence] },
+      foundBy: [...item.foundBy],
+      ...(item.session !== undefined ? { session: item.session } : {}),
+    };
     const c = copy.candidate;
     const cEnd = c.line_end ?? c.line_number;
     const match = groups.find(
@@ -546,6 +562,8 @@ export function foldNearDuplicateCandidates(
         evidence: mergedEvidence,
       },
       foundBy: group.foundBy,
+      primaryFoundBy: group.primary.foundBy,
+      ...(group.primary.session !== undefined ? { primarySession: group.primary.session } : {}),
       folded: group.folded,
     };
   });
@@ -726,6 +744,23 @@ function mergeDroppedCandidates(
   return extra.length === 0 ? primary : [...primary, ...extra];
 }
 
+const droppedOf = (rejected: ReturnType<typeof checkFindAnswer>["rejected"], session?: string): DroppedCandidate[] =>
+  rejected.map(({ candidate: c, reasons }) => ({ title: c.title, file_path: c.file_path, line_number: c.line_number, confidence: c.confidence, reason: reasons.length > 0 ? reasons.join("; ") : "evidence not found", line_end: c.line_end, category: c.category, severity: c.severity, ...(session !== undefined ? { session } : {}) }));
+
+// The last three are absent from a checkpoint an older version saved.
+const restoreDropped = (saved: NonNullable<SavedFinderPass["dropped"]>): DroppedCandidate[] =>
+  saved.map((d) => ({
+    title: d.title,
+    file_path: d.file_path,
+    line_number: d.line_number ?? 1,
+    confidence: d.confidence,
+    reason: d.reason,
+    line_end: typeof d.line_end === "number" ? d.line_end : undefined,
+    category: typeof d.category === "string" ? d.category : undefined,
+    severity: typeof d.severity === "string" ? d.severity : undefined,
+    ...(typeof d.session === "string" ? { session: d.session } : {}),
+  }));
+
 export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
   const { change, scan, config } = args;
   const citationChange = args.citationChange ?? change;
@@ -738,6 +773,8 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
     unit.digest.omitted = unit.digest.omitted.map((o) => ({ ...o, why: redactSecrets(o.why, args.secrets) }));
   }
   args.onUnits?.(units);
+  const ledger = createRunLedger({ read, secrets: args.secrets, fingerprints: scan.secretFingerprints });
+  ledger.plan(units, config.deep === true ? "deep" : "standard");
   const startedAt = args.now();
   const findDeadline = startedAt + (args.deadline - startedAt) / 2;
   const fullTimedOut = args.timedOut ?? TIMED_OUT;
@@ -799,7 +836,7 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
   // A session that could not start because the review stopped: the budget's
   // refusal, or the host's stop.
   const stoppedCause = (stage: "find" | "verify"): StagedCause["cause"] => (stage === "find" ? finderRefused() : verifierRefused()) ? "budget_refused" : "reviewer_failed";
-  const recordOf = (r: Run): StagedSessionRecord => ({ role: r.role, ...(r.unit ? { unit: r.unit } : {}), rounds: r.talk.rounds, usage: r.talk.usage, failure: failed(r.talk), ...(r.examined ? { examined: r.examined } : {}), ...(r.dropped?.length ? { dropped: r.dropped } : {}) });
+  const recordOf = (r: Run): StagedSessionRecord => ({ role: r.role, ...(r.unit ? { unit: r.unit } : {}), rounds: r.talk.rounds, usage: r.talk.usage, failure: failed(r.talk), ...(r.examined ? { examined: r.examined } : {}), ...(r.dropped?.length ? { dropped: r.dropped.map(({ title, file_path, line_number, confidence, reason }) => ({ title, file_path, line_number, confidence, reason })) } : {}) });
   const halt = (line: string) => {
     if (breach !== null) return;
     breach = line;
@@ -885,13 +922,16 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
   };
   const findings: { run: Run; answer: FindAnswer; passRole: string }[] = [];
   const verified: Verified[] = [];
-  const unverified = new Set<string>();
+  // The candidates no verdict counts for, each with the cause.
+  const unverified = new Map<string, StagedCause["cause"]>();
   const isolatedStuckScanners = new Map<string, { batch: VerifyBatch; candidate: VerifyCandidate; reason: string }>();
   let isolatedOverflow = false;
   const abandon = (batch: VerifyBatch, reason: string, cause: StagedCause["cause"]) => {
     causes.push({ cause });
     batch.candidates.forEach((c) => {
-      unverified.add(c.id);
+      // `causes` says reviewer_failed for a verifier the breach stopped. The
+      // ledger names the breach.
+      unverified.set(c.id, breach !== null && cause === "reviewer_failed" ? "boundary_breach" : cause);
       isolatedStuckScanners.delete(c.id);
     });
     missing.push(`candidates ${batch.candidates.map((c) => c.id).join(", ")} were not verified: ${reason}`);
@@ -919,6 +959,7 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
           if (dist < bestDist) { bestDist = dist; owner = u; }
         }
       }
+      ledger.scannerRaised(sc, owner?.id ?? null);
       if (owner) {
         const list = unitScanners.get(owner.id) ?? [];
         list.push(sc);
@@ -929,15 +970,21 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
     }
 
     const foldedBySurvivorId = new Map<string, { candidate: FindCandidate; foundBy: string[] }[]>();
-    const buildUnitFinderCandidates = (unitFindings: readonly { answer: FindAnswer; passRole: string }[], unitIndex: number): Extract<VerifyCandidate, { kind: "finder" }>[] => {
+    const candidateSessions = new WeakMap<FindCandidate, string>();
+    const buildUnitFinderCandidates = (unitFindings: readonly { run: Run; answer: FindAnswer; passRole: string }[], unitIndex: number): Extract<VerifyCandidate, { kind: "finder" }>[] => {
       const raised = unitFindings.flatMap((finding) =>
-        finding.answer.candidates.map((candidate) => ({ candidate, foundBy: [finding.passRole] })),
+        finding.answer.candidates.map((candidate) => ({
+          candidate,
+          foundBy: [finding.passRole],
+          session: candidateSessions.get(candidate) ?? finding.run.role,
+        })),
       );
-      return foldNearDuplicateCandidates(raised).map((entry, idx) => {
-        const id = `k${unitIndex * UNIT_CANDIDATE_STRIDE + idx + 1}`;
-        if (entry.folded.length > 0) foldedBySurvivorId.set(id, entry.folded);
+      const groups = foldNearDuplicateCandidates(raised).map((entry, idx) => ({ ...entry, id: `k${unitIndex * UNIT_CANDIDATE_STRIDE + idx + 1}` }));
+      ledger.unitRaised(activeUnits[unitIndex]!.id, [0, unitIndex, 0, 0, 0, 0], groups, unitFindings);
+      return groups.map((entry) => {
+        if (entry.folded.length > 0) foldedBySurvivorId.set(entry.id, entry.folded);
         return {
-          id,
+          id: entry.id,
           kind: "finder" as const,
           candidate: entry.candidate,
           foundBy: entry.foundBy,
@@ -1141,7 +1188,7 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
           abandon({ ...batch, candidates: stuckScanners }, reason, "answer_rejected");
         } else {
           for (const cand of stuckScanners) {
-            unverified.add(cand.id);
+            unverified.set(cand.id, "answer_rejected");
             isolatedStuckScanners.set(cand.id, { batch, candidate: cand, reason });
           }
         }
@@ -1362,21 +1409,17 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
               briefCarried: resolvedBriefCarried,
               digestCarried: resolvedDigestCarried,
               examined: checked.answer.examined,
-              ...(savedCandidate.dropped?.length
-                ? {
-                    dropped: savedCandidate.dropped.map((d) => ({
-                      title: d.title,
-                      file_path: d.file_path,
-                      line_number: d.line_number ?? 1,
-                      confidence: d.confidence,
-                      reason: d.reason,
-                    })),
-                  }
-                : {}),
+              ...(savedCandidate.dropped?.length ? { dropped: restoreDropped(savedCandidate.dropped) } : {}),
             };
             closedRuns.set(run, Promise.resolve());
             runs.push(run);
             answer = checked.answer;
+            if (Array.isArray(savedCandidate.candidateSessions) && savedCandidate.candidateSessions.length === answer.candidates.length) {
+              for (const [ci, c] of answer.candidates.entries()) {
+                const s = savedCandidate.candidateSessions[ci];
+                if (typeof s === "string") candidateSessions.set(c, s);
+              }
+            }
             findings.push({ run, answer, passRole });
             savedFinders.set(`${unit.id}\0${passRole}`, {
               unitId: unit.id,
@@ -1387,6 +1430,7 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
               digestCarried: resolvedDigestCarried,
               delivered: resolvedDelivered,
               ...(savedCandidate.dropped?.length ? { dropped: savedCandidate.dropped } : {}),
+              ...(savedCandidate.candidateSessions?.length === answer.candidates.length ? { candidateSessions: savedCandidate.candidateSessions } : {}),
             });
             resumedFinders++;
             resumedUnit = true;
@@ -1444,7 +1488,8 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
             if (result && result.answerErrors.length === 0 && run.talk.errors.every((error) => result.errors.includes(error)) && run.talk.failure === null && (!args.traced || !run.talk.trace.some(leftSnapshot))) {
               const rejected = new Set(result.rejected.map((r) => r.candidate));
               const cleaned: FindAnswer = { ...result.answer, candidates: result.answer.candidates.filter((c) => !rejected.has(c)) };
-              const dropped = result.rejected.map(({ candidate: c, reasons }) => ({ title: c.title, file_path: c.file_path, line_number: c.line_number, confidence: c.confidence, reason: reasons.length > 0 ? reasons.join("; ") : "evidence not found" }));
+              for (const c of cleaned.candidates) candidateSessions.set(c, run.role);
+              const dropped = droppedOf(result.rejected, run.role);
               const mergedAnswer: FindAnswer = fallback === null ? cleaned : mergeFallbackAnswer(cleaned, fallback.answer);
               const mergedDropped: NonNullable<Run["dropped"]> = fallback === null ? dropped : mergeDroppedCandidates(dropped, fallback.dropped, cleaned.candidates);
               if (result.unsupported.length === 0) {
@@ -1501,6 +1546,7 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
               seenDelivered.add(u.id);
               deliveredRefs.push(u);
             }
+            const savedSessions = answer.candidates.map((c) => candidateSessions.get(c) ?? acceptedRun!.role);
             savedFinders.set(`${unit.id}\0${passRole}`, {
               unitId: unit.id,
               passRole,
@@ -1510,6 +1556,7 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
               digestCarried: acceptedRun.digestCarried,
               delivered: deliveredRefs,
               ...(acceptedRun.dropped?.length ? { dropped: acceptedRun.dropped } : {}),
+              ...(savedSessions.length > 0 ? { candidateSessions: savedSessions } : {}),
             });
             persistCheckpoint();
           }
@@ -1647,17 +1694,7 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
                 talk,
                 briefCarried: [],
                 digestCarried: [],
-                ...(savedDeep.dropped?.length
-                  ? {
-                      dropped: savedDeep.dropped.map((d) => ({
-                        title: d.title,
-                        file_path: d.file_path,
-                        line_number: d.line_number ?? 1,
-                        confidence: d.confidence,
-                        reason: d.reason,
-                      })),
-                    }
-                  : {}),
+                ...(savedDeep.dropped?.length ? { dropped: restoreDropped(savedDeep.dropped) } : {}),
               };
               closedRuns.set(deepRun, Promise.resolve());
               runs.push(deepRun);
@@ -1736,7 +1773,8 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
                     ) {
                       const rejected = new Set(result.rejected.map((r) => r.candidate));
                       deepAnswer = { ...result.answer, candidates: result.answer.candidates.filter((c) => !rejected.has(c)) };
-                      deepRun.dropped = result.rejected.map(({ candidate: c, reasons }) => ({ title: c.title, file_path: c.file_path, line_number: c.line_number, confidence: c.confidence, reason: reasons.length > 0 ? reasons.join("; ") : "evidence not found" }));
+                      for (const c of deepAnswer.candidates) candidateSessions.set(c, deepRun.role);
+                      deepRun.dropped = droppedOf(result.rejected, deepRun.role);
                       deepRun.talk.errors = [];
                       findings.push({ run: deepRun, answer: deepAnswer, passRole: deepRole });
                       if (result.unsupported.length === 0) acceptedDeepRun = deepRun;
@@ -1820,7 +1858,8 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
           };
           closedRuns.set(run, Promise.resolve());
           runs.push(run);
-          verified.push({ batch, run, answer: checked.answer, brief: briefText, roleBase, order, corrections: 0 });
+          verified.push({ batch, run, answer: checked.answer, session: run.role, brief: briefText, roleBase, order, corrections: 0 });
+          ledger.verdicts(checked.answer, run.role, order);
           savedVerifiers.set(checkpointKey, { key: checkpointKey, roleBase, answer: checked.answer });
           resumedVerifiers++;
           return;
@@ -1875,7 +1914,7 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
             talkFailed = null;
           }
           if (run.talk.failure === null && (!args.traced || !run.talk.trace.some(leftSnapshot)) && answer !== null && (talkFailed === null || isolate(batch, answer, run.talk.errors, { allowDegradedScanner: true }))) {
-            verified.push({ batch, run, answer, brief: briefText, roleBase, order, corrections: 0 });
+            verified.push({ batch, run, answer, session: run.role, brief: briefText, roleBase, order, corrections: 0 });
             accepted = true;
             acceptedRun = run;
             if (talkFailed === null) cleanAnswer = answer;
@@ -1894,7 +1933,12 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
           release?.();
         }
       }
-      if (accepted && cleanAnswer !== null && acceptedRun !== null && breach === null && verified.some((v) => v.run === acceptedRun)) {
+      // A breach seen as its session closed has taken the answer out again.
+      // Candidates isolated as unverified carry synthetic unresolved verdicts
+      // that the verifier did not settle, so exclude them from the ledger.
+      const counted = verified.find((v) => v.run === acceptedRun);
+      if (counted) ledger.verdicts({ ...counted.answer, verdicts: counted.answer.verdicts.filter((v) => !unverified.has(v.id)) }, counted.session, order);
+      if (accepted && cleanAnswer !== null && acceptedRun !== null && breach === null && counted) {
         savedVerifiers.set(checkpointKey, { key: checkpointKey, roleBase, answer: cleanAnswer });
         persistCheckpoint();
       }
@@ -1944,7 +1988,8 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
       say(`Resumed ${resumedVerifiers} completed verifier ${resumedVerifiers === 1 ? "batch" : "batches"} from checkpoint`);
     }
 
-    // Deterministic planned order for findings, candidates, and verdicts.
+    // Deterministic planned order for the ledger, findings, candidates, and verdicts.
+    ledger.settle();
     findings.sort((a, b) => compareRunOrder(a.run.order, b.run.order));
     const orderedFinderCandidates: VerifyCandidate[] = [];
     for (let i = 0; i < activeUnits.length; i++) {
@@ -2054,6 +2099,7 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
     };
     const reconcileFloor = { confidenceFloor: args.confidenceFloor ?? GLOBAL_CONFIDENCE_FLOOR };
     const reconciledMerges = await runReconcilePass(reconcileItems);
+    ledger.reconciled(reconciledMerges);
     let reconciledDrops = breach === null && reconciledMerges.length > 0 ? applyReconcileMerges(verified, reconciledMerges, reconcileFloor) : new Map<string, { keep: string; reason: string; file_path: string; line_number: number }>();
     const sourceOf = (c: VerifyCandidate) => c.kind === "scanner" ? c.candidate.token : c.candidate.lens ? `lens:${c.candidate.lens}` : null;
     const findingOf = (v: VerifyVerdict, c: VerifyCandidate): FindingV2 => {
@@ -2120,7 +2166,7 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
         }
         owner.corrections++;
         const [group, unitIndex, batchIndex, verifyAttempt] = owner.run.order;
-        const prior = owner.answer;
+        const prior = { answer: owner.answer, session: owner.session };
         let corrected = false;
         let lastFailure: string | null = null;
         let lastCause: StagedCause["cause"] = "answer_rejected";
@@ -2145,6 +2191,7 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
             if (crossed !== null) halt(crossed);
             if (answer !== null && run.talk.failure === null && (!args.traced || !run.talk.trace.some(leftSnapshot)) && (failed(run.talk) === null || isolate(owner.batch, answer, run.talk.errors, { allowDegradedScanner: true }))) {
               owner.answer = answer;
+              owner.session = run.role;
               corrected = true;
               break;
             }
@@ -2156,7 +2203,7 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
               await close(run);
               // A correction whose session breached after its answer is not
               // taken: the answer before it stands, as after a breach in a turn.
-              if (breached(run.talk) !== null) owner.answer = prior;
+              if (breached(run.talk) !== null) Object.assign(owner, prior);
             }
             release?.();
           }
@@ -2170,6 +2217,7 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
           }
         }
       });
+      for (const owner of verified) ledger.verdicts({ ...owner.answer, verdicts: owner.answer.verdicts.filter((v) => !unverified.has(v.id)) }, owner.session);
       if (breach === null && reconciledMerges.length > 0) {
         reconciledDrops = applyReconcileMerges(verified, reconciledMerges, reconcileFloor);
       }
@@ -2417,6 +2465,10 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
       report.not_reviewed.push(c);
     }
     const unresolvedPossibleIds = new Set<string>();
+    // For the ledger: the unresolved candidate shown under each key, and for
+    // one that is not shown the key another owns, or null for a disabled rule.
+    const unresolvedByKey = new Map<string, string>();
+    const unresolvedHidden = new Map<string, string | null>();
     const allVerdictsById = new Map(verified.flatMap((o) => o.answer.verdicts.map((v) => [v.id, v] as const)));
     for (const c of allCandidates) {
       if (c.kind !== "finder") continue;
@@ -2425,7 +2477,7 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
       if (!isUnverified && verdict?.verdict !== "unresolved") continue;
       if (!isUnverified && verdict?.verdict === "unresolved" && c.candidate.confidence >= UNRESOLVED_POSSIBLE_FLOOR) {
         const source = sourceOf(c);
-        if (source && config.disabledRules.some((glob) => matchesGlob(source, glob))) continue;
+        if (source && config.disabledRules.some((glob) => matchesGlob(source, glob))) { unresolvedHidden.set(c.id, null); continue; }
         const item: ReportFinding = {
           origin: "agent",
           severity: c.candidate.severity,
@@ -2457,7 +2509,8 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
           possibleOwned.add(key);
           report.possible.push(item);
           unresolvedPossibleIds.add(c.id);
-        }
+          unresolvedByKey.set(key, c.id);
+        } else unresolvedHidden.set(c.id, key);
         continue;
       }
       const entry = {
@@ -2573,6 +2626,8 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
         })),
       ];
     });
+    ledger.placed(verdicts, unverified, new Map([...unresolvedHidden].map(([id, key]): [string, Unshown] =>
+      [id, key === null ? { rule: "rule_disabled" } : { rule: "duplicate", into: unresolvedByKey.get(key) ?? keeperIdOf(key) }])));
     for (const run of runs) for (const dropped of run.dropped ?? []) {
       const entry = { title: dropped.title, file_path: dropped.file_path, confidence: dropped.confidence, floor: args.confidenceFloor ?? 0.7, reason: dropped.reason };
       report.low_confidence.push(entry);
@@ -2615,7 +2670,7 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
     for (const unit of units) if (unit.digest && digested.has(unit.id)) {
       (report.notes ??= []).push(`structural summary coverage (${unit.digest.kind}): ${unit.hunks.filter((h) => unit.digest!.processed.includes(h.id)).map((h) => `${h.path}:${h.start}-${h.end}`).join(", ")}`);
     }
-    return { report, submission, sessions, trace, usage: { calls, totals: usageTotals(calls) }, rounds, verdicts, missing: [...new Set(missing)], causes, required: requiredCandidates(scan, config).length, disposed: requiredCandidates(scan, config).filter((c) => !unverified.has(c.id)).length, isolatedUnchecked: isolatedStuckScanners.size, obligations: hunks, briefCarried: sent.flatMap((r) => r.briefCarried), digestCarried: sent.flatMap((r) => r.digestCarried), delivered: sent.flatMap((r) => r.talk.carried.slice(0, Math.max(0, (r.session.sentRounds ?? r.talk.rounds) - 1)).flat()),
+    return { report, submission, sessions, trace, usage: { calls, totals: usageTotals(calls) }, rounds, verdicts, ledger: ledger.record(), missing: [...new Set(missing)], causes, required: requiredCandidates(scan, config).length, disposed: requiredCandidates(scan, config).filter((c) => !unverified.has(c.id)).length, isolatedUnchecked: isolatedStuckScanners.size, obligations: hunks, briefCarried: sent.flatMap((r) => r.briefCarried), digestCarried: sent.flatMap((r) => r.digestCarried), delivered: sent.flatMap((r) => r.talk.carried.slice(0, Math.max(0, (r.session.sentRounds ?? r.talk.rounds) - 1)).flat()),
       answered: findings.length > 0 || verified.length > 0,
       finishedUnits: [...finished],
       unverifiedFiles: [...new Set(allCandidates.filter((c) => unverified.has(c.id) && !isolatedStuckScanners.has(c.id)).flatMap((c) => [candidateFile(c), ...(c.kind === "finder" ? units.filter((u) => c.foundBy.some((role) => role.startsWith(`finder:${u.id}:`))).flatMap((u) => [...u.files, ...u.hunks.map((h) => h.path)]) : [])]))] };
