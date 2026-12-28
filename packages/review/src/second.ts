@@ -22,7 +22,7 @@
 //                  record says so in `missing`, the primary's findings stay);
 //                  any other failure leaves the review as the primary made it
 //                  and is named in the notes and the record
-import { findingKey, mergedParts, repeatNotes, repeatPlaces, sameDefect, severityRank, shortenedMissing, uncounted, verdictFor } from "@openqodex/core";
+import { findingKey, mergedParts, namesPlaces, repeatNotes, repeatPlaces, sameDefect, severityRank, shortenedMissing, uncounted, verdictFor } from "@openqodex/core";
 import type { Candidate, Config, Disagreement, ModelCompletionRecord, Report, ReportFinding, SeatStatus } from "@openqodex/core";
 import type { Conversation } from "./conversation.js";
 import { modelSession } from "./model-loop.js";
@@ -101,6 +101,20 @@ function joinVersions(was: ReportFinding, f: ReportFinding): ReportFinding {
   return { ...kept, severity, notes: [...kept.notes, ...repeatNotes([...beside], [...elsewhere])] };
 }
 
+// A joined finding as the report shows it. One version can name as a repeat the
+// line where the other stands; the report gives that place already. Only here,
+// for joining still needs the note to tell which findings are at that line.
+function withoutOwnPlace(f: ReportFinding): ReportFinding {
+  const own = (at: { file_path: string; line_number: number }): boolean => at.file_path === f.file_path && at.line_number === f.line_number;
+  if (!repeatPlaces(f).some(own)) return f;
+  const notes = f.notes.flatMap((note) => {
+    if (!namesPlaces(note)) return [note];
+    const others = repeatPlaces({ ...f, notes: [note] }).filter((at) => !own(at));
+    return repeatNotes(others.filter((at) => at.file_path === f.file_path).map((at) => at.line_number), others.filter((at) => at.file_path !== f.file_path).map((at) => `${at.file_path}:${at.line_number}`));
+  });
+  return { ...f, notes };
+}
+
 // The two answers' findings as one list, the primary's first, each with the
 // names of the reviewers that raised it. `alone`: the second reviewer's
 // findings that joined no primary finding.
@@ -127,7 +141,7 @@ export function mergeFindings(primary: { name: string; findings: ReportFinding[]
       same.finding = joinVersions(same.finding, f);
     }
   }
-  return { findings: merged.map((m) => m.finding), foundBy: merged.map((m) => m.foundBy), alone: merged.slice(primary.findings.length).map((m) => m.finding) };
+  return { findings: merged.map((m) => (m.foundBy.length > 1 ? withoutOwnPlace(m.finding) : m.finding)), foundBy: merged.map((m) => m.foundBy), alone: merged.slice(primary.findings.length).map((m) => m.finding) };
 }
 
 // The primary's possible issues once the second reviewer's findings join:
@@ -292,7 +306,7 @@ const goesBeyond = (at: ReportFinding, f: ReportFinding): boolean => !overlap(at
 const placesBeyond = (g: Group): Named[] => g.versions.flatMap(({ item }) => atEachPlace(item).map((at) => ({ at, stands: at === item }))).filter(({ at }) => goesBeyond(at, g.finding));
 const named = (groups: Group[]): ReportFinding[] =>
   groups.map((g) => {
-    const f = { ...g.finding, found_by: [...new Set([...g.versions].sort((a, b) => a.seat - b.seat).map((v) => v.name))] };
+    const f = { ...(g.versions.length > 1 ? withoutOwnPlace(g.finding) : g.finding), found_by: [...new Set([...g.versions].sort((a, b) => a.seat - b.seat).map((v) => v.name))] };
     joinedOf.set(f, { sources: new Set(sourcesOf(g)), places: placesBeyond(g) });
     return f;
   });

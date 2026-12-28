@@ -338,6 +338,9 @@ describe("mergeSeats: what a seat reports where another names a repeat of its mi
     { name: "on more lines of the same file, more severe", seats: [[repeated()], [at("src/a.ts:18-22", major)]], one: ["major at src/a.ts:18-22", "Also at lines 10, 30", "Also at src/b.ts:5"] },
     { name: "on more lines of another file, more severe", seats: [[repeated()], [at("src/b.ts:3-14", major)]], one: ["major at src/b.ts:3-14", "Also at src/a.ts:10", "Also at src/a.ts:20", "Also at src/a.ts:30"] },
     // The later seat is the one that names the repeats.
+    // The place where a candidate's finding stands is not also a repeat of it; another line of its range is.
+    { name: "where it stands, both citing one candidate", seats: [[at("src/a.ts:10-24", scanned)], [at("src/a.ts:12-14", { ...scanned, notes: ["Also at lines 10, 20"] })]], one: ["minor at src/a.ts:10-24", "Also at line 20"] },
+    { name: "where the more severe stands, both citing one candidate", seats: [[at("src/a.ts:12-14", { ...scanned, notes: ["Also at line 10", "Also at src/b.ts:10"] })], [at("src/a.ts:10-24", { ...scanned, ...major })]], one: ["major at src/a.ts:10-24", "Also at src/b.ts:10"] },
     { name: "before the seat that names it", seats: [[at("src/b.ts:3-14")], [repeated()]], one: ["minor at src/b.ts:3-14", "Also at src/a.ts:10", "Also at src/a.ts:20", "Also at src/a.ts:30"] },
     { name: "before the seat that names it, less severe", seats: [[at("src/b.ts:3-14")], [repeated(major)]], one: ["major at src/a.ts:10-12", ...elsewhere] },
     { name: "with repeats of its own", seats: [[repeated()], [at("src/a.ts:20", { notes: ["Also at lines 11, 40"] })]], one: ["minor at src/a.ts:10-12", ...elsewhere, "Also at line 40"] },
