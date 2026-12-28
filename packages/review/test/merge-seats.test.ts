@@ -458,6 +458,7 @@ describe("mergeSeats: the table of findings below the threshold", () => {
   const drops = { dropped: [{ candidate: candidate("C1"), reason: "not reachable" }] };
   const lines = (line_number: number, line_end: number) => low({ title: `Secret ${line_number} to ${line_end}`, line_number, line_end });
   const repeated = { ...lines(10, 12), notes: ["Also at line 20"] };
+  const cited = { ...repeated, candidate: "C1", source: "tok-C1" };
   const A = (hidden: ReportFinding[], over: Partial<Report> = {}, status?: SeatReport["status"]) => seat(1, "A", over, status, hidden);
   const B = (hidden: ReportFinding[], over: Partial<Report> = {}, status?: SeatReport["status"]) => seat(2, "B", over, status, hidden);
   const D = (hidden: ReportFinding[], over: Partial<Report> = {}, status?: SeatReport["status"]) => seat(3, "D", over, status, hidden);
@@ -533,6 +534,12 @@ describe("mergeSeats: the table of findings below the threshold", () => {
     ["88. A and D only name it, and nobody stands there", [A([], { findings: [repeated] }), D([{ ...lines(40, 42), notes: ["Also at line 20"] }])], 1, []],
     ["89. B stands there with A's, and D hides one that names it", [A([], { findings: [repeated] }), B([], { findings: [lines(20, 24)] }), D([{ ...lines(40, 42), notes: ["Also at line 22"] }])], 0, []],
     ["90. A and B hide it, B's standing there, and D finds one that names it", [A([repeated]), B([lines(20, 24)]), D([], { findings: [{ ...lines(40, 42), notes: ["Also at line 22"] }] })], 0, []],
+    // One candidate under two categories: a repeat is compared in each, and stands only in the one of the item there.
+    ["91. A and B find one candidate in two categories, and D hides B's at the repeat", [A([], { findings: [cited] }), B([], { findings: [{ ...cited, category: "security" }] }), D([{ ...lines(20, 24), category: "security" }])], 0, []],
+    ["92. A and B hide it, and D finds B's at the repeat", [A([cited]), B([{ ...cited, category: "security" }]), D([], { findings: [{ ...lines(20, 24), category: "security" }] })], 0, []],
+    ["93. D hides one there in a third category", [A([], { findings: [cited] }), B([], { findings: [{ ...cited, category: "security" }] }), D([{ ...lines(20, 24), category: "performance" }])], 1, []],
+    ["94. B's stands there, and D hides one that names it in B's category", [A([], { findings: [cited] }), B([], { findings: [{ ...cited, line_number: 20, line_end: 24, notes: [], category: "security" }] }), D([{ ...lines(40, 42), notes: ["Also at line 22"], category: "security" }])], 0, []],
+    ["95. B's stands there, and D hides one that names it in A's category", [A([], { findings: [cited] }), B([], { findings: [{ ...cited, line_number: 20, line_end: 24, notes: [], category: "security" }] }), D([{ ...lines(40, 42), notes: ["Also at line 20"] }])], 1, []],
   ];
   it.each(rows)("%s", (_row, seats, count, disagreements) => {
     const m = merge(...seats);

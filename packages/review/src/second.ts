@@ -297,16 +297,20 @@ const shareSeat = (a: ReportFinding, b: ReportFinding): boolean => (a.found_by ?
 
 // The places of `f`, by number, where it is one with `item` by `same`: 0 where
 // it stands, then each one outside its own lines where it names a repeat of its
-// mistake. An item of one of the two stands there, as in joinSeats.
-const placesApart = (f: ReportFinding): Pick<Place, "at" | "stands">[] =>
+// mistake. An item of one of the two stands there, as in joinSeats. Seats may
+// give one candidate different categories, so a repeat is compared in each
+// category it was named in, with the lines it has there.
+const placesApart = (f: ReportFinding): Pick<Place, "at" | "stands">[][] =>
   atEachPlace(f).filter((at) => at === f || !overlap(at, f)).map((at) => {
-    if (at === f) return { at, stands: true };
-    const joined = (joinedOf.get(f)?.places ?? []).filter((p) => overlap(p.at, at));
-    const all = [at, ...joined.map((p) => p.at)];
-    return { at: { ...at, line_number: Math.min(...all.map((p) => p.line_number)), line_end: Math.max(...all.map((p) => p.line_end)) }, stands: joined.some((p) => p.stands) };
+    if (at === f) return [{ at, stands: true }];
+    const places = [{ at, stands: false }, ...(joinedOf.get(f)?.places ?? []).filter((p) => overlap(p.at, at))];
+    return [...new Set(places.map((p) => p.at.category))].map((category) => {
+      const there = places.filter((p) => p.at.category === category);
+      return { at: { ...at, category, line_number: Math.min(...there.map((p) => p.at.line_number)), line_end: Math.max(...there.map((p) => p.at.line_end)) }, stands: there.some((p) => p.stands) };
+    });
   });
 const placesMet = (f: ReportFinding, item: ReportFinding, same: (a: ReportFinding, b: ReportFinding) => boolean): number[] =>
-  placesApart(f).flatMap((p, i) => (placesApart(item).some((q) => (p.stands || q.stands) && same(p.at, q.at)) ? [i] : []));
+  placesApart(f).flatMap((ps, i) => (placesApart(item).some((qs) => ps.some((p) => qs.some((q) => (p.stands || q.stands) && same(p.at, q.at)))) ? [i] : []));
 
 // Whether `item` of `items` is one of the merged findings: the same
 // candidate, the same key, or one defect with exactly one of them when
