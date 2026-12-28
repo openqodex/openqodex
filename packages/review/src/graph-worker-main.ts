@@ -71,7 +71,7 @@ export function runGraphWorker(): void {
           maxFileBytes: payload.graphConfig.maxFileBytes,
           maxHeapMb: payload.graphConfig.maxHeapMb,
           onProgress: (line) => post({ type: "progress", line }),
-          base: { sha: change.baseSha, files: change.files, read: readBaseRpc },
+          base: { sha: change.baseSha, files: change.files, coverage: change.coverage, read: readBaseRpc },
           ...(inventory !== undefined ? { inventory } : {}),
         });
       } catch (error) {

@@ -20,9 +20,9 @@ describe("callers across workspace packages", () => {
     const dir = join(tempDir("oq-graph-self-"), "repo");
     git(root, "clone", "-q", "--no-hardlinks", root, dir);
     // This file checks which callers the graph lists, not how fast it builds.
-    // A fresh clone has no kept facts, so the review parses all of this
-    // repository; on a busy runner that takes longer than the default 10
-    // second budget, and the brief then holds a partial graph that misses
+    // A fresh clone has no kept facts, so the review parses every file it
+    // reads; on a busy runner that takes longer than the default 10
+    // second budget, and the brief then holds a graph cut short that misses
     // callers. The clone's config gives the graph room to finish, committed
     // so the change stays one edit to safe-git.ts.
     const config = join(dir, ".openqodex.yaml");
@@ -40,9 +40,18 @@ describe("callers across workspace packages", () => {
     const r = run("graph-cross-package", dir, ["review", "--agent", "--only", "gitleaks", "--no-install", "--offline"]);
     expect(r.status, r.stderr).toBe(0);
     expect(r.stdout).toContain("## What this change reaches");
-    expect(r.stdout).not.toContain("The graph is partial");
+    // This repository is over the 1,500 files a review reads whole, so the
+    // graph is partial by choice, and for that reason alone: a time limit
+    // would add its own reason to the line, and callers left unread would turn
+    // "the files that name them" into "20 of the 58 files that name them".
+    const partial = r.stdout.split("\n").find((l) => l.startsWith("The graph is partial"));
+    expect(partial).toMatch(/^The graph is partial: the repository has [\d,]+ eligible files, more than the 1,500 a review of a change reads whole, so [\d,]+ were read: the changed files, what they import and the files that name them\. /);
+    // The text search of the files left out finds no `safeGit` in any of them.
+    expect(r.stdout).toMatch(/1 of 1 symbol: none of the [\d,]+ unread files searched contains the symbol's name/);
+    expect(r.stdout).not.toContain("not searched for the symbol's name");
     const callers = r.stdout.split("\n").filter((l) => /^- packages\/(?:cli|review)\/src\/\S+:\d+ in `[^`]+` calls `safeGit` \(1 hop, likely: /.test(l));
     expect(callers.length).toBeGreaterThanOrEqual(5);
+    for (const folder of ["packages/cli/src/", "packages/review/src/"]) expect(callers.some((l) => l.startsWith(`- ${folder}`)), folder).toBe(true);
     for (const line of callers) expect(line).toContain("no tsconfig paths, project reference or active source condition maps @openqodex/core to its source");
   });
 });
