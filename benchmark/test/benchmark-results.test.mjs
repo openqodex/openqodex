@@ -69,7 +69,7 @@ it("rejects a hand-edited README number in Martian or Validation Bench and names
   const path = join(root, "README.md");
   const original = readme(root);
   const lines = original.split("\n");
-  for (const marker of ["OpenQodex 0.32.0 (our run)", "OpenQodex 0.32.0 release candidate"]) {
+  for (const marker of ["| **1** | **OpenQodex 0.32.0** |", "| *Self-run* | **OpenQodex 0.32.0** |"]) {
     const editedLines = [...lines];
     const index = editedLines.findIndex((l) => l.includes(marker) && /\d+\.\d%/.test(l));
     expect(index).toBeGreaterThan(-1);
@@ -362,12 +362,12 @@ it("generates separate Martian 0.32.0 and Validation Bench 0.32.0 RC README tabl
   expect(vbLead).toBe("Validation Bench is Greptile's public benchmark of code review tools.");
   expect(vbLead).not.toMatch(/\b0\.\d+\.\d+\b|v\d|\b\d+ PRs?\b|\bpull requests\b|\babove\b/i);
 
-  // Martian table: 16 tools sorted by bugs caught (#1 OpenQodex 0.32.0 (our run), #2 Copilot, #3 Augment/Cubic, #5 CodeRabbit/Qodo, ..., #16 Graphite).
+  // Martian table: 16 tools sorted by bugs caught (#1 OpenQodex 0.32.0, #2 Copilot, #3 Augment/Cubic, #5 CodeRabbit/Qodo, ..., #16 Graphite).
   const martianBlock = out.split("### [Martian]")[1].split("### [Validation Bench]")[0];
   expect(martianBlock).toContain("not an official Martian ranking");
   const martianRows = martianBlock.split("\n").filter((l) => /^\| (?:\*\*)?\d+(?:\*\*)? \|/.test(l));
   expect(martianRows.length).toBe(16);
-  expect(martianRows[0]).toBe("| **1** | **OpenQodex 0.32.0 (our run)** | **63.7%** | **80.9%** | **23.4%** | **34.2%** | **2026-12-28** |");
+  expect(martianRows[0]).toBe("| **1** | **OpenQodex 0.32.0** | **63.7%** | **80.9%** | **23.4%** | **34.2%** | **2026-12-28** |");
   expect(martianRows[1]).toBe("| 2 | GitHub Copilot v2 | 63.3% | 68.5% | 33.2% | 43.6% | 2026-06-24 |");
   expect(martianRows.map((l) => l.split(" | ")[0].replaceAll("*", ""))).toEqual([
     "| 1", "| 2", "| 3", "| 3", "| 5", "| 5", "| 7", "| 8", "| 9", "| 10", "| 11", "| 12", "| 13", "| 14", "| 15", "| 16",
@@ -384,7 +384,7 @@ it("generates separate Martian 0.32.0 and Validation Bench 0.32.0 RC README tabl
   expect(vbRows.map((l) => l.split(" | ")[0])).toEqual([
     "| 1", "| 2", "| 3", "| *Self-run*", "| 4", "| 5", "| 6", "| 7", "| 8", "| 9", "| 10",
   ]);
-  expect(vbRows[3]).toBe("| *Self-run* | **OpenQodex 0.32.0 release candidate (our run)** | **71.5%** | **60.5%** | **87.3%** | **149** | **1** | **2026-12-27** |");
+  expect(vbRows[3]).toBe("| *Self-run* | **OpenQodex 0.32.0** | **71.5%** | **60.5%** | **87.3%** | **149** | **1** | **2026-12-27** |");
   expect(vbBlock).toContain("Published rows are ranked 1 to 10 on 168 PRs across 3 runs. OpenQodex is our own unranked self-run on 149 PRs (1 run), with different judges.");
   expect(vbBlock).toContain("on the 0.32.0 release candidate (commit 758765c1, not the published release), on 149 PRs (1 run), with Claude Opus 5.6 at medium effort, judged by Claude Opus 5.6 and GPT-6.2 Sol. The benchmark keeps Claude Opus 5.6 results in a separate table because that model may have seen these PRs in training.");
 });
@@ -442,7 +442,31 @@ it("handles a zero-score Validation Bench self-run without NaN and keeps the unp
   const res = run(root);
   expect(res.status, res.stderr).toBe(0);
   const out = readme(root);
-  expect(out).toContain("| *Self-run* | **OpenQodex 0.32.0 release candidate (our run)** | **0.0%** | **0.0%** | **0.0%** | **149** | **1** | **2026-12-27** |");
+  expect(out).toContain("| *Self-run* | **OpenQodex 0.32.0** | **0.0%** | **0.0%** | **0.0%** | **149** | **1** | **2026-12-27** |");
   expect(out).not.toContain("NaN");
   expect(out).toContain("We ran our own row on the 0.32.0 release candidate (not the published release), on 149 PRs (1 run),");
+});
+
+it("derives the short display version from board data and rejects non-semver versions", () => {
+  const root = fixture();
+  const path = join(root, "benchmark/index/validation-bench-board.json");
+  const original = readFileSync(path, "utf8");
+
+  const nextRc = JSON.parse(original);
+  nextRc.selfRun.version = "0.33.1 release candidate";
+  nextRc.provenance.selfRun.version = "0.33.1 release candidate";
+  writeFileSync(path, JSON.stringify(nextRc));
+  const ok = run(root);
+  expect(ok.status, ok.stderr).toBe(0);
+  const out = readme(root);
+  expect(out).toContain("| *Self-run* | **OpenQodex 0.33.1** | **71.5%** |");
+  expect(out).toContain("We ran our own row on the 0.33.1 release candidate (commit 758765c1, not the published release),");
+
+  const badVer = JSON.parse(original);
+  badVer.selfRun.version = "release candidate";
+  badVer.provenance.selfRun.version = "release candidate";
+  writeFileSync(path, JSON.stringify(badVer));
+  const bad = run(root, "--check");
+  expect(bad.status).toBe(1);
+  expect(bad.stderr).toContain("must start with major.minor.patch");
 });

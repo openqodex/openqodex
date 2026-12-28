@@ -74,7 +74,7 @@ Sorted here by bugs caught. Equal figures share a place. These places reflect th
 
 | # | Tool | Bugs caught | High severity | Precision | F1 | Run date |
 |---:|---|---:|---:|---:|---:|---|
-| **1** | **OpenQodex 0.32.0 (our run)** | **63.7%** | **80.9%** | **23.4%** | **34.2%** | **2026-12-28** |
+| **1** | **OpenQodex 0.32.0** | **63.7%** | **80.9%** | **23.4%** | **34.2%** | **2026-12-28** |
 | 2 | GitHub Copilot v2 | 63.3% | 68.5% | 33.2% | 43.6% | 2026-06-24 |
 | 3 | Augment | 60.8% | 68.5% | 49.5% | 54.5% | 2026-01-22 |
 | 3 | Cubic v2 | 60.8% | 64.8% | 56.8% | 58.7% | 2026-03-13 |
@@ -110,7 +110,7 @@ Published rows are ranked 1 to 10 on 168 PRs across 3 runs. OpenQodex is our own
 | 1 | Greptile v6 (Apex) | 82.4% | 83.3% | 81.5% | 168 | 3 | 2026-12-21 |
 | 2 | Greptile v6 (Plus) | 81.3% | 76.2% | 87.1% | 168 | 3 | 2026-12-21 |
 | 3 | Greptile v6 (Base) | 76.3% | 69.8% | 84.1% | 168 | 3 | 2026-12-20 |
-| *Self-run* | **OpenQodex 0.32.0 release candidate (our run)** | **71.5%** | **60.5%** | **87.3%** | **149** | **1** | **2026-12-27** |
+| *Self-run* | **OpenQodex 0.32.0** | **71.5%** | **60.5%** | **87.3%** | **149** | **1** | **2026-12-27** |
 | 4 | Devin Review (Normal) | 69.5% | 54.5% | 95.9% | 168 | 3 | 2026-12-15 |
 | 5 | Greptile v5 (Apex) | 58.2% | 44.8% | 83.2% | 168 | 3 | 2026-12-21 |
 | 6 | Greptile v5 (Plus) | 57.2% | 43.3% | 84.1% | 168 | 3 | 2026-12-21 |

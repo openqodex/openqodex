@@ -191,8 +191,14 @@ function isPct(n) {
   return typeof n === "number" && Number.isFinite(n) && n >= 0 && n <= 100;
 }
 
+function shortDisplayVersion(version, source) {
+  const match = /^\d+\.\d+\.\d+/.exec(String(version ?? "").trim());
+  if (!match) throw new Error(`${source} version (${version}) must start with major.minor.patch`);
+  return match[0];
+}
+
 function martianDisplayName(row) {
-  if (row.ours) return `${row.name} ${row.version} (our run)`;
+  if (row.ours) return `${row.name} ${shortDisplayVersion(row.version, "martian-board.json")}`;
   return row.version ? `${row.name} ${row.version}` : row.name;
 }
 
@@ -454,6 +460,8 @@ function renderValidationBenchSection(index) {
     }
   }
 
+  const selfDisplayVersion = shortDisplayVersion(self.version, "validation-bench-board.json");
+
   // Exact fractions throughout; never compute F1 from rounded intermediate values.
   const selfRecallFrac = self.foundSerious / self.totalSerious;
   const selfPrecisionFrac = (self.matchedComments + self.judgedTruePositives) / self.shownComments;
@@ -500,7 +508,7 @@ function renderValidationBenchSection(index) {
     if (r.ours) {
       return [
         "*Self-run*",
-        `**${r.name} ${r.version} (our run)**`,
+        `**${r.name} ${selfDisplayVersion}**`,
         `**${f1}**`,
         `**${rec}**`,
         `**${prec}**`,
