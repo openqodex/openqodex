@@ -1,5 +1,91 @@
 # openqodex
 
+## 0.32.0
+
+### Minor Changes
+
+- [#670](https://github.com/openqodex/openqodex/pull/670) [`c0f3d2f`](https://github.com/openqodex/openqodex/commit/c0f3d2fafbcac9428795d33d91c38623a8f8e270) Thanks [@siddhant-mohan](https://github.com/siddhant-mohan)! - A staged review now asks whether your change caused each defect, and its output has three parts:
+
+  - A defect the old code already had never blocks a push. `report.json` lists it under `pre_existing`. The verifier must quote the old version of that code, and a script checks the quote. When the verifier cannot tell the cause, the defect is a possible issue.
+  - A defect stays open as a possible issue when the verifier checked only one implementation. The same holds when it says no caller triggers the defect and the code graph cannot list every caller.
+  - Two defects in different files, or more than 5 lines apart, become one only when the verifier names the one edit that fixes both.
+  - The receipt and `report.md` print the findings, then each possible issue with its open question, then one count of style notes and one of older issues. `report.json` and `report.html` keep every note and older issue in full.
+  - `openqodex findings <n>` prints older issues too.
+
+- [#666](https://github.com/openqodex/openqodex/pull/666) [`a49d553`](https://github.com/openqodex/openqodex/commit/a49d55346cee788d67491bcf6ae98c04556bc8d4) Thanks [@siddhant-mohan](https://github.com/siddhant-mohan)! - Review a change to a large repository by the files it is about:
+
+  - In a repository of more than 1,500 source files, the code graph of a change reads the changed files, what they import and the files that name them, at most 1,200 besides the changed ones. Two reviews of one change read the same files, unless a time limit stops one. `openqodex graph build` still reads every file. A review after it does too, as long as the other files stay the same and the time budget is enough to read what it kept.
+  - The files left out are listed as not read, and their text is searched for the changed names, so a warning still names the ones to open.
+  - When the search for those files runs out of time, the files it had found are kept and read first.
+  - A framework plugin for a language the repository does not use no longer runs, and one the time budget stopped no longer adds a line of its own to the brief.
+  - A Rails class in a file that was not read is said to be unread, no longer missing or outside the repository.
+
+- [#637](https://github.com/openqodex/openqodex/pull/637) [`a78c5c2`](https://github.com/openqodex/openqodex/commit/a78c5c2a832e3653b3d3a85b4e66d89cb76522bd) Thanks [@siddhant-mohan](https://github.com/siddhant-mohan)! - Make code graph uncertainty point at specific symbols and state repo-wide limits once:
+
+  - The graph now searches the text of files it did not read, up to 16 MB each, for the names of changed symbols, removed symbols and their direct callers. A warning names the files to open, those with the symbol's own name first.
+  - A symbol that code can use without writing its name keeps its own warning, which says why. Examples are a default export, an interface, a constructor and a Ruby setter.
+  - When a route file was not read, one shared line names it, since a route there can run a handler without writing its name.
+  - Limits shared by many symbols are now listed once, in `unknown.general` of `impact.json`. Each entry in `seeds[].general` is an index into that list. `seeds[].reasons` is shorter, so read both. No `floor` value changes.
+
+- [#670](https://github.com/openqodex/openqodex/pull/670) [`4c06a0a`](https://github.com/openqodex/openqodex/commit/4c06a0a641c30fd3082caec8ae18da9a2034fcc6) Thanks [@siddhant-mohan](https://github.com/siddhant-mohan)! - A staged review now leaves out true remarks that need no action, and reports a repeated mistake once:
+
+  - For each problem it confirms, the verifier says what happens if you ignore it. When nothing breaks, the report leaves the problem out. Examples are a passing test that checks less than its name says, a stale TODO and an unused variable. `verdicts.json` and `ledger.json` still record it, as `no_action`.
+  - This never hides a scanner's finding, a security problem, a critical or major problem, a broken rule from your instruction files, or behaviour your code or docs declare as intended.
+  - A mistake repeated at several places, such as an argument forgotten in four calls, is now one finding, even when each place needs its own edit. It lists every place and has the severity of the worst one. In SARIF the other places are in the result's text, and in the library they are at the end of `problem`.
+  - To find repeats, a review with two or more findings opens one more reviewer session, unless only scanners raised them.
+  - A review interrupted before this update starts again instead of resuming.
+
+- [#670](https://github.com/openqodex/openqodex/pull/670) [`1b90638`](https://github.com/openqodex/openqodex/commit/1b90638e5450f06363bacf124593b32d321e4090) Thanks [@siddhant-mohan](https://github.com/siddhant-mohan)! - In a staged review, a finder now raises every doubt it can tie to a line of code, and a verifier judges it. Before, the finder had to rule out each change it did not raise.
+
+  - When every candidate on a changed range quotes code that is not there, the finder is asked again. If it cannot do better, the review is incomplete for that range.
+  - The report's summary now has one sentence per unit of the change, for up to three units.
+  - The finders of one review start with the same text, and so do its verifiers. A model provider that caches prompts can reuse that text.
+  - A Claude Code reviewer now keeps its prompt cache for 5 minutes. Set `CLAUDE_CODE_PROMPT_CACHE_TTL` to `1h` to keep it for an hour (Claude Code 2.1.242 or later).
+
+- [#670](https://github.com/openqodex/openqodex/pull/670) [`82c4d70`](https://github.com/openqodex/openqodex/commit/82c4d707255aea4e66723c5d45b95889e50847c7) Thanks [@siddhant-mohan](https://github.com/siddhant-mohan)! - A staged review now plans its sessions before it starts, from the size of the change and the facts of the code graph:
+
+  - Source is read in small groups, about 12 KB of diff each, with files that call each other together. Tests, docs and build files are read in groups of their own, and a source group names its changed tests.
+  - The plan aims for about 2 minutes on a small change, 4 to 5 minutes on a medium one and 10 minutes on a large one. To meet that, it reads some files in bigger groups, and the report names them. Code that other code depends on keeps its small groups longest. No changed line is left out to save time, so a change of several hundred files still takes longer.
+  - A verifier session now checks six candidates at a time from anywhere in the change, and a few more when they sit on the same lines. Before, each group of files had its own verifier sessions, so small groups started sessions for one candidate each.
+  - `openqodex review --deep` reads the source a second time for what the first look missed. It takes more time and tokens, and the reviewer's effort stays as you set it. Only a staged review has this second look, so `--deep` stops with an error beside `--stages one-step`, `--agent`, `--finalize` or `--all`.
+  - The review, its missing tests hint and the code graph now share one rule for what a test file is. The code graph also counts files in `e2e` and `__mocks__` folders as tests.
+
+### Patch Changes
+
+- [#655](https://github.com/openqodex/openqodex/pull/655) [`b102055`](https://github.com/openqodex/openqodex/commit/b102055bb805fa0896645cdfb31e84b124bebfa5) Thanks [@siddhant-mohan](https://github.com/siddhant-mohan)! - A large review with Claude Code 2.1.323 or later no longer stops as incomplete when the reviewer reads back its own saved search results or web pages. A review stopped midway now removes those files from Claude Code's folder, unless its `projects` folder is a link ([#645](https://github.com/openqodex/openqodex/issues/645)). Thanks to @cjangrist for finding the cause.
+
+- [#655](https://github.com/openqodex/openqodex/pull/655) [`539aada`](https://github.com/openqodex/openqodex/commit/539aadac817be52dafbeda300d8a69e40019baf0) Thanks [@siddhant-mohan](https://github.com/siddhant-mohan)! - A Codex or Antigravity review now says how many runs it took instead of calling them turns. Only Claude Code reports its model's turns, so the two numbers looked comparable and were not ([#509](https://github.com/openqodex/openqodex/issues/509)). Thanks to @Ishaan3H for the Codex fix.
+
+- [#655](https://github.com/openqodex/openqodex/pull/655) [`56c7413`](https://github.com/openqodex/openqodex/commit/56c7413960859c26276007f3a45c974043b8f690) Thanks [@siddhant-mohan](https://github.com/siddhant-mohan)! - A Trivy or Checkov finding in a file with Windows line ends is put on the changed line that causes it. Before, it could land on another changed line of the same resource.
+
+- [#655](https://github.com/openqodex/openqodex/pull/655) [`b7074d7`](https://github.com/openqodex/openqodex/commit/b7074d77f90c819eb062ed23d12a12e116a30c2e) Thanks [@siddhant-mohan](https://github.com/siddhant-mohan)! - The docs now say what starts a review in the GitHub Action, which commits each push hook looks at, and what the reviewer counts in usage data mean ([#516](https://github.com/openqodex/openqodex/issues/516), [#534](https://github.com/openqodex/openqodex/issues/534), [#218](https://github.com/openqodex/openqodex/issues/218)).
+
+- [#637](https://github.com/openqodex/openqodex/pull/637) [`560eed2`](https://github.com/openqodex/openqodex/commit/560eed2b0412b83e8a3f6c9f58f798e05ce4377d) Thanks [@siddhant-mohan](https://github.com/siddhant-mohan)! - Fix five wrong answers of the code graph:
+
+  - Calls into a TypeScript workspace package are found when its `outDir` and `rootDir` sit in a build config that its `tsconfig.json` references.
+  - A property typed by an interface with a call signature keeps its possible call when it is copied and run with `call` or `apply`.
+  - `openqodex graph references` no longer warns about a file that only imports a type and exports it again.
+  - `openqodex graph references` lists only code that names the type. Go types and Python classes that match it by their methods stay in `implementers`.
+  - A change to only a route's path no longer reports the functions defined inside its handler as removed.
+
+- [#637](https://github.com/openqodex/openqodex/pull/637) [`9518409`](https://github.com/openqodex/openqodex/commit/95184095ab12c3d1692221f58cda4630c534f40a) Thanks [@siddhant-mohan](https://github.com/siddhant-mohan)! - Three code graph fixes:
+
+  - In a file with a syntax error, such as a string left open, a key written on the broken lines no longer reaches the graph's saved records through a list of names, a field or a parameter. A long function name that a broken line only calls stays readable.
+  - Reading `this.field` in a static method with a computed name, such as `static [Symbol.iterator]()`, no longer counts as reading the instance's field.
+  - A deleted function is no longer said to be renamed to a helper inside a route handler that has the same body.
+
+- [#655](https://github.com/openqodex/openqodex/pull/655) [`6eb8592`](https://github.com/openqodex/openqodex/commit/6eb85923181d934d211a7567a9ffcbf951e57a8b) Thanks [@siddhant-mohan](https://github.com/siddhant-mohan)! - Remove the code graph's records in `~/.openqodex/graph/` for repositories that no longer exist. Once a day, a review removes those not written for 30 days.
+
+- [#655](https://github.com/openqodex/openqodex/pull/655) [`46c34f3`](https://github.com/openqodex/openqodex/commit/46c34f3dc830eead7b5de965fec1c1e543ae1e1a) Thanks [@jeevanparajuli856](https://github.com/jeevanparajuli856)! - osv-scanner no longer fails on a repository whose lockfiles together report more than 16 MB. One lockfile that is too big by itself no longer hides the advisories of the others, and the failure names it.
+
+- [#637](https://github.com/openqodex/openqodex/pull/637) [`fd8d2e1`](https://github.com/openqodex/openqodex/commit/fd8d2e103819a24dd22713e891aa1e166574a520) Thanks [@siddhant-mohan](https://github.com/siddhant-mohan)! - The Hono route reader now lists a route on a parameter whose type stands for Hono, such as an alias or an interface, and reports an unknown when it cannot follow the type ([#359](https://github.com/openqodex/openqodex/issues/359)). The Hono and Nest readers no longer read a route's method, path or controllers as certain when a spread in the same object may change them ([#364](https://github.com/openqodex/openqodex/issues/364)).
+
+- [#655](https://github.com/openqodex/openqodex/pull/655) [`e139ed9`](https://github.com/openqodex/openqodex/commit/e139ed91bf5e60d7f0e98d37c2ca7abab3f7eccc) Thanks [@siddhant-mohan](https://github.com/siddhant-mohan)! - The bug report draft of a failed scanner now names the cause instead of "a reason not listed". It says for example that Cargo was not found, that a download failed or that the disk was full, and it still holds no path or repository name ([#356](https://github.com/openqodex/openqodex/issues/356)). Thanks to @Info-Cado for the report.
+
+- [#655](https://github.com/openqodex/openqodex/pull/655) [`9220aef`](https://github.com/openqodex/openqodex/commit/9220aef285a3205a5b1e041550bb51c88aedcee6) Thanks [@siddhant-mohan](https://github.com/siddhant-mohan)! - Thirteen scanners no longer fail on a large repository because their report passes the output limit. They now check the files in smaller groups. They are Semgrep, oxlint, ruff, bandit, rubocop, hadolint, squawk, sqlfluff, shellcheck, actionlint, zizmor, kube-linter and kubeconform. Brakeman and golangci-lint check a whole app or module at once, so they still fail there, and now name the limit as the cause.
+
+- [#670](https://github.com/openqodex/openqodex/pull/670) [`d9ba77d`](https://github.com/openqodex/openqodex/commit/d9ba77d39579fe6283eb822cff9bd85e654a179d) Thanks [@siddhant-mohan](https://github.com/siddhant-mohan)! - An observation whose title quotes a secret the scanners found is no longer listed as a finding, which could block the push. When the finding shown is the one that named the duplicate, the duplicate's `folded_into` in `verdicts.json` now names that finding; it was null. Two candidates in one file with the same title and confidence now each keep their own outcome and their own line in `low_confidence`.
+
 ## 0.31.1
 
 ### Patch Changes
