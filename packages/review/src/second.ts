@@ -279,12 +279,17 @@ function joinSeats(lists: { seat: number; name: string; items: readonly ReportFi
 
 // What each merged item's group joined that its representative alone may not
 // carry: every source, and every place of its items with all its lines, for a
-// note keeps only the first and does not say whether an item stands there.
-const joinedOf = new WeakMap<ReportFinding, { sources: Set<string>; places: Place[] }>();
+// note keeps only the first and does not say whether an item stands there. A
+// place counts too when joining widened the lines that stand up to it, as long
+// as it goes on beyond them; an item that cites a candidate stands with them.
+type Named = Pick<Place, "at" | "stands">;
+const joinedOf = new WeakMap<ReportFinding, { sources: Set<string>; places: Named[] }>();
+const goesBeyond = (at: ReportFinding, f: ReportFinding): boolean => !overlap(at, f) || (at.candidate === null && (at.line_number < f.line_number || at.line_end > f.line_end));
+const placesBeyond = (g: Group): Named[] => g.versions.flatMap(({ item }) => atEachPlace(item).map((at) => ({ at, stands: at === item }))).filter(({ at }) => goesBeyond(at, g.finding));
 const named = (groups: Group[]): ReportFinding[] =>
   groups.map((g) => {
     const f = { ...g.finding, found_by: [...new Set([...g.versions].sort((a, b) => a.seat - b.seat).map((v) => v.name))] };
-    joinedOf.set(f, { sources: new Set(sourcesOf(g)), places: placesOf(g).slice(1) });
+    joinedOf.set(f, { sources: new Set(sourcesOf(g)), places: placesBeyond(g) });
     return f;
   });
 
@@ -296,19 +301,26 @@ const sourcesFit = (a: ReportFinding, b: ReportFinding): boolean => new Set([...
 const shareSeat = (a: ReportFinding, b: ReportFinding): boolean => (a.found_by ?? []).some((n) => (b.found_by ?? []).includes(n));
 
 // The places of `f`, by number, where it is one with `item` by `same`: 0 where
-// it stands, then each one outside its own lines where it names a repeat of its
-// mistake. An item of one of the two stands there, as in joinSeats. Seats may
-// give one candidate different categories, so a repeat is compared in each
-// category it was named in, with the lines it has there.
-const placesApart = (f: ReportFinding): Pick<Place, "at" | "stands">[][] =>
-  atEachPlace(f).filter((at) => at === f || !overlap(at, f)).map((at) => {
-    if (at === f) return [{ at, stands: true }];
-    const places = [{ at, stands: false }, ...(joinedOf.get(f)?.places ?? []).filter((p) => overlap(p.at, at))];
+// it stands, then each one that goes beyond its own lines where it names a
+// repeat of its mistake. An item of one of the two stands there, as in
+// joinSeats. Seats may give one candidate different categories, so a repeat is
+// compared in each category an item named it in, with the lines it has there;
+// the category of `f` says nothing of a repeat that only another item names.
+const placesApart = (f: ReportFinding): Named[][] => {
+  const joined = joinedOf.get(f)?.places ?? [];
+  const repeats = atEachPlace(f).filter((at) => !overlap(at, f));
+  // No note is outside the lines of `f` for one that they were widened up to:
+  // it has the lines of the items there that reach out of them, and no others.
+  for (const { at } of joined) if (overlap(at, f) && !repeats.some((r) => overlap(r, at))) repeats.push(at);
+  return [[{ at: f, stands: true }], ...repeats.map((at) => {
+    const items = joined.filter((p) => overlap(p.at, at) && (!overlap(at, f) || overlap(p.at, f)));
+    const places = items.length > 0 ? items : [{ at, stands: false }];
     return [...new Set(places.map((p) => p.at.category))].map((category) => {
       const there = places.filter((p) => p.at.category === category);
       return { at: { ...at, category, line_number: Math.min(...there.map((p) => p.at.line_number)), line_end: Math.max(...there.map((p) => p.at.line_end)) }, stands: there.some((p) => p.stands) };
     });
-  });
+  })];
+};
 const placesMet = (f: ReportFinding, item: ReportFinding, same: (a: ReportFinding, b: ReportFinding) => boolean): number[] =>
   placesApart(f).flatMap((ps, i) => (placesApart(item).some((qs) => ps.some((p) => qs.some((q) => (p.stands || q.stands) && same(p.at, q.at)))) ? [i] : []));
 

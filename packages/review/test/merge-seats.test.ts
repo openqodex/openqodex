@@ -459,9 +459,12 @@ describe("mergeSeats: the table of findings below the threshold", () => {
   const lines = (line_number: number, line_end: number) => low({ title: `Secret ${line_number} to ${line_end}`, line_number, line_end });
   const repeated = { ...lines(10, 12), notes: ["Also at line 20"] };
   const cited = { ...repeated, candidate: "C1", source: "tok-C1" };
+  const once = { ...cited, notes: [] };
   const A = (hidden: ReportFinding[], over: Partial<Report> = {}, status?: SeatReport["status"]) => seat(1, "A", over, status, hidden);
   const B = (hidden: ReportFinding[], over: Partial<Report> = {}, status?: SeatReport["status"]) => seat(2, "B", over, status, hidden);
   const D = (hidden: ReportFinding[], over: Partial<Report> = {}, status?: SeatReport["status"]) => seat(3, "D", over, status, hidden);
+  const E = (hidden: ReportFinding[], over: Partial<Report> = {}, status?: SeatReport["status"]) => seat(4, "E", over, status, hidden);
+  const widened = [A([], { findings: [repeated] }), B([], { findings: [lines(20, 24)] }), D([], { findings: [lines(10, 20)] })];
 
   const rows: [string, SeatReport[], number, string[]][] = [
     ["25. A hides X, B hides nothing", [A([X]), B([])], 1, []],
@@ -540,6 +543,20 @@ describe("mergeSeats: the table of findings below the threshold", () => {
     ["93. D hides one there in a third category", [A([], { findings: [cited] }), B([], { findings: [{ ...cited, category: "security" }] }), D([{ ...lines(20, 24), category: "performance" }])], 1, []],
     ["94. B's stands there, and D hides one that names it in B's category", [A([], { findings: [cited] }), B([], { findings: [{ ...cited, line_number: 20, line_end: 24, notes: [], category: "security" }] }), D([{ ...lines(40, 42), notes: ["Also at line 22"], category: "security" }])], 0, []],
     ["95. B's stands there, and D hides one that names it in A's category", [A([], { findings: [cited] }), B([], { findings: [{ ...cited, line_number: 20, line_end: 24, notes: [], category: "security" }] }), D([{ ...lines(40, 42), notes: ["Also at line 20"] }])], 1, []],
+    // Only B names the repeat, in its own category: nobody names it in A's.
+    ["96. B alone names the repeat, and D hides one there in A's category", [A([], { findings: [once] }), B([], { findings: [{ ...cited, category: "security" }] }), D([lines(20, 24)])], 1, []],
+    ["97. A and B hide it, B alone names the repeat, and D finds one there in A's category", [A([once]), B([{ ...cited, category: "security" }]), D([], { findings: [lines(20, 24)] })], 1, []],
+    ["98. B alone names the repeat, and D hides one there in B's category", [A([], { findings: [once] }), B([], { findings: [{ ...cited, category: "security" }] }), D([{ ...lines(20, 24), category: "security" }])], 0, []],
+    // D's lines widen A's finding up to the repeat, where B's lines go on.
+    ["99. E hides it on the last of B's lines", [...widened, E([lines(22, 24)])], 0, []],
+    ["100. A, B and D hide it, and E finds it on the last of B's lines", [A([repeated]), B([lines(20, 24)]), D([lines(10, 20)]), E([], { findings: [lines(22, 24)] })], 0, []],
+    ["101. E hides it at both places", [...widened, E([lines(11, 13), lines(22, 24)])], 0, []],
+    ["102. E hides two on the last of B's lines", [...widened, E([lines(21, 22), lines(23, 24)])], 2, []],
+    ["103. E hides another beside B's lines", [...widened, E([lines(25, 26)])], 1, []],
+    ["104. the line A names stays outside the wider finding, and E hides it on the last of B's lines", [A([], { findings: [{ ...repeated, notes: ["Also at line 22"] }] }), B([], { findings: [lines(20, 24)] }), D([], { findings: [lines(10, 20)] }), E([lines(23, 24)])], 0, []],
+    // One candidate's group stands at 22 to 24, where A's lines start earlier, and D's own lines are no part of that place.
+    ["105. A, B and D hide it, and C finds another on the first of D's lines", [A([lines(20, 24)]), B([low({ ...cited, line_number: 22, line_end: 24, notes: [], category: "security" })]), seat(3, "C", { findings: [lines(10, 12)] }), E([low({ ...cited, line_number: 10, line_end: 20, notes: ["Also at line 22"] })])], 1, []],
+    ["106. A and B find one candidate, B on lines that reach A's repeat, and D hides another on the last of them", [A([], { findings: [{ ...cited, notes: ["Also at line 14"] }] }), B([], { findings: [{ ...cited, line_number: 12, line_end: 16, notes: [], category: "security" }] }), D([{ ...lines(15, 16), category: "security" }])], 1, []],
   ];
   it.each(rows)("%s", (_row, seats, count, disagreements) => {
     const m = merge(...seats);
