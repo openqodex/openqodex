@@ -93,7 +93,9 @@ function joinVersions(was: ReportFinding, f: ReportFinding): ReportFinding {
   const left = later ? was : f;
   const named = atEachPlace(kept);
   // Two that cite one candidate are at one place, whatever line each gives it.
-  const more = atEachPlace(left).slice(sameCandidate(kept, left) ? 1 : 0).filter((at) => !named.some((n) => overlap(n, at)));
+  // A place inside a candidate's lines is one of its own (see placesOf).
+  const among = kept.candidate !== null ? named.slice(1) : named;
+  const more = atEachPlace(left).slice(sameCandidate(kept, left) ? 1 : 0).filter((at) => !among.some((n) => overlap(n, at)));
   const beside = new Set(more.filter((at) => at.file_path === kept.file_path).map((at) => at.line_number));
   const elsewhere = new Set(more.filter((at) => at.file_path !== kept.file_path).map((at) => `${at.file_path}:${at.line_number}`));
   return { ...kept, severity, notes: [...kept.notes, ...repeatNotes([...beside], [...elsewhere])] };
