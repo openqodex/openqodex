@@ -279,12 +279,12 @@ function joinSeats(lists: { seat: number; name: string; items: readonly ReportFi
 
 // What each merged item's group joined that its representative alone may not
 // carry: every source, and every place of its items with all its lines, for a
-// note keeps only the first.
-const joinedOf = new WeakMap<ReportFinding, { sources: Set<string>; places: ReportFinding[] }>();
+// note keeps only the first and does not say whether an item stands there.
+const joinedOf = new WeakMap<ReportFinding, { sources: Set<string>; places: Place[] }>();
 const named = (groups: Group[]): ReportFinding[] =>
   groups.map((g) => {
     const f = { ...g.finding, found_by: [...new Set([...g.versions].sort((a, b) => a.seat - b.seat).map((v) => v.name))] };
-    joinedOf.set(f, { sources: new Set(sourcesOf(g)), places: placesOf(g).slice(1).map((p) => p.at) });
+    joinedOf.set(f, { sources: new Set(sourcesOf(g)), places: placesOf(g).slice(1) });
     return f;
   });
 
@@ -297,15 +297,16 @@ const shareSeat = (a: ReportFinding, b: ReportFinding): boolean => (a.found_by ?
 
 // The places of `f`, by number, where it is one with `item` by `same`: 0 where
 // it stands, then each one outside its own lines where it names a repeat of its
-// mistake. One of the two stands there, as in joinSeats.
-const placesApart = (f: ReportFinding): ReportFinding[] =>
+// mistake. An item of one of the two stands there, as in joinSeats.
+const placesApart = (f: ReportFinding): Pick<Place, "at" | "stands">[] =>
   atEachPlace(f).filter((at) => at === f || !overlap(at, f)).map((at) => {
-    if (at === f) return f;
-    const all = [at, ...(joinedOf.get(f)?.places ?? []).filter((p) => overlap(p, at))];
-    return { ...at, line_number: Math.min(...all.map((p) => p.line_number)), line_end: Math.max(...all.map((p) => p.line_end)) };
+    if (at === f) return { at, stands: true };
+    const joined = (joinedOf.get(f)?.places ?? []).filter((p) => overlap(p.at, at));
+    const all = [at, ...joined.map((p) => p.at)];
+    return { at: { ...at, line_number: Math.min(...all.map((p) => p.line_number)), line_end: Math.max(...all.map((p) => p.line_end)) }, stands: joined.some((p) => p.stands) };
   });
 const placesMet = (f: ReportFinding, item: ReportFinding, same: (a: ReportFinding, b: ReportFinding) => boolean): number[] =>
-  placesApart(f).flatMap((at, i) => (placesApart(item).some((on) => (at === f || on === item) && same(at, on)) ? [i] : []));
+  placesApart(f).flatMap((p, i) => (placesApart(item).some((q) => (p.stands || q.stands) && same(p.at, q.at)) ? [i] : []));
 
 // Whether `item` of `items` is one of the merged findings: the same
 // candidate, the same key, or one defect with exactly one of them when

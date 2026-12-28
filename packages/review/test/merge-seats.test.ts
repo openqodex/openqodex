@@ -529,6 +529,10 @@ describe("mergeSeats: the table of findings below the threshold", () => {
     ["85. A and B hide it, and D finds it on the last of those lines", [A([repeated]), B([lines(20, 24)]), D([], { findings: [lines(22, 24)] })], 0, []],
     ["86. a fourth hides it there, and the finding has a note on its neighbour", [A([], { findings: [lines(6, 7)] }), B([], { findings: [repeated] }), D([], { findings: [lines(20, 24)] }), seat(4, "E", {}, "complete", [lines(22, 24)])], 0, []],
     ["87. A hides another between two repeats", [A([lines(30, 31)]), B([], { findings: [{ ...repeated, notes: ["Also at lines 20, 40"] }] })], 1, []],
+    // Each names line 20 as a repeat of a mistake that stands elsewhere.
+    ["88. A and D only name it, and nobody stands there", [A([], { findings: [repeated] }), D([{ ...lines(40, 42), notes: ["Also at line 20"] }])], 1, []],
+    ["89. B stands there with A's, and D hides one that names it", [A([], { findings: [repeated] }), B([], { findings: [lines(20, 24)] }), D([{ ...lines(40, 42), notes: ["Also at line 22"] }])], 0, []],
+    ["90. A and B hide it, B's standing there, and D finds one that names it", [A([repeated]), B([lines(20, 24)]), D([], { findings: [{ ...lines(40, 42), notes: ["Also at line 22"] }] })], 0, []],
   ];
   it.each(rows)("%s", (_row, seats, count, disagreements) => {
     const m = merge(...seats);
