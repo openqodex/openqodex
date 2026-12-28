@@ -4,8 +4,8 @@
 //     staged contracts finder brief, so the reviewer cannot see the drift
 //     without reading the file itself.
 //  2. A doc-only edit or a comment-only edit gets no code context: the
-//     contracts brief neither shows the code the doc names nor asks for an
-//     analysis entry on the comment.
+//     contracts brief neither shows the code the doc names nor asks whether
+//     the comment is still true.
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
@@ -27,7 +27,7 @@ const planted = (listCases(root) as string[]).filter((id) => !readCase(id, root)
 // Two cases have no unchanged stale line to deliver: the false line is the
 // changed line itself. Their contracts brief must show what the plan gives
 // them instead. A doc-only edit gets the code its other flags reach, and a
-// comment-only hunk above a declaration gets the rule that it needs an entry.
+// comment-only hunk above a declaration gets the rule to check it.
 const INSTEAD: Record<string, string[]> = {
   "go-doc-claims-absent-flag": [
     "- `--dry-run`: Print planned file operations without modifying `--dest`.",
@@ -35,11 +35,11 @@ const INSTEAD: Record<string, string[]> = {
   ],
   "py-false-comment-hunk": [
     "+# Pure check: never mutates timestamps and excludes entries at exactly now - window_seconds.",
-    "A comment-only hunk on or directly above a declaration also needs an entry: check that the comment is still true.",
+    "Check that a changed comment on or directly above a declaration is still true.",
   ],
 };
 
-// A model that rules out every hunk, so only the finder briefs are recorded.
+// A model that raises nothing, so only the finder briefs are recorded.
 function recorder(contracts: string[]): ModelReviewer {
   return {
     kind: "model",
@@ -52,7 +52,7 @@ function recorder(contracts: string[]): ModelReviewer {
       if (pass === "all" || pass === "contracts") contracts.push(brief);
       const hunks = [...brief.matchAll(/^### (h\d+) /gm)].map((m) => m[1]!);
       const answer = pass
-        ? { version: "find-2", change_id: changeId, unit: /^Unit: (u\d+)$/m.exec(brief)![1], examined: hunks, analysis: [{ hunks, changed: "Fixture.", could_break: "Fixture.", outcome: "ruled_out", why: "Fixture." }], candidates: [] }
+        ? { version: "find-3", change_id: changeId, unit: /^Unit: (u\d+)$/m.exec(brief)![1], examined: hunks, summary: "Fixture.", candidates: [] }
         : { version: 2, change_id: changeId, summary: "Fixture.", findings: [], dropped: [] };
       return { message: { text: JSON.stringify(answer), toolCalls: [] }, usage: { model: "fixture-model", inputTokens: 100, outputTokens: 50, costUsd: 0.001 } };
     },

@@ -1,12 +1,9 @@
 {
   "version": 1,
-  "runId": "2026-11-28-v0.26.0",
-  "package": "npm openqodex@0.26.0",
-  "integrity": "sha512-814FJjd0J26wRLLIqmAFMT/llohRejkWsZMTFZ8Wq+IPTxRvnitDpM+WSYH+6FC5SenaWfz4SsUH4EbbfLb2zw==",
-  "harness": "7685c86a9fee80d0466926bc63807b292e991dc3",
-  "scoreHash": "2f66193ceeb1795afac0da3bf4099a47a3bce6c29e4959d812c1deb4ce63f6de",
-  "boardHash": "f560dde369311535d2bda06dc16a763a64695cde23ae49dcd7dbc912606504bc",
-  "acceptedAt": "2026-12-07T12:32:11.415Z",
+  "runId": "2026-12-24-966232c-planted-scan-laptop",
+  "commit": "966232cded02392fff583a8c860185716ac94ad3",
+  "scoreHash": "5c18b6c80a52d4ce74150e1c5b3509c1dda2ce29e5f9684798b5a05d8a363a88",
+  "acceptedAt": "2026-12-24T04:42:02.125Z",
   "acceptedBy": "Sid",
   "groups": {
     "aacr|dev|edf0f4863eb81a3004d9319cb4fa8cea7085466c5774b6ad51567aff642585f4|review|laptop|claude|claude-opus-5-5|claude-graph-on|11|dev-laptop": {
@@ -126,6 +123,13 @@
       "commit": "f024e7bf4bcee81622e1ad9b1b161577d7cf4061",
       "scoreHash": "5797c101e80de02178aa092f94e7df7cd5247483fbd76ca505572a13127af4a7",
       "acceptedAt": "2026-11-17T02:13:27.062Z",
+      "acceptedBy": "Sid"
+    },
+    "planted|dev|none|scan|laptop|none|none|scan|3": {
+      "runId": "2026-12-24-966232c-planted-scan-laptop",
+      "commit": "966232cded02392fff583a8c860185716ac94ad3",
+      "scoreHash": "5c18b6c80a52d4ce74150e1c5b3509c1dda2ce29e5f9684798b5a05d8a363a88",
+      "acceptedAt": "2026-12-24T04:42:02.125Z",
       "acceptedBy": "Sid"
     }
   }

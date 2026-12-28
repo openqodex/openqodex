@@ -32,8 +32,9 @@ export default defineConfig({
     // inherits this. The telemetry tests set their own, to a loopback server.
     env: { OPENQODEX_TELEMETRY: "0" },
     // Every temp folder a test makes is removed by its file; the run fails
-    // when one is left (tests/temp-guard.ts).
-    globalSetup: ["tests/temp-guard.ts"],
+    // when one is left (tests/temp-guard.ts). No test reads the Git settings
+    // of the developer who runs it (tests/git-guard.ts).
+    globalSetup: ["tests/temp-guard.ts", "tests/git-guard.ts"],
     // Many tests start the real CLI and git several times; a busy CI runner
     // takes more than the 5 second default for those.
     testTimeout: 30_000,

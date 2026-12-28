@@ -104,7 +104,7 @@ import {
   type Report,
   type ReportFinding,
 } from "@openqodex/core";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { BIN, cli, env, git, globalConfigHook, lockTools, oldGitPath, sandbox, type Sandbox } from "./init-helpers.js";
 import { gateReceipt } from "@openqodex/core";
 import { readHomeReceipt, writeHomeReceipt } from "../src/receipts.js";
@@ -1421,20 +1421,24 @@ describe("Piece B7: older Git (< 2.54.0) Husky and foreign hook marked blocks", 
   it("31. on any Git version, injecting a Git version below 2.54.0 selects the per-repo hook instead of the global config hook", async () => {
     const s = sandbox({ "README.md": "hello\n" });
     const guard = new Guard({ repoRoot: s.repo, gitFolders: await gitDirs(s.repo), roots: [s.oqHome] });
-    const older = await planGitHook(s.repo, emptyRecord(), s.oqHome, false, guard, { gitVersion: [2, 53, 9] });
-    expect(older.configHook).toBe(false);
-    expect(older.path).toBe(join(s.repo, ".git/hooks/pre-push"));
-    expect(older.action.verb).toBe("create");
-
-    // Verify the 2.54.0 boundary selects the global config hook without touching the real ~/.gitconfig.
-    const prevGlobal = process.env.GIT_CONFIG_GLOBAL;
-    process.env.GIT_CONFIG_GLOBAL = join(s.home, ".gitconfig");
+    // planGitHook runs in this process: let its git read the sandbox's global
+    // config only. A core.hooksPath from ~/.gitconfig, the system's config or
+    // a `git -c` above this run would move the hook file.
+    vi.stubEnv("GIT_CONFIG_GLOBAL", join(s.home, ".gitconfig"));
+    vi.stubEnv("GIT_CONFIG_NOSYSTEM", "1");
+    vi.stubEnv("GIT_CONFIG_PARAMETERS", undefined);
+    vi.stubEnv("GIT_CONFIG_COUNT", undefined);
     try {
+      const older = await planGitHook(s.repo, emptyRecord(), s.oqHome, false, guard, { gitVersion: [2, 53, 9] });
+      expect(older.configHook).toBe(false);
+      expect(older.path).toBe(join(s.repo, ".git/hooks/pre-push"));
+      expect(older.action.verb).toBe("create");
+
+      // Verify the 2.54.0 boundary selects the global config hook.
       const newer = await planGitHook(s.repo, emptyRecord(), s.oqHome, false, guard, { gitVersion: [2, 54, 0] });
       expect(newer.configHook).toBe(true);
     } finally {
-      if (prevGlobal === undefined) delete process.env.GIT_CONFIG_GLOBAL;
-      else process.env.GIT_CONFIG_GLOBAL = prevGlobal;
+      vi.unstubAllEnvs();
     }
 
     // Also prove worktree opt-out precedence on any Git version (two worktrees, opposite choices).

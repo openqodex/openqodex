@@ -11,15 +11,15 @@
 //     quoted doc line, carries the declared-design rule.
 //  4. A snapshot doc sentence or code comment explicitly states a non-security
 //     behaviour that matches the code, and the brief does not tell the reviewer
-//     to classify it as tier observation (reason starting `declared design:`).
+//     to call it effect none and tier observation (reason starting `declared
+//     design:`).
 //  5. The declared-design rule does not forbid applying `declared design:` to
 //     category `security`, lets a confirmed security candidate be tier
-//     observation, or fails to keep a contradiction as tier `finding`.
+//     observation, or takes a contradiction for a declared design.
 //  6. Adding the declared-design rule weakens `intentRules` in `brief.ts`, so
 //     author PR or commit text stops saying "It never excuses a finding".
-//  7. A comment-only hunk sitting on or directly above a declaration is skipped
-//     as needing no analysis entry, or blank lines and formatting lose their
-//     exemption.
+//  7. A changed comment sitting on or directly above a declaration is skipped,
+//     so one the code makes false goes unnoticed.
 import { describe, expect, it } from "vitest";
 import { buildReviewerBrief, contextBlocks } from "../src/brief.js";
 import { buildFindBrief, buildVerifyBrief } from "../src/brief-staged.js";
@@ -83,9 +83,9 @@ describe("doc anchor, declared-design and comment-hunk brief rules", () => {
 
     const shared = "A doc or code comment in this snapshot may state the flagged behaviour on purpose. Check the code against it.";
     expect(verify).toContain(shared);
-    expect(verify).toContain("When the code does what it states, confirm with `tier` `observation`. Start `reason` with `declared design:`.");
+    expect(verify).toContain("When the code does what it states, confirm with `effect` `none` and `tier` `observation`. Start `reason` with `declared design:`.");
     expect(verify).toContain("In `reason`, give that line's path and line number, and quote its words exactly.");
-    expect(verify).toContain("When the code contradicts it, the tier is `finding`.");
+    expect(verify).toContain("When the code contradicts it, it is no declared design: choose its `effect` as above.");
     expect(verify).toContain("Never use `declared design:` for category `security`. A confirmed `security` candidate never has `tier` `observation`.");
     // One-step mode has no script to check a quoted doc line, so it carries no declared-design rule.
     for (const text of [oneStepTiered, oneStepPlain]) {
@@ -105,11 +105,9 @@ describe("doc anchor, declared-design and comment-hunk brief rules", () => {
     expect(buildVerifyBrief(stagedArgs({ context: [intent] }), batch).text).toContain("It never excuses a finding");
   });
 
-  it("7. requires an analysis entry for a comment-only hunk on or directly above a declaration while exempting blank lines and formatting", () => {
-    for (const pass of ["local", "contracts"] as const) {
-      const find = buildFindBrief(stagedArgs(), unit, pass).text;
-      expect(find).toContain("A comment-only hunk on or directly above a declaration also needs an entry: check that the comment is still true.");
-      expect(find).toContain("Other comment-only hunks, blank lines, imports and formatting need no entry.");
+  it("7. asks every pass to check a changed comment on or directly above a declaration", () => {
+    for (const pass of ["all", "local", "contracts"] as const) {
+      expect(buildFindBrief(stagedArgs(), unit, pass).text).toContain("Check that a changed comment on or directly above a declaration is still true.");
     }
   });
 });

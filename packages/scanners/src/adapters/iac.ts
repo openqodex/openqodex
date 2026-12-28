@@ -800,7 +800,7 @@ export async function placeByBase(args: {
     if (!headText) return null;
     if (!headLinesCache.has(filePath)) {
       const text = await headText(filePath).catch(() => null);
-      headLinesCache.set(filePath, text === null ? null : text.split("\n"));
+      headLinesCache.set(filePath, text === null ? null : text.split(/\r?\n/));
     }
     return headLinesCache.get(filePath) ?? null;
   };

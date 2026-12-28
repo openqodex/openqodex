@@ -83,9 +83,11 @@
 //     snapshot named in other case ends the review.
 // 35. A read of the output Claude Code saved for this session under its
 //     configuration folder (its tool-results folder) ends the review as a
-//     read outside the snapshot (issue 80); or a read of anything else in
-//     that folder (another session's output, a transcript, the login)
-//     completes.
+//     read outside the snapshot, whether the folder is named by the session
+//     id (issue 80) or by another id, as Claude Code 2.1.323 and later name
+//     it (issue 645), and whether the read was served or refused; or a
+//     served read of another call's saved output completes. The paths one by
+//     one: claude-stream.test.ts, 12 and 13.
 // 36. A round's check errors are lost, so a rejected finding reads as never
 //     raised: rounds.json beside the report lacks a correction round's
 //     errors, the answer they judged or the changed ranges the round
@@ -111,6 +113,11 @@
 //     folder or what starts a program.
 // 44. A reused --report-dir keeps an earlier review's verdicts.json or
 //     rounds.json after a one-step or unavailable run (issue 524).
+// 45. A staged run saves no ledger.json, or one whose events do not add up or
+//     whose candidates are not those of verdicts.json; one that cannot be
+//     written stops the review; a reused --report-dir, inside the repository
+//     too, keeps an earlier run's ledger beside a run that has none; or a
+//     developer's own ledger.json is removed.
 import { stagedFake, stagedAnswer } from "../../review/test/staged-fake.js";
 import { chmodSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
@@ -118,11 +125,13 @@ import { basename, dirname, join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Report } from "@openqodex/core";
+import { validateLedger } from "@openqodex/core";
+import type { LedgerRecord, Report } from "@openqodex/core";
 import { parseFlags } from "../src/flags.js";
 import { DEPTH_ENV, DELIVER_LINES, TIMED_OUT, claudeDriver, classify, deliverRanges, killGroup, redactSnapshot, reviewerEnv, spawnGroup } from "@openqodex/review";
 import type { ReviewerDriver, ReviewerSession, ToolCall, Turn } from "@openqodex/review";
 import { RUN_BRIEF_FILE_RE, RUN_DIGEST_FILE_RE, RUN_DIRS, RUN_FILES, RUN_SEAT_DIR_RE, SEAT_FILES, runReview } from "../src/review-run.js";
+import type { ReviewOptions } from "../src/review-run.js";
 import { run as reviewCommand } from "../src/commands/review.js";
 import { readHomeReceipt } from "../src/receipts.js";
 import { cli, sandbox } from "./init-helpers.js";
@@ -601,10 +610,18 @@ describe("35. the reviewer's own saved tool output", () => {
   // __CONFIG__ and __PROJECT__ (Claude Code's name for the working folder).
   const recorded = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "fixtures/claude-stream-spool.jsonl"), "utf8");
   const session = "6b257666-0130-4ba8-8bbb-292c3c846b2e";
+  const grep = "toolu_01ReGzL1ywcwshVJvEbzxZyr";
+  // The folder id Claude Code 2.1.323 and later use under
+  // --no-session-persistence: no event names it.
+  const otherId = "f0000000-0000-4000-8000-000000000000";
+  // The one read of a run: the folder it names, the call id its file is
+  // named by, and whether Claude Code served it, as it does when its
+  // `projects` folder is a real folder, or refused it, as recorded.
+  type SavedRead = { folder: string; call: string; served: boolean };
   // The model provider stand-in, started by the real driver: answers detect,
   // then replays the recorded run with the answer replaced by a submission
-  // for this brief. `session` is the folder the Read names, as recorded or another.
-  function standIn(readSession: string, served = false): string {
+  // for this brief, its saved file and its Read placed as `read` says.
+  function standIn(read: SavedRead): string {
     const dir = tempDir("oq-spool-bin-");
     const template = submission("`change_id`: `000000000000`");
     writeFileSync(
@@ -620,9 +637,10 @@ describe("35. the reviewer's own saved tool output", () => {
         "const snapshot = realpathSync(process.cwd());",
         "const config = process.env.CLAUDE_CONFIG_DIR;",
         "const project = snapshot.replace(/[^A-Za-z0-9]/g, '-');",
-        `const saved = join(config, 'projects', project, ${JSON.stringify(session)}, 'tool-results');`,
+        `const saved = join(config, 'projects', project, ${JSON.stringify(read.folder)}, 'tool-results');`,
         "mkdirSync(saved, { recursive: true });",
-        "writeFileSync(join(saved, 'toolu_01ReGzL1ywcwshVJvEbzxZyr.txt'), 'line 0 needle\\n');",
+        `const file = join(saved, ${JSON.stringify(`${read.call}.txt`)});`,
+        "writeFileSync(file, 'line 0 needle\\n');",
         "let buf = '';",
         "process.stdin.setEncoding('utf8');",
         "process.stdin.on('data', (chunk) => {",
@@ -634,8 +652,8 @@ describe("35. the reviewer's own saved tool output", () => {
         `  const text = ${JSON.stringify(recorded)}.split('__PROJECT__').join(project).split('__CONFIG__').join(config).split('__SNAPSHOT__').join(snapshot);`,
         "  for (const line of text.split('\\n').filter((l) => l !== '')) {",
         "    const e = JSON.parse(line);",
-        `    if (e.type === 'assistant') for (const c of e.message.content) if (c.type === 'tool_use' && c.input.file_path) c.input.file_path = c.input.file_path.split(${JSON.stringify(session)}).join(${JSON.stringify(readSession)});`,
-        `    if (${served} && e.type === 'user') for (const c of e.message.content) if (c.type === 'tool_result') { delete c.is_error; c.content = 'served output'; }`,
+        "    if (e.type === 'assistant') for (const c of e.message.content) if (c.type === 'tool_use' && c.input.file_path) c.input.file_path = file;",
+        `    if (${read.served} && e.type === 'user') for (const c of e.message.content) if (c.is_error) { delete c.is_error; c.content = '1\\tline 0 needle'; e.tool_use_result = { type: 'text', file: { filePath: file, content: 'line 0 needle', numLines: 1, startLine: 1, totalLines: 1 } }; }`,
         `    if (e.type === 'result') e.result = stagedAnswer(brief, ${JSON.stringify(template)}.split('000000000000').join(id), (file, line) => require('node:fs').readFileSync(join(snapshot, file), 'utf8').split('\\n')[line - 1]);`,
         "    process.stdout.write(JSON.stringify(e) + '\\n');",
         "  }",
@@ -647,59 +665,55 @@ describe("35. the reviewer's own saved tool output", () => {
     chmodSync(join(dir, "claude"), 0o755);
     return dir;
   }
-  function claudeReview(readSession: string, served = false): Promise<number> {
-    vi.stubEnv("PATH", `${standIn(readSession, served)}:${process.env.PATH ?? ""}`);
+  async function claudeReview(read: SavedRead): Promise<{ code: number; completion: Report["completion"] }> {
+    vi.stubEnv("CLAUDE_CONFIG_DIR", tempDir("oq-claude-config-"));
+    vi.stubEnv("PATH", `${standIn(read)}:${process.env.PATH ?? ""}`);
     const { global } = parseFlags(["--cwd", repo(), "--no-color", "--format", "json"], {});
-    return runReview({ flags: global, scope: {}, noGraph: true, only: "sqllint", reviewer: "claude", timeoutMs: 60_000, drivers: [claudeDriver] });
+    const code = await runReview({ flags: global, scope: {}, noGraph: true, only: "sqllint", reviewer: "claude", timeoutMs: 60_000, drivers: [claudeDriver] });
+    return { code, completion: (JSON.parse(out) as Report).completion };
   }
 
-  it("a refused read of another session's output fails the review, while a served read must fail", async () => {
-    const config = tempDir("oq-claude-config-");
-    vi.stubEnv("CLAUDE_CONFIG_DIR", config);
-    const code = await claudeReview(session);
-    const report = JSON.parse(out) as Report;
-    expect(report.completion?.missing).toEqual([]);
-    expect(report.completion?.outside_reads).toEqual([]);
+  it.each([
+    ["in the folder named by the session id, refused", { folder: session, call: grep, served: false }],
+    ["in a folder of another id, served", { folder: otherId, call: grep, served: true }],
+    ["in a folder of another id, refused", { folder: otherId, call: grep, served: false }],
+  ])("a read of the session's own saved output %s keeps the review complete and is not counted as outside", async (_where, read) => {
+    const { code, completion } = await claudeReview(read);
+    expect(completion?.missing).toEqual([]);
+    expect(completion?.outside_reads).toEqual([]);
     expect(code).toBe(0);
+  });
 
-    out = "";
-    expect(await claudeReview("f0000000-0000-4000-8000-000000000000")).toBe(0);
-    const other = JSON.parse(out) as Report;
-    expect(other.completion?.outside_reads).toEqual([expect.stringMatching(/\/f0000000-0000-4000-8000-000000000000\/tool-results\/toolu_01ReGzL1ywcwshVJvEbzxZyr\.txt$/)]);
-
-    expect(other.completion?.status).toBe("complete");
-    expect(other.completion?.refused).toEqual(other.completion?.outside_reads);
-    out = "";
-    expect(await claudeReview("f0000000-0000-4000-8000-000000000000", true)).toBe(2);
-    const served = JSON.parse(out) as Report;
-    expect(served.completion?.missing.join(" ")).toContain("the reviewer read outside the snapshot");
-
-    const snapshot = tempDir("oq-spool-snap-");
-    const own = { configDir: config, sessionId: session };
-    const saved = join(config, "projects", "-x", session);
-    for (const path of [join(saved, "..", `${session}.jsonl`), join(config, ".credentials.json"), `${saved}/tool-results/../../other/tool-results/t.txt`]) {
-      expect(classify(snapshot, readOf(path), own), path).toMatchObject({ inside: false });
-      expect(classify(snapshot, readOf(path), own).own, path).toBeUndefined();
-    }
-    // A listing of the saved output is the agent's own too; one that may reach another session's is not.
-    expect(classify(snapshot, glob(`${saved}/tool-results/*.txt`), own)).toMatchObject({ inside: false, own: true });
-    expect(classify(snapshot, glob(`${config}/projects/*/${session}/tool-results/*.txt`), own).own).toBeUndefined();
+  const foreign = { folder: otherId, call: "toolu_01ForeignForeignForeign" };
+  const foreignFile = expect.stringMatching(new RegExp(`/${otherId}/tool-results/${foreign.call}\\.txt$`));
+  it("a refused read of another call's saved output is listed as refused and does not end the review", async () => {
+    const { code, completion } = await claudeReview({ ...foreign, served: false });
+    expect(completion?.status).toBe("complete");
+    expect(completion?.outside_reads).toEqual([foreignFile]);
+    expect(completion?.refused).toEqual(completion?.outside_reads);
+    expect(code).toBe(0);
+  });
+  it("a served read of another call's saved output makes the review incomplete", async () => {
+    const { code, completion } = await claudeReview({ ...foreign, served: true });
+    expect(completion?.missing.join(" ")).toContain("the reviewer read outside the snapshot");
+    expect(completion?.outside_reads).toEqual([foreignFile]);
+    expect(code).toBe(2);
   });
 });
 
 describe("what leaves the process", () => {
   it("14. the reviewer's environment holds no token of the developer's", () => {
     const env = reviewerEnv({ PATH: "/usr/bin", HOME: "/h", USER: "u", CLAUDE_CONFIG_DIR: "/c", ANTHROPIC_API_KEY: "k", GITHUB_TOKEN: "g", NPM_TOKEN: "n", AWS_SECRET_ACCESS_KEY: "a", OPENAI_API_KEY: "o", CLAUDECODE: "1", CLAUDE_CODE_SESSION_ID: "s" });
-    expect(Object.keys(env).sort()).toEqual(["ANTHROPIC_API_KEY", "CLAUDE_CONFIG_DIR", "HOME", DEPTH_ENV, "PATH", "USER"].sort());
+    expect(Object.keys(env).sort()).toEqual(["ANTHROPIC_API_KEY", "CLAUDE_CODE_PROMPT_CACHE_TTL", "CLAUDE_CONFIG_DIR", "HOME", DEPTH_ENV, "PATH", "USER"].sort());
     expect(reviewerEnv({ CLAUDE_CODE_USE_BEDROCK: "1", AWS_REGION: "r", GITHUB_TOKEN: "g" })).toMatchObject({ CLAUDE_CODE_USE_BEDROCK: "1", AWS_REGION: "r" });
   });
   it("41. on Windows the path, the home folder and what starts a program reach the reviewer, under any case", () => {
     const windows = { Path: "C:\\Windows\\system32;C:\\Program Files\\nodejs", USERPROFILE: "C:\\Users\\u", AppData: "C:\\Users\\u\\AppData\\Roaming", LOCALAPPDATA: "C:\\Users\\u\\AppData\\Local", SystemRoot: "C:\\Windows", PATHEXT: ".COM;.EXE;.CMD", ComSpec: "C:\\Windows\\system32\\cmd.exe", USERNAME: "u", GITHUB_TOKEN: "g" };
     const env = reviewerEnv(windows, "win32");
-    expect(Object.keys(env).sort()).toEqual(["AppData", "ComSpec", DEPTH_ENV, "LOCALAPPDATA", "PATHEXT", "Path", "SystemRoot", "USERPROFILE"].sort());
+    expect(Object.keys(env).sort()).toEqual(["AppData", "CLAUDE_CODE_PROMPT_CACHE_TTL", "ComSpec", DEPTH_ENV, "LOCALAPPDATA", "PATHEXT", "Path", "SystemRoot", "USERPROFILE"].sort());
     expect(env.Path).toBe(windows.Path);
     // Elsewhere a name keeps its case and the Windows variables stay out.
-    expect(Object.keys(reviewerEnv(windows, "linux"))).toEqual([DEPTH_ENV]);
+    expect(Object.keys(reviewerEnv(windows, "linux"))).toEqual(["CLAUDE_CODE_PROMPT_CACHE_TTL", DEPTH_ENV]);
   });
   it("15. every file of the run folder is readable by its owner only", async () => {
     const dir = repo();
@@ -1204,14 +1218,14 @@ describe("the Action's review flags", () => {
     writeFileSync(join(planted, "report.md"), "# PLANTED\n");
     const folder = join(tempDir("oq-report-dir-"), "review");
     expect(await withOptions(dir, fake([good]), { reportDir: folder })).toBe(0);
-    expect(readdirSync(folder).sort()).toEqual(["brief.md", "briefs", "impact.json", "manifest.json", "report.html", "report.json", "report.md", "report.sarif", "reviewer.json", "rounds.json", "scan.json", "submission.json", "trace.json", "units.json", "usage.json", "verdicts.json"]);
+    expect(readdirSync(folder).sort()).toEqual(["brief.md", "briefs", "impact.json", "ledger.json", "manifest.json", "report.html", "report.json", "report.md", "report.sarif", "reviewer.json", "rounds.json", "scan.json", "submission.json", "trace.json", "units.json", "usage.json", "verdicts.json"]);
     const report = JSON.parse(readFileSync(join(folder, "report.json"), "utf8")) as Report;
     expect(report.completion?.status).toBe("complete");
     expect(report).toEqual(JSON.parse(out) as Report);
     expect(readFileSync(join(folder, "report.md"), "utf8")).not.toContain("PLANTED");
     const reviewer = JSON.parse(readFileSync(join(folder, "reviewer.json"), "utf8"));
     expect(reviewer).toMatchObject({ started: true, driver: "claude", version: "9.9.9" });
-    expect(reviewer.sessions.map((s: { role: string }) => s.role)).toEqual(["finder:u1:all", "verifier:u1:1"]);
+    expect(reviewer.sessions.map((s: { role: string }) => s.role)).toEqual(["finder:u1:all", "verifier:1"]);
     for (const f of readdirSync(folder, { recursive: true })) {
       const item = statSync(join(folder, String(f)));
       expect(item.mode & 0o777).toBe(item.isDirectory() ? 0o700 : 0o600);
@@ -1636,6 +1650,94 @@ describe("44. a reused --report-dir", () => {
   });
 });
 
+// ledger.json is read as the story of the report beside it.
+describe("45. the run ledger beside the report", () => {
+  const runInto = (dir: string, reportDir: string, drivers: ReviewerDriver[], more: Pick<ReviewOptions, "stages" | "sideBySide"> = {}): Promise<number> => {
+    const { global } = parseFlags(["--cwd", dir, "--no-color", "--format", "json"], {});
+    return runReview({ flags: global, scope: {}, noGraph: true, only: "sqllint", timeoutMs: 60_000, drivers, reportDir, ...more });
+  };
+  const outside = (): string => join(tempDir("oq-report-dir-"), "review");
+  // Git leaves this folder out, so its files are no part of the change.
+  const inside = (dir: string): string => {
+    writeFileSync(join(dir, ".git/info/exclude"), "reports/\n");
+    return join(dir, "reports");
+  };
+  const expectLedger = (folder: string): void => {
+    const { events } = JSON.parse(readFileSync(join(folder, "ledger.json"), "utf8")) as LedgerRecord;
+    expect(validateLedger(events)).toEqual({ ok: true, errors: [] });
+    const rows = JSON.parse(readFileSync(join(folder, "verdicts.json"), "utf8")) as { id: string }[];
+    expect(rows.length).toBeGreaterThan(0);
+    expect(events.flatMap((e) => (e.at === "placed" ? [e.id] : []))).toEqual(rows.map((row) => row.id));
+  };
+
+  it("a staged run saves a ledger that adds up, for the candidates of verdicts.json, readable by its owner only", async () => {
+    const folder = outside();
+    expect(await runInto(repo(), folder, [fake([good])])).toBe(0);
+    expectLedger(folder);
+    expect(statSync(join(folder, "ledger.json")).mode & 0o777).toBe(0o600);
+  });
+
+  it("a ledger.json that cannot be written is named on stderr and the review goes on", async () => {
+    const folder = outside();
+    mkdirSync(join(folder, "ledger.json"), { recursive: true });
+    expect(await runInto(repo(), folder, [fake([good])])).toBe(0);
+    expect((JSON.parse(readFileSync(join(folder, "report.json"), "utf8")) as Report).completion?.status).toBe("complete");
+    expect(err.match(/could not write ledger\.json/g)).toHaveLength(1);
+  });
+
+  it.each([["outside", outside], ["inside", inside]])("a one-step run into a folder %s the repository leaves no ledger of the staged run before it", async (_where, folderFor) => {
+    const dir = repo();
+    const folder = folderFor(dir);
+    expect(await runInto(dir, folder, [fake([good])])).toBe(0);
+    expect(existsSync(join(folder, "ledger.json"))).toBe(true);
+    expect(await runInto(dir, folder, [fake([good])], { stages: "one-step" })).toBe(0);
+    expect(existsSync(join(folder, "ledger.json"))).toBe(false);
+  });
+
+  it("a one-step run into a folder inside the repository keeps a developer's own ledger.json, even when it has a plan event", async () => {
+    const dir = repo();
+    const folder = inside(dir);
+    mkdirSync(folder);
+    const custom = "{\"events\":[{\"at\":\"plan\",\"note\":\"budget\"}]}\n";
+    writeFileSync(join(folder, "ledger.json"), custom);
+    expect(await runInto(dir, folder, [fake([good])], { stages: "one-step" })).toBe(0);
+    expect(readFileSync(join(folder, "ledger.json"), "utf8")).toBe(custom);
+  });
+
+  it("an unavailable run into an in-repo folder clears an earlier OpenQodex ledger but preserves a developer's own ledger.json", async () => {
+    const dir = repo();
+    const folder = inside(dir);
+    expect(await runInto(dir, folder, [fake([good])])).toBe(0);
+    expectLedger(folder);
+    expect(await runInto(dir, folder, [fake([good], false)])).toBe(2);
+    expect(existsSync(join(folder, "ledger.json"))).toBe(false);
+    const custom = "{\"events\":[{\"at\":\"plan\",\"note\":\"mine\"}]}\n";
+    writeFileSync(join(folder, "ledger.json"), custom);
+    expect(await runInto(dir, folder, [fake([good], false)])).toBe(2);
+    expect(readFileSync(join(folder, "ledger.json"), "utf8")).toBe(custom);
+  });
+
+  it("side by side each seat keeps its own ledger, clears stale OpenQodex ledgers, and preserves a developer's own ledger in an unavailable seat", async () => {
+    const dir = repo();
+    const folder = inside(dir);
+    const codex: ReviewerDriver = { ...fake([good]), name: "codex" };
+    const seats = { sideBySide: [{ tool: "claude" }, { tool: "codex" }] };
+    expect(await runInto(dir, folder, [fake([good])])).toBe(0);
+    expectLedger(folder);
+    expect(await runInto(dir, folder, [fake([good]), codex], seats)).toBe(0);
+    expect(existsSync(join(folder, "ledger.json"))).toBe(false);
+    expectLedger(join(folder, "seats/1-claude"));
+    expectLedger(join(folder, "seats/2-codex"));
+    expect(await runInto(dir, folder, [fake([good], false), codex], seats)).toBe(0);
+    expect(existsSync(join(folder, "seats/1-claude/ledger.json"))).toBe(false);
+    expectLedger(join(folder, "seats/2-codex"));
+    const custom = "{\"events\":[{\"at\":\"plan\",\"note\":\"mine\"}]}\n";
+    writeFileSync(join(folder, "seats/1-claude/ledger.json"), custom);
+    expect(await runInto(dir, folder, [fake([good], false), codex], seats)).toBe(0);
+    expect(readFileSync(join(folder, "seats/1-claude/ledger.json"), "utf8")).toBe(custom);
+  });
+});
+
 describe("37, 38, 39. the review's time cap", () => {
   // These regressions measure the single-pass delivery or deadline.
   beforeEach(() => { singleSession = true; });
@@ -1709,8 +1811,11 @@ describe("37, 38, 39. the review's time cap", () => {
   });
 });
 
-it("40. removes streamed patches after the review ends or the reviewer fails", async () => {
-  for (const failed of [false, true]) {
+describe("40. streamed patches", () => {
+  it.each([
+    ["the review ends", false],
+    ["the reviewer fails", true],
+  ])("are removed after %s", async (_when, failed) => {
     const dir = repo();
     writeFileSync(join(dir, "big.txt"), `${"x".repeat(6299)}\n`.repeat(1000));
     let patches: string[] = [];
@@ -1724,5 +1829,5 @@ it("40. removes streamed patches after the review ends or the reviewer fails", a
     expect(patches.length).toBeGreaterThan(0);
     const root = join(home, "tmp");
     expect(existsSync(root) ? readdirSync(root, { recursive: true }).map(String).filter((p) => p.endsWith(".patch") || p.endsWith("/diff")) : []).toEqual([]);
-  }
+  });
 });

@@ -234,4 +234,27 @@ describe("the framework plugins on a repository with a secret written in many pl
     expect(JSON.stringify(mixed)).not.toContain(S);
     expect(mixed?.defs.map((d) => d.name)).toContain("base64ToArrayBuffer");
   });
+
+  it("scrubs a key from the facts that carry no line, or the line where their definition starts (issue 453)", async () => {
+    const samples: [Parameters<typeof extractFacts>[0], string][] = [
+      ["typescript", `export let ${S} = "abc\n;\nfunction f( {\n`],
+      ["typescript", `export class A {\n  ok = 1;\n  ${S}: Foo = "abc\n  ;\n}\n`],
+      ["typescript", `export function f(\n  a: string,\n  ${S}: Foo = "abc\n  b: Bar,\n) {\n  return a;\n}\n`],
+      ["python", `class A:\n    ok: Foo = 1\n    ${S}: Foo = "abc\n    def m(self):\n        return 1\n`],
+      // The same key in a whole string or a comment elsewhere in the file spares nothing.
+      ["typescript", `const a = "${S}"; // ${S}\nuse("${S}");\nexport class A {\n  ok = 1;\n  ${S}: Foo = "abc\n  ;\n}\n`],
+      ["python", `KEY = "${S}"\nclass A:\n    ok: Foo = 1\n    ${S}: Foo = "abc\n    def m(self):\n        return 1\n`],
+    ];
+    for (const [lang, src] of samples) {
+      const facts = await extractFacts(lang, src);
+      expect(facts?.unread?.length, src).toBeGreaterThan(0);
+      expect(JSON.stringify(facts), src).not.toContain(S);
+    }
+
+    // A name the broken line only calls keeps its definition, also as the default export.
+    const called = await extractFacts("typescript", `export default function base64ToArrayBuffer1() {\n  return 1;\n}\nconst broken = base64ToArrayBuffer1("abc\n`);
+    expect(called?.unread?.length).toBeGreaterThan(0);
+    expect(called?.defs.map((d) => d.name)).toContain("base64ToArrayBuffer1");
+    expect(called?.defaultExport).toBe("base64ToArrayBuffer1");
+  });
 });

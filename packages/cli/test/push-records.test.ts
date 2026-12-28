@@ -58,7 +58,7 @@ import { homeReceiptPath, homeRunPath, readHomeReceipt, readHomeRun } from "../s
 import { runMatches } from "../src/commands/review.js";
 import { DEPTH_ENV } from "@openqodex/review";
 import type { ReviewerDriver, ReviewerSession, Turn } from "@openqodex/review";
-import { cli, sandbox, type Sandbox } from "./init-helpers.js";
+import { cli, gitEnv, sandbox, type Sandbox } from "./init-helpers.js";
 import { removeTempDirs, tempDir } from "../../../tests/temp-dirs.mjs";
 
 afterAll(removeTempDirs);
@@ -109,14 +109,14 @@ function check(command = "git push"): string {
 }
 
 const sh = (...a: string[]) => {
-  const r = spawnSync("git", a, { cwd: s.repo, encoding: "utf8" });
+  const r = spawnSync("git", a, { cwd: s.repo, encoding: "utf8", env: gitEnv() });
   if (r.status !== 0) throw new Error(`git ${a.join(" ")}: ${r.stderr}`);
   return r.stdout.trim();
 };
 // The start commit on a bare remote as the branch's upstream.
 function published(): void {
   const remote = tempDir("oq-remote-");
-  spawnSync("git", ["init", "-q", "--bare", remote]);
+  spawnSync("git", ["init", "-q", "--bare", remote], { env: gitEnv() });
   sh("remote", "add", "origin", remote);
   sh("push", "-q", "-u", "origin", sh("symbolic-ref", "--short", "HEAD"));
 }
@@ -247,7 +247,7 @@ describe("the home record", () => {
 
   it("3. a review of another branch writes no record", async () => {
     const { spawnSync } = await import("node:child_process");
-    const g = (...a: string[]) => spawnSync("git", a, { cwd: s.repo, encoding: "utf8" });
+    const g = (...a: string[]) => spawnSync("git", a, { cwd: s.repo, encoding: "utf8", env: gitEnv() });
     g("checkout", "-q", "-b", "other");
     writeFileSync(join(s.repo, "notes.txt"), "one\n");
     g("add", "-A");
@@ -347,14 +347,14 @@ describe("5. the legacy two-step protocol", () => {
 
 describe("the pushed range", () => {
   const g = (...a: string[]) => {
-    const r = spawnSync("git", a, { cwd: s.repo, encoding: "utf8" });
+    const r = spawnSync("git", a, { cwd: s.repo, encoding: "utf8", env: gitEnv() });
     if (r.status !== 0) throw new Error(`git ${a.join(" ")}: ${r.stderr}`);
     return r.stdout.trim();
   };
   // A bare remote holding main.
   function withRemote(): void {
     const remote = tempDir("oq-remote-");
-    spawnSync("git", ["init", "-q", "--bare", remote]);
+    spawnSync("git", ["init", "-q", "--bare", remote], { env: gitEnv() });
     g("remote", "add", "origin", remote);
     g("push", "-q", "-u", "origin", "main");
   }
@@ -410,7 +410,7 @@ describe("the pushed range", () => {
 
 describe("9, 10. every form of push", () => {
   const g = (...a: string[]) => {
-    const r = spawnSync("git", a, { cwd: s.repo, encoding: "utf8" });
+    const r = spawnSync("git", a, { cwd: s.repo, encoding: "utf8", env: gitEnv() });
     if (r.status !== 0) throw new Error(`git ${a.join(" ")}: ${r.stderr}`);
     return r.stdout.trim();
   };
@@ -418,7 +418,7 @@ describe("9, 10. every form of push", () => {
   // `unreviewed` with a commit no review saw.
   async function setUp(threshold: boolean): Promise<string> {
     const remote = tempDir("oq-remote-");
-    spawnSync("git", ["init", "-q", "--bare", remote]);
+    spawnSync("git", ["init", "-q", "--bare", remote], { env: gitEnv() });
     g("remote", "add", "origin", remote);
     g("push", "-q", "-u", "origin", "main");
     g("checkout", "-q", "-b", "unreviewed");
@@ -543,7 +543,7 @@ describe("9, 10. every form of push", () => {
 // remote has. A repo whose history never validly chose blocking keeps exit 2.
 describe("15. a broken config in the work tree", () => {
   const g = (...a: string[]) => {
-    const r = spawnSync("git", a, { cwd: s.repo, encoding: "utf8" });
+    const r = spawnSync("git", a, { cwd: s.repo, encoding: "utf8", env: gitEnv() });
     if (r.status !== 0) throw new Error(`git ${a.join(" ")}: ${r.stderr}`);
     return r.stdout.trim();
   };
@@ -560,7 +560,7 @@ describe("15. a broken config in the work tree", () => {
     for (const [path, text] of Object.entries(files)) put(path, text);
     commitAll();
     const remote = tempDir("oq-remote-");
-    spawnSync("git", ["init", "-q", "--bare", remote]);
+    spawnSync("git", ["init", "-q", "--bare", remote], { env: gitEnv() });
     g("remote", "add", "origin", remote);
     g("push", "-q", "-u", "origin", "main");
     writeFileSync(join(s.repo, "code.txt"), "never reviewed\n");
@@ -675,11 +675,11 @@ describe("15. a broken config in the work tree", () => {
     g("add", "-A");
     const blob = g("hash-object", "-w", "README.md");
     const lines = Array.from({ length: 40_000 }, (_, i) => `100644 ${blob}\t.openqodex/r${i}.json`).join("\n");
-    const r0 = spawnSync("git", ["update-index", "--index-info"], { cwd: s.repo, input: `${lines}\n`, encoding: "utf8" });
+    const r0 = spawnSync("git", ["update-index", "--index-info"], { cwd: s.repo, input: `${lines}\n`, encoding: "utf8", env: gitEnv() });
     expect(r0.status, r0.stderr).toBe(0);
     g("commit", "-q", "-m", "many");
     const remote = tempDir("oq-remote-");
-    spawnSync("git", ["init", "-q", "--bare", remote]);
+    spawnSync("git", ["init", "-q", "--bare", remote], { env: gitEnv() });
     g("remote", "add", "origin", remote);
     g("push", "-q", "-u", "origin", "main");
     writeFileSync(join(s.repo, "code.txt"), "never reviewed\n");

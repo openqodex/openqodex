@@ -42,14 +42,17 @@
 //     skips the file that raised it and the candidate is never checked.
 // 11. A review incomplete for a cause no file is named for (a second
 //     reviewer the budget refused) still calls every file finished.
-import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+// 12. A finding that stands for a mistake repeated at several places gives
+//     only its own place, so a host never tells the developer of the others.
+//     Or the host is given one of them again as a second reviewer's finding.
+import { chmodSync, cpSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { DEFAULT_CONFIG } from "@openqodex/core";
 import type { ContextItem, Report } from "@openqodex/core";
 import { reviewChange } from "../src/review-change.js";
 import type { AuthorizeRequest, ModelReviewer, ReviewChangeInput, ReviewResult } from "../src/reviewer.js";
-import { recorded } from "./fixture-model.js";
+import { fixtureModel, recorded } from "./fixture-model.js";
 import type { Finding } from "./fixture-model.js";
 import { stagedAnswer } from "./staged-fake.js";
 import { changeRepo, git } from "./repos.js";
@@ -71,13 +74,13 @@ function provider(fail = false, findings: Finding[] = []): ModelReviewer {
         const at = /^- Location: (.+):(\d+)$/m.exec(m[2]!)!;
         fixed.dropped.push({ candidate: m[1], reason: "The function is internal and never exposed.", file_path: at[1], line_number: Number(at[2]) });
       }
-      // The quote a finder cites: the changed line of the demo's subtraction.
-      const quote = (file: string, line: number) => file === "src/math.ts" && line === 2 ? "  return a - b;" : "";
+      // The quote a finder cites: the changed line of the demo's subtraction, or a line of `repo`'s large file or a copy of it.
+      const quote = (file: string, line: number) => file === "src/math.ts" && line === 2 ? "  return a - b;" : file.endsWith("big.ts") ? `export const value${line} = ${line};` : "";
       const digest = /^### (d\d+) /m.exec(brief)?.[1];
       if (digest && brief.startsWith("# OpenQodex review brief: find")) {
         const changeId = /^Change: (\S+)$/m.exec(brief)?.[1] ?? JSON.parse(recorded(brief, findings)).change_id;
         const unit = /^Unit: (u\d+)$/m.exec(brief)?.[1];
-        return { message: { text: JSON.stringify({ version: "find-2", change_id: changeId, unit, examined: [digest], analysis: [{ hunks: [digest], changed: "The JSON records changed.", could_break: "Values can be invalid.", outcome: "ruled_out" as const, why: "No defect here." }], candidates: [] }), toolCalls: [] }, usage: { model: "honesty-fixture", inputTokens: 10, outputTokens: 10 } };
+        return { message: { text: JSON.stringify({ version: "find-3", change_id: changeId, unit, examined: [digest], summary: "The JSON records changed.", candidates: [] }), toolCalls: [] }, usage: { model: "honesty-fixture", inputTokens: 10, outputTokens: 10 } };
       }
       return { message: { text: stagedAnswer(brief, JSON.stringify(fixed), quote), toolCalls: [] }, usage: { model: "honesty-fixture", inputTokens: 10, outputTokens: 10 } };
     },
@@ -94,10 +97,11 @@ function repo(big = 0): { dir: string; base: string; head: string } {
   return { ...r, head: git(r.dir, "rev-parse", "HEAD") };
 }
 
-async function review(r: { dir: string; base: string; head: string }, opts: { model?: ModelReviewer; authorize?: (call: AuthorizeRequest) => boolean; deadlineMs?: number; input?: Partial<ReviewChangeInput> } = {}) {
+async function review(r: { dir: string; base: string; head: string }, opts: { model?: ModelReviewer; second?: ModelReviewer; authorize?: (call: AuthorizeRequest) => boolean; deadlineMs?: number; input?: Partial<ReviewChangeInput> } = {}) {
   return reviewChange({ clonePath: r.dir, mergeBaseSha: r.base, headSha: r.head, config: { ...DEFAULT_CONFIG, stages: true }, ...opts.input }, opts.model ?? provider(), {
     profile: "server", workDir: tempDir("oq-honest-work-"), installRoot: tempDir("oq-honest-tools-"), tools: { web: false, shell: false }, scanners: "preinstalled",
     budget: { deadlineMs: opts.deadlineMs ?? 120_000, authorize: async (call) => opts.authorize?.(call) ?? true },
+    ...(opts.second ? { secondReviewer: opts.second } : {}),
   });
 }
 
@@ -302,9 +306,38 @@ describe("4. every result path is honest", () => {
     expect(incomplete.status).toBe("incomplete");
   });
 
+  it("12. a finding for a repeated mistake names every place in its text, beside its own", async () => {
+    // One missing check at three places, two of them in one file.
+    const r = repo(20);
+    cpSync(join(r.dir, "big.ts"), join(r.dir, "src/big.ts"));
+    git(r.dir, "add", "src/big.ts");
+    git(r.dir, "commit", "-qm", "Add a copy of the large file");
+    const at = (file: string, line: number): Finding => ({ ...SUBTRACTION, file_path: file, line_number: line, title: `Value ${line} unchecked`, problem: "The value leaves the module unchecked.", consequence: "A caller reads a value out of range.", fix: "Check the value before the export." });
+    const inner = provider(false, [at("big.ts", 3), at("big.ts", 17), at("src/big.ts", 8)]);
+    const model: ModelReviewer = { ...inner, async complete(request) {
+      const brief = request.messages.find((m) => m.role === "user")!.text;
+      if (!brief.startsWith("# OpenQodex post-verification reconciliation")) return inner.complete(request);
+      const [lead, ...also] = [...brief.matchAll(/^    "id": "(k\d+)"/gm)].map((m) => m[1]);
+      const groups = [{ lead, also, cause: "No value is checked.", fix: "Check each value." }];
+      return { message: { text: JSON.stringify({ version: "reconcile-2", change_id: /"change_id": "([0-9a-f]{12})"/.exec(brief)![1], groups }), toolCalls: [] }, usage: { model: "honesty-fixture", inputTokens: 10, outputTokens: 10 } };
+    } };
+    const change = { ...r, head: git(r.dir, "rev-parse", "HEAD") };
+    const shown = ["big.ts", 3, "Value 3 unchecked", "The value leaves the module unchecked. (also at line 17, also at src/big.ts:8)"];
+    const result = await review(change, { model });
+    honest(result);
+    expect(result.status, result.reason).toBe("complete");
+    expect(result.findings.map((f) => [f.file, f.lineStart, f.title, f.problem])).toEqual([shown]);
+
+    // A second reviewer that reports two of those places found that one mistake.
+    const second = fixtureModel({ model: "second-model", findings: [{ ...at("big.ts", 17), title: "No range check" }, { ...at("src/big.ts", 8), title: "Exported as it is" }] });
+    const joined = await review(change, { model, second });
+    expect(joined.status, joined.reason).toBe("complete");
+    expect(joined.findings.map((f) => [f.file, f.lineStart, f.title, f.problem, f.foundBy])).toEqual([[...shown, ["honesty-fixture", "second-model"]]]);
+  });
+
   it("refusing only finder:u2* calls returns verified findings, incomplete budget_refused, retryable false, and the missed units", async () => {
     const r = repo();
-    const lines = Array.from({ length: 1200 }, (_, i) => `export const value${i + 1} = ${i + 1};`).join("\n") + "\n";
+    const lines = Array.from({ length: 420 }, (_, i) => `export const value${i + 1} = ${i + 1};`).join("\n") + "\n";
     writeFileSync(join(r.dir, "z1.ts"), lines);
     writeFileSync(join(r.dir, "z2.ts"), lines);
     git(r.dir, "add", "z1.ts", "z2.ts");
@@ -325,8 +358,8 @@ describe("4. every result path is honest", () => {
   it("6. a review whose finders were refused part way names its finished and unfinished files, a file split across two units among the unfinished", async () => {
     const r = repo();
     const lines = (n: number, name: string) => Array.from({ length: n }, (_, i) => `export const ${name}${i + 1} = ${i + 1};`).join("\n") + "\n";
-    writeFileSync(join(r.dir, "late.ts"), lines(1200, "late"));
-    writeFileSync(join(r.dir, "split.ts"), lines(6000, "split"));
+    writeFileSync(join(r.dir, "late.ts"), lines(440, "late"));
+    writeFileSync(join(r.dir, "split.ts"), lines(880, "split"));
     git(r.dir, "add", "late.ts", "split.ts");
     git(r.dir, "commit", "-qm", "Add a file of one unit and a file of two");
     // Each finder brief's unit and the ranges of split.ts it holds.
@@ -338,14 +371,14 @@ describe("4. every result path is honest", () => {
       if (unit) splitRanges.set(unit, [...brief.matchAll(/^### h\d+ split\.ts (\d+)-(\d+)/gm)].map((m) => [Number(m[1]), Number(m[2])]));
       return inner.complete(request);
     } };
-    // The units are db/x.sql, late.ts, split.ts in two parts, then src/math.ts.
-    const result = await review({ ...r, head: git(r.dir, "rev-parse", "HEAD") }, { model, authorize: (call) => !/^finder:u[45]:/.test(call.reviewer) });
+    // The units are db/x.sql, late.ts, then split.ts in two parts, the second with src/math.ts.
+    const result = await review({ ...r, head: git(r.dir, "rev-parse", "HEAD") }, { model, authorize: (call) => !call.reviewer.startsWith("finder:u4:") });
     honest(result);
     expect(result.status).toBe("incomplete");
-    expect(result.incomplete).toMatchObject({ cause: "budget_refused", units: ["u4", "u5"] });
+    expect(result.incomplete).toMatchObject({ cause: "budget_refused", units: ["u4"] });
     // u3 finished and held only the first part of split.ts; u4 held the rest.
     expect(splitRanges.get("u3")!.length).toBeGreaterThan(0);
-    expect(Math.max(...splitRanges.get("u3")!.map(([, end]) => end!))).toBeLessThan(6000);
+    expect(Math.max(...splitRanges.get("u3")!.map(([, end]) => end!))).toBeLessThan(880);
     // The verifier still ran after the refusal: db/x.sql's scanner candidate
     // has its disposition, so the file is finished.
     expect(result.dispositions.map((d) => d.file)).toContain("db/x.sql");
@@ -354,15 +387,15 @@ describe("4. every result path is honest", () => {
   });
 
   it("7. a file whose candidate no verifier ruled on is unfinished, and a sibling whose candidates were all ruled on is finished", async () => {
-    // Pad db/x.sql so db/x.sql (u1, scanner candidate) and src/math.ts
-    // (u2, finder candidate) sit in separate units; failing db/x.sql's
-    // verifier leaves its candidate without a verdict while src/math.ts finishes.
+    // Six scanner candidates on db/x.sql fill a verifier batch, so the finder's
+    // candidate on src/math.ts is in the next. Failing the first leaves db/x.sql
+    // without verdicts while src/math.ts finishes.
     const r = repo();
     const sqlPath = join(r.dir, "db/x.sql");
-    const pad = Array.from({ length: 1500 }, (_, i) => `-- padding line ${i + 1} for unit separation`).join("\n");
-    writeFileSync(sqlPath, `${readFileSync(sqlPath, "utf8")}\n${pad}\n`);
+    const pad = Array.from({ length: 10 }, (_, i) => `-- padding line ${i + 1}`).join("\n");
+    writeFileSync(sqlPath, Array(6).fill(`${readFileSync(sqlPath, "utf8")}\n${pad}\n`).join(""));
     git(r.dir, "add", "db/x.sql");
-    git(r.dir, "commit", "-qm", "Grow db/x.sql into its own unit");
+    git(r.dir, "commit", "-qm", "Repeat the statement six times");
     const inner = provider(false, [SUBTRACTION]);
     const model: ModelReviewer = { ...inner, async complete(request) {
       const brief = request.messages.find((m) => m.role === "user")!.text;
@@ -381,7 +414,7 @@ describe("4. every result path is honest", () => {
 
   it("8. finders that ran out of time part way leave the unit they did not answer unfinished", async () => {
     const r = repo();
-    writeFileSync(join(r.dir, "late.ts"), Array.from({ length: 1200 }, (_, i) => `export const late${i + 1} = ${i + 1};`).join("\n") + "\n");
+    writeFileSync(join(r.dir, "late.ts"), Array.from({ length: 440 }, (_, i) => `export const late${i + 1} = ${i + 1};`).join("\n") + "\n");
     git(r.dir, "add", "late.ts");
     git(r.dir, "commit", "-qm", "Add a file of its own unit");
     // The finders of the unit holding late.ts never answer: the find

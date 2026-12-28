@@ -528,7 +528,8 @@ describe("the net/http plugin on a package of many symbols", () => {
     }
     return files;
   }
-  const build = (repoRoot: string) => () => buildGraph({ repoRoot, store: null, budgetMs: 120_000 });
+  // The parse limit is lifted with the budget: a loaded machine must not leave a large file unread (#470).
+  const build = (repoRoot: string) => () => buildGraph({ repoRoot, store: null, budgetMs: 120_000, maxParseMs: 120_000 });
 
   beforeAll(async () => {
     root = writeRepo("oq-go-many-", many(4));
@@ -582,7 +583,8 @@ describe("the net/http plugin on lists grown past every cap", () => {
     }
     const root = writeRepo("oq-go-lists-", files);
     try {
-      graph = await buildGraph({ repoRoot: root, store: null, budgetMs: 120_000 });
+      // As above, the parse limit is lifted with the budget.
+      graph = await buildGraph({ repoRoot: root, store: null, budgetMs: 120_000, maxParseMs: 120_000 });
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

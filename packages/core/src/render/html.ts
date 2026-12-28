@@ -22,6 +22,7 @@ import {
   disagreementLine,
   disagreementsOf,
   displayCoverage,
+  everyPlace,
   formatDuration,
   formatTokenUsage,
   formatWholeRepoUnopened,
@@ -30,8 +31,10 @@ import {
   notOpenedLabel,
   observationsOmittedLine,
   openFindings,
+  openQuestion,
   orderObservations,
   orderPossible,
+  orderPreExisting,
   outsideGroups,
   reviewModeText,
   ruleLabel,
@@ -40,6 +43,7 @@ import {
   seatsHeading,
   sentToPhrase,
   severityBreakdown,
+  turnsUnit,
   verdictLine,
   wholeRepoCoverageSummary,
 } from "./common.js";
@@ -293,7 +297,7 @@ function reviewerSentence(report: Report): string {
   const parts = [`${r.driver} ${r.version}`];
   if (typeof r.model === "string") parts.push(`model ${r.model}`);
   if (typeof r.effort === "string") parts.push(`effort ${r.effort}`);
-  parts.push(`${fixed((r.duration_ms ?? 0) / 1000, 0)} s`, plural(usage.turns ?? 0, "turn"));
+  parts.push(`${fixed((r.duration_ms ?? 0) / 1000, 0)} s`, plural(usage.turns ?? 0, ...turnsUnit(r.driver)));
   const corrections = correctionRounds(r);
   if (corrections > 0) parts.push(plural(corrections, "correction round"));
   const tokens = formatTokenUsage(usage.input_tokens, usage.output_tokens);
@@ -356,7 +360,7 @@ function cmdBox(cmd: string): string {
 }
 
 function promptText(f: ReportFinding, n: number): string {
-  const lines = [`Finding ${n}: ${f.title} (${f.severity} ${f.category})`, `Where: ${loc(f)}`, `Problem: ${f.problem ?? f.description}`];
+  const lines = [`Finding ${n}: ${f.title} (${f.severity} ${f.category})`, `Where: ${everyPlace(f)}`, `Problem: ${f.problem ?? f.description}`];
   if (f.consequence) lines.push(`Why it matters: ${f.consequence}`);
   if (f.fix) lines.push(`Fix: ${f.fix}`);
   if (f.rule) lines.push(`Rule: ${ruleLabel(f.rule)}`);
@@ -384,7 +388,7 @@ type CodeBudget = {
 function findingCard(
   f: ReportFinding,
   n: number,
-  groupName: "findings" | "observations" | "possible",
+  groupName: "findings" | "observations" | "possible" | "pre-existing",
   open: boolean,
   displayFiles: ReadonlyMap<string, DisplayFile>,
   sameLine: ReadonlyMap<string, number[]>,
@@ -418,10 +422,12 @@ function findingCard(
   const foundBy = (groupName !== "findings" || named) && f.found_by?.length ? ` Found by: ${text(f.found_by.join(", "))}.` : "";
   const side = code || suggested || evidence || twin ? `<div class="side">${code}${suggested}${evidence}${twin}</div>` : "";
   const facts: string[] = [`<div><dt>Problem</dt><dd>${prose(problem)}</dd></div>`];
+  const question = groupName === "possible" ? openQuestion(f) : null;
+  if (question !== null) facts.push(`<div><dt>Open question</dt><dd>${text(question)}</dd></div>`);
   if (f.consequence) facts.push(`<div><dt>Why it matters</dt><dd>${prose(f.consequence)}</dd></div>`);
   if (f.fix) facts.push(`<div class="fix"><dt>Fix</dt><dd>${prose(f.fix)}</dd></div>`);
   if (f.rule) facts.push(`<div><dt>Rule</dt><dd>${text(ruleLabel(f.rule))}</dd></div>`);
-  for (const note of f.notes ?? []) facts.push(`<div><dt>Note</dt><dd>${text(note)}</dd></div>`);
+  for (const note of f.notes ?? []) if (note !== question) facts.push(`<div><dt>Note</dt><dd>${text(note)}</dd></div>`);
 
   return `<details class="f ${sevClass(f.severity)}" id="f${n}" data-sev="${text(f.severity)}" data-file="${text(f.file_path)}" data-group="${groupName}"${open ? " data-rule open" : ""}>
 <summary>${rowCells(f, n)}</summary>
@@ -514,6 +520,7 @@ export function renderHtml(input: HtmlInput): string {
   const listedCount = restList.length;
   const observations = orderObservations(report);
   const possible = orderPossible(report);
+  const older = orderPreExisting(report);
   const outsideChange = report.outside_change ?? [];
   const dropped = report.dropped ?? [];
   const lowConfidence = report.low_confidence ?? [];
@@ -686,8 +693,9 @@ ${ran.length > 0 ? `<span class="names">${ran.map((s) => `<code>${text(s.scanner
 <ul><li><b>${doneSeats}</b> of <b>${report.seats.length}</b> finished</li><li>Side by side review</li></ul></li>`;
   } else if (completion?.contract === "openqodex-review-2" && completion.reviewer) {
     const r = completion.reviewer;
+    const [run, runs] = turnsUnit(r.driver);
     stepReview = `<li class="step"><span class="k">Reviewed</span><span class="v">1 <small>reviewer session</small></span>
-<ul><li><b>${group(r.usage.turns)}</b> ${r.usage.turns === 1 ? "turn" : "turns"}</li><li>${esc(formatDuration(r.duration_ms))} total</li></ul></li>`;
+<ul><li><b>${group(r.usage.turns)}</b> ${r.usage.turns === 1 ? run : runs}</li><li>${esc(formatDuration(r.duration_ms))} total</li></ul></li>`;
   } else if (completion?.contract === "openqodex-model-review-1") {
     const calls = completion.reviewer.calls;
     stepReview = `<li class="step"><span class="k">Reviewed</span><span class="v">1 <small>model reviewer</small></span>
@@ -817,6 +825,7 @@ ${share}
   const findingCards = findings.map((f, i) => findingCard(f, i + 1, "findings", openSet.has(f), displayFiles, sameLine, codeBudget, named));
   const obsCards = observations.map((f, i) => findingCard(f, findings.length + i + 1, "observations", false, displayFiles, sameLine, codeBudget, named));
   const posCards = possible.map((f, i) => findingCard(f, findings.length + observations.length + i + 1, "possible", false, displayFiles, sameLine, codeBudget, named));
+  const olderCards = older.map((f, i) => findingCard(f, findings.length + observations.length + possible.length + i + 1, "pre-existing", false, displayFiles, sameLine, codeBudget, named));
 
   const fileButtons = [...findingsByFile.entries()].sort((a, b) => b[1].length - a[1].length || (a[0] < b[0] ? -1 : 1));
   const maxInFile = fileButtons[0]?.[1].length ?? 1;
@@ -934,6 +943,11 @@ ${listedCount > 0 ? `<div class="list">\n${findingCards.slice(openCount).join("\
     )
     .join("");
   const omittedLine = observationsOmittedLine(report);
+  // Unlike the groups above it, this one says nothing when it is empty.
+  const olderGroup =
+    older.length > 0
+      ? `\n<details class="group" id="pre-existing"><summary><span class="g-title">Pre-existing issues<small>These were there before this change.</small></span><span class="g-n">${older.length}</span></summary><div class="group-body"><div class="list">${olderCards.join("\n")}</div></div></details>`
+      : "";
   const noneGroup = (title: string, small: string) => `<div class="group group-none"><span class="g-title">${title}<small>${small}</small></span><span class="g-n">0</span><span></span></div>`;
 
   const notCounted = `<section class="block" id="not-counted">
@@ -947,9 +961,9 @@ ${
   }
 ${
     possible.length > 0
-      ? `<details class="group" id="possible"><summary><span class="g-title">Possible issues<small>The reviewer was not sure of these.</small></span><span class="g-n">${possible.length}</span></summary><div class="group-body"><div class="list">${posCards.join("\n")}</div></div></details>`
+      ? `<details class="group" id="possible"><summary><span class="g-title">Possible issues<small>Each of these has an open question.</small></span><span class="g-n">${possible.length}</span></summary><div class="group-body"><div class="list">${posCards.join("\n")}</div></div></details>`
       : noneGroup("Possible issues", "Findings the reviewer was not sure of. None in this review.")
-  }
+  }${olderGroup}
 ${
     outsideChange.length > 0
       ? `<details class="group" id="outside"><summary><span class="g-title">Outside the change<small>Results on lines this change did not touch, in ${plural(outFilesCount, "file")}. They were in the tree before this change.</small></span><span class="g-n">${group(outsideChange.length)}</span></summary><div class="group-body"><p>${group(outsideChange.length)} ${outsideChange.length === 1 ? "result" : "results"} from ${text(outScanners.join(", "))}, in ${plural(outGroups.length, allPackages ? "package" : "group")}. Each result is in report.json under <code>outside_change</code>.</p><div class="tablewrap"><table class="t stack"><thead><tr><th>${allPackages ? "Package" : "Rule or package"}</th><th>Highest severity</th><th class="r">${allPackages ? "Advisories" : "Titles"}</th><th class="r">Results</th><th class="r">Files</th></tr></thead><tbody>${outRows}</tbody></table></div></div></details>`
@@ -1116,7 +1130,8 @@ ${
   if (sessions.length > 0) {
     kvItems.push(["Sessions", group(sessions.length)]);
   } else if (completion?.contract === "openqodex-review-2" && completion.reviewer) {
-    kvItems.push(["Turns", group(completion.reviewer.usage.turns)]);
+    const [, runs] = turnsUnit(completion.reviewer.driver);
+    kvItems.push([`${runs.charAt(0).toUpperCase()}${runs.slice(1)}`, group(completion.reviewer.usage.turns)]);
   } else if (completion?.contract === "openqodex-model-review-1") {
     kvItems.push(["Calls", group(completion.reviewer.calls)]);
   }

@@ -58,6 +58,7 @@ import {
   setFragmentSource,
   redactSecrets,
   requiredCandidates,
+  otherPlaces,
   outsideFromScan,
   quoteAlternate,
   safeGit,
@@ -99,6 +100,7 @@ import type {
   ReviewUnit,
   InstructionFile,
   InstructionProvenance,
+  LedgerRecord,
   PhaseClock,
   Report,
   ReportFinding,
@@ -113,6 +115,7 @@ import type {
   SelectedLens,
   SubmissionV2,
   TraceEntry,
+  VerdictRecord,
   WholeRepo,
 } from "@openqodex/core";
 import { PacketCollision, PacketLeak, renderImpactBlock, writePacket } from "@openqodex/graph";
@@ -130,9 +133,11 @@ import type { ModelSession, RetryClassifier, RetryPolicy } from "./model-loop.js
 import { FLOW_BLOCK_BYTES, NEIGHBOURHOOD_BLOCK_BYTES, buildNeighbourhood, citedBlock, contractsBlock, renderFlowBlock, renderNeighbourhoodBlock } from "./neighbourhood.js";
 import type { Neighbourhood } from "./neighbourhood.js";
 import { SURFACE_BLOCK_BYTES, renderSurfaceBlock } from "./surfaces.js";
-import { longestBrief, obligations, partBudget, unitsOf } from "./units.js";
+import { obligations, partBudget } from "./units.js";
+import { planReview } from "./plan.js";
+import type { ReviewPlan } from "./plan.js";
 import { fileProgress, REVIEW_SESSIONS_CONCURRENCY, runStagedReview } from "./stages.js";
-import type { CheckpointReviewer, StagedCheckpoint, VerdictRecord } from "./stages.js";
+import type { CheckpointReviewer, StagedCheckpoint } from "./stages.js";
 import { createSessionPool } from "./session-pool.js";
 import type { SessionPool } from "./session-pool.js";
 import { modelEvidence } from "./evidence.js";
@@ -451,8 +456,10 @@ export type ReviewCoreResult =
       // Staged correction rounds in session order, after the live events.
       rounds?: CorrectionRound[];
       // Staged only: every candidate the verifiers were given, with its
-      // verdict, reason and outcome (stages.ts VerdictRecord).
+      // verdict, reason and outcome (core's VerdictRecord).
       verdicts?: VerdictRecord[];
+      // Staged only: every step of every candidate, in order.
+      ledger?: LedgerRecord;
       context?: NonNullable<RunManifest["context"]>;
       // A staged review no finder or verifier answered: its summary is
       // written, but it gave no answer.
@@ -467,7 +474,8 @@ export type ReviewCoreResult =
   // `second`: the second reviewer's run, when one ran. `context`: the context
   // items as the manifest lists them, when any were given. `neighbourhood`:
   // how the code around the change reached the briefs. `causes`: what the
-  // staged review recorded about each part it could not finish.
+  // staged review recorded about each part it could not finish. `ledger`:
+  // staged only, every step of every candidate, in order.
   // `progress.paths`: the changed files this review was obliged to read
   // (the delta, for a delta review). `progress.unfinished`: those a staged
   // review did not finish (stages.ts fileProgress); null for a single pass,
@@ -485,6 +493,7 @@ export type ReviewCoreResult =
       secrets: string[];
       usage: { calls: CallRecord[]; totals: UsageTotals };
       rounds: CorrectionRound[];
+      ledger?: LedgerRecord;
       second?: SecondRun;
       context?: NonNullable<RunManifest["context"]>;
       // A list's keyed provider reviewed: where the change went. `passed`:
@@ -1150,16 +1159,14 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
     // what units allow. Sites rendered into the cross-file block are omitted
     // from the following neighbourhood block so snippets are never repeated.
     // A block that cannot be rendered is left out.
-    const withCrossFile = (render: (() => { text: string; shown?: ReadonlySet<string> }) | null, files: readonly string[], otherUnitFiles?: ReadonlySet<string>) => {
+    const withCrossFile = (render: () => { text: string; shown?: ReadonlySet<string> }, files: readonly string[], otherUnitFiles?: ReadonlySet<string>) => {
       let block = "";
       let shown: ReadonlySet<string> | undefined;
-      if (render) {
-        try {
-          const rendered = render();
-          block = rendered.text;
-          shown = rendered.shown;
-        } catch { /* The brief keeps the remaining blocks. */ }
-      }
+      try {
+        const rendered = render();
+        block = rendered.text;
+        shown = rendered.shown;
+      } catch { /* The brief keeps the remaining blocks. */ }
       let used = block ? Buffer.byteLength(block, "utf8") : 0;
       const flowCap = Math.min(FLOW_BLOCK_BYTES, NEIGHBOURHOOD_BLOCK_BYTES - used - (used > 0 ? 2 : 0));
       const flow = flowCap > 0 ? flowBlock(files, flowCap, otherUnitFiles) : "";
@@ -1275,10 +1282,11 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
     const runNotes = (): string[] => [...(instructions.notes ?? []), ...intentNotes, ...prepNotes, ...(neighbourhood.partial ? [`Code around the change is partial: ${neighbourhood.partial}`] : [])];
     // A seat: its place, its name, and its own sessions, lines and records.
     // Side by side, a seat's lines carry its name, which a stand-in that
-    // takes the seat changes. The change is cut into parts once for all.
+    // takes the seat changes. The change is cut into parts and planned once
+    // for all.
     let unitsSaid = false;
     let stagedManifestSent = false;
-    let sharedParts: { inventory: ReturnType<typeof obligations>; units: ReturnType<typeof unitsOf> } | null = null;
+    let sharedParts: { inventory: ReturnType<typeof obligations>; plan: ReviewPlan } | null = null;
     const seatState = (seat: number | null, name: string, passed: PassedReviewer[], clockOf: PhaseClock): SeatState => {
       const prefix = () => (seat === null ? "" : `[${state.name}] `);
       const state: SeatState = {
@@ -1437,52 +1445,42 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
         }
         return selected;
       };
-      const changedFiles = new Set(change.files.map((f) => f.path));
       const makeFindBrief = (otherFilesOf: (unit: ReviewUnit) => ReadonlySet<string> | undefined) =>
         (unit: ReviewUnit, pass: import("@openqodex/core").FindPass, prior?: import("@openqodex/core").FindPrior) => {
           const others = otherFilesOf(unit);
           const unitLenses = lensesForUnit(unit.files);
-          const includeContracts = pass === "all" || pass === "contracts" || pass === "deep";
           return {
             ...buildFindBrief({
               ...briefArgs,
               impactBlock: impactBlockFor(unit.files),
               lenses: unitLenses,
-              neighbourhoodBlock: includeContracts
-                ? withCrossFile(() => contractsBlock(neighbourhood, unit.files), unit.files, others)
-                : withCrossFile(null, unit.files, others),
-              ...(includeContracts ? { surfaceBlock: surfaceBlock(unit.files) } : {}),
+              neighbourhoodBlock: withCrossFile(() => contractsBlock(neighbourhood, unit.files), unit.files, others),
+              surfaceBlock: surfaceBlock(unit.files),
             }, unit, pass, prior),
             lenses: unitLenses,
           };
         };
-      // During unit sizing, any changed file outside the candidate unit may
-      // land in another unit, giving an upper bound within the 24 KB budget.
-      const sizingFindBrief = makeFindBrief((unit) => {
-        if (unit.files.length === 0 || unit.files.length >= changedFiles.size) return undefined;
-        const own = new Set(unit.files);
-        const others = new Set<string>();
-        for (const file of changedFiles) if (!own.has(file)) others.add(file);
-        return others.size > 0 ? others : undefined;
-      });
-      // Each part is cut small enough to fit a brief beside the blocks every
-      // finder brief holds (the instructions, the context items, the graph),
-      // the most its own unit's code around the change and surface block can
-      // add, and the most its per-unit lenses can add.
+      // What a finder brief holds besides its unit's hunks: the blocks every
+      // finder brief has (the instructions, the context items, the graph), and
+      // the most the unit's own can add (the code around its files, its
+      // surface block and its lenses). Each part is cut small enough to fit
+      // a brief beside them, and the plan keeps their room free.
       const stageable = mode.staged && !prep.whole && refused === null;
-      const partBytes = stageable ? partBudget(Buffer.byteLength(longestBrief({ id: "u1", files: [], hunks: [], diffBytes: 0 }, sizingFindBrief, true), "utf8") + NEIGHBOURHOOD_BLOCK_BYTES + SURFACE_BLOCK_BYTES + MAX_UNIT_LENSES_BYTES) : undefined;
-      // Side by side, the parts depend on the change only: every seat takes
-      // the first seat's.
+      const sharedBytes = stageable ? Buffer.byteLength(makeFindBrief(() => undefined)({ id: "u1", files: [], hunks: [], diffBytes: 0 }, "all").text, "utf8") : 0;
+      const ownBytes = NEIGHBOURHOOD_BLOCK_BYTES + SURFACE_BLOCK_BYTES + MAX_UNIT_LENSES_BYTES;
+      // Side by side, the parts and the plan depend on the change only: every
+      // seat takes the first seat's. The seats share the sessions that run at once.
       const parts = ctx.seat !== null && sharedParts !== null ? sharedParts : (() => {
-        const inventory = stageable ? obligations(change, fragmentSnapshotText(prep.snapshot.tree), stagedDiffCache(change, p.secrets), partBytes) : [];
+        const inventory = stageable ? obligations(change, fragmentSnapshotText(prep.snapshot.tree), stagedDiffCache(change, p.secrets), partBudget(sharedBytes, ownBytes)) : [];
         // The single pass builds no inventory, but its pages still cut removed
         // lines into fragments. They need the run's one secrets list on record.
         if (inventory.length === 0) setFragmentSource(change, (path, from, to) => snapshotByteLines(prep.snapshot.tree, path, from, to), p.secrets);
-        return { inventory, units: unitsOf(change, inventory, (unit, both) => longestBrief(unit, sizingFindBrief, both)) };
+        const lanes = Math.max(1, Math.floor((inputs.sessionConcurrency ?? REVIEW_SESSIONS_CONCURRENCY) / (set?.length ?? 1)));
+        return { inventory, plan: planReview({ change, hunks: inventory, impact, lanes, deep: config.deep === true, capSeconds: inputs.timeoutMs / 1000, fixedBytes: sharedBytes, ownBytes }) };
       })();
       if (ctx.seat !== null) sharedParts = parts;
       // Each seat works on its own copy: a staged run notes on its parts.
-      const { inventory, units } = ctx.seat !== null ? structuredClone(parts) : parts;
+      const { inventory, plan: { units, coarse } } = ctx.seat !== null ? structuredClone(parts) : parts;
       const findBrief = makeFindBrief((unit) => {
         if (units.length <= 1) return undefined;
         const own = new Set(unit.files);
@@ -1539,8 +1537,8 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
             }
           : undefined;
         const stagedRun = await runStagedReview({
-          snapshotDir: prep.snapshot.tree, change, citationChange: full, scan, config, manifest: stagedManifest, secrets: p.secrets, deadline, now: deps.now, traced, model: model !== null, timedOut: inputs.timedOut, findTimedOut: inputs.findTimedOut, confidenceFloor: inputs.confidenceFloor, instructions: instructions.text, instructionFiles: instructions.files, ...(inputs.sessionConcurrency !== undefined ? { sessionConcurrency: inputs.sessionConcurrency } : {}), ...(acquireSeatSlot ? { acquireSession: acquireSeatSlot } : {}), ...(stagedCheckpoint ? { checkpoint: stagedCheckpoint } : {}), say, stopped: () => stopped || unserved !== null || unchecked !== null,
-          inventory, units, findBrief,
+          snapshotDir: prep.snapshot.tree, change, citationChange: full, scan, config, manifest: stagedManifest, secrets: p.secrets, deadline, now: deps.now, traced, model: model !== null, timedOut: inputs.timedOut, findTimedOut: inputs.findTimedOut, confidenceFloor: inputs.confidenceFloor, instructions: instructions.text, instructionFiles: instructions.files, impact, ...(inputs.sessionConcurrency !== undefined ? { sessionConcurrency: inputs.sessionConcurrency } : {}), ...(acquireSeatSlot ? { acquireSession: acquireSeatSlot } : {}), ...(stagedCheckpoint ? { checkpoint: stagedCheckpoint } : {}), say, stopped: () => stopped || unserved !== null || unchecked !== null,
+          inventory, units, coarse, findBrief,
           onUnits: (units) => ctx.emit({ type: "staged-units", units }),
           // The verifier also gets the code around every changed file its
           // candidates cite, the cited lines of every other file, and the
@@ -1632,7 +1630,7 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
           }
           const calls = [...ctx.earlierCalls, ...stagedRun.usage.calls, ...(second?.evidence.attempts ?? [])];
           const progress = { paths: change.files.map((f) => f.path), unfinished: fileProgress({ paths: change.files.map((f) => f.path), units, finishedUnits: stagedRun.finishedUnits, unread: coverage.unread, unverifiedFiles: stagedRun.unverifiedFiles }).unfinished };
-          return { ended: "model-reviewed", neighbourhood: neighbourhoodStatus(neighbourhood), causes: stagedRun.causes, progress, report, evidence, submission: stagedRun.submission, change: full, scan, secrets: p.secrets, usage: { calls, totals: usageTotals(calls) }, rounds: redactStored(stagedRun.rounds, p.secrets), ...(second ? { second } : {}), ...(context ? { context: context.manifest } : {}), ...keyedResult(ctx, keyed), ...(stagedRun.answered ? {} : { unanswered: true as const }) };
+          return { ended: "model-reviewed", neighbourhood: neighbourhoodStatus(neighbourhood), causes: stagedRun.causes, progress, report, evidence, submission: stagedRun.submission, change: full, scan, secrets: p.secrets, usage: { calls, totals: usageTotals(calls) }, rounds: redactStored(stagedRun.rounds, p.secrets), ledger: redactStored(stagedRun.ledger, p.secrets), ...(second ? { second } : {}), ...(context ? { context: context.manifest } : {}), ...keyedResult(ctx, keyed), ...(stagedRun.answered ? {} : { unanswered: true as const }) };
         }
         const totals = stagedRun.usage.totals;
         const reviewer: ReviewerRecord = {
@@ -1659,7 +1657,7 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
         const completion = redactStored(completionRecord({ change, reviewer, snapshot: { tree: prep.tree, before, after }, candidates: { total: stagedRun.required, disposed: stagedRun.disposed }, ...(stagedRun.isolatedUnchecked ? { isolatedUnchecked: stagedRun.isolatedUnchecked } : {}), coverage, trace: stagedRun.trace, submissionErrors: [], wholeRepo: false, missing: stagedRun.missing, traced, tools, ...(stagedBreached ? { boundary: true } : {}) }), p.secrets);
         report.completion = completion;
         if (completion.status !== "complete") report.verdict = "incomplete";
-        return { ended: "reviewed", report, completion, display: buildDisplay({ change: full, secrets: p.secrets }), submission: stagedRun.submission, trace: redactStored(stagedRun.trace, p.secrets), change: full, secrets: p.secrets, whole: false, target: prep.target ?? null, usage: redactStored(withEarlier(ctx, stagedRun.usage), p.secrets), rounds: redactStored(stagedRun.rounds, p.secrets), verdicts: redactStored(stagedRun.verdicts, p.secrets), ...(context ? { context: context.manifest } : {}), ...(stagedRun.answered ? {} : { unanswered: true as const }) };
+        return { ended: "reviewed", report, completion, display: buildDisplay({ change: full, secrets: p.secrets }), submission: stagedRun.submission, trace: redactStored(stagedRun.trace, p.secrets), change: full, secrets: p.secrets, whole: false, target: prep.target ?? null, usage: redactStored(withEarlier(ctx, stagedRun.usage), p.secrets), rounds: redactStored(stagedRun.rounds, p.secrets), verdicts: redactStored(stagedRun.verdicts, p.secrets), ledger: redactStored(stagedRun.ledger, p.secrets), ...(context ? { context: context.manifest } : {}), ...(stagedRun.answered ? {} : { unanswered: true as const }) };
       }
       let modelTalk: ModelSession | null = null;
       // An agent's usage is recorded round by round as its turns come back;
@@ -2328,7 +2326,7 @@ function resultFindings(findings: Report["findings"], foundBy: string[][]): Resu
     lineStart: f.line_number,
     lineEnd: f.line_end ?? f.line_number,
     title: f.title,
-    problem: f.problem ?? f.description,
+    problem: `${f.problem ?? f.description}${otherPlaces(f)}`,
     consequence: f.consequence ?? "",
     fix: f.fix ?? "",
     suggestedChange: f.suggested_change,
@@ -2345,18 +2343,23 @@ function resultFindings(findings: Report["findings"], foundBy: string[][]): Resu
 
 // What the reviewer did with each scanner candidate, from an answer that
 // passed every check: raised (the finding's file and line) or dropped (the
-// reason and the line that shows why).
-function dispositionsOf(report: Report, submission: unknown, scan: ScanResult, by: Disposition["by"] = "primary"): Disposition[] {
+// reason and the line that shows why). A staged review's submission drops the
+// ones this change is not known to have caused: of those, a possible issue or a
+// note the report shows is raised all the same, and the others are dropped for
+// the reason given there.
+function dispositionsOf(report: Report, submission: unknown, scan: ScanResult, config: Config, by: Disposition["by"] = "primary"): Disposition[] {
   const byId = new Map(scan.candidates.map((c) => [c.id, c]));
-  const out: Disposition[] = [];
-  for (const f of (submission as SubmissionV2).findings ?? []) {
+  const out = new Map<string, Disposition>();
+  const { findings = [], dropped = [] } = submission as Partial<SubmissionV2>;
+  for (const f of [...findings, ...report.possible, ...(report.observations ?? [])]) {
     const c = f.candidate ? byId.get(f.candidate) : undefined;
-    if (c) out.push({ candidate: c.id, token: c.token, file: c.filePath, line: c.lineStart, outcome: "raised", reason: null, cited: { file: f.file_path, line: f.line_number }, by });
+    if (c && !out.has(c.id)) out.set(c.id, { candidate: c.id, token: c.token, file: c.filePath, line: c.lineStart, outcome: "raised", reason: null, cited: { file: f.file_path, line: f.line_number }, by });
   }
-  for (const d of report.dropped) {
-    out.push({ candidate: d.candidate.id, token: d.candidate.token, file: d.candidate.filePath, line: d.candidate.lineStart, outcome: "dropped", reason: d.reason, cited: d.cited ? { file: d.cited.file_path, line: d.cited.line_number } : null, by });
+  const others = requiredCandidates(scan, config).flatMap((c) => dropped.filter((d) => d.candidate === c.id).map((cited) => ({ candidate: c, reason: cited.reason, cited })));
+  for (const { candidate: c, reason, cited } of [...report.dropped, ...others]) {
+    if (!out.has(c.id)) out.set(c.id, { candidate: c.id, token: c.token, file: c.filePath, line: c.lineStart, outcome: "dropped", reason, cited: cited ? { file: cited.file_path, line: cited.line_number } : null, by });
   }
-  return out;
+  return [...out.values()];
 }
 
 // Reviews the change from `input.mergeBaseSha` to `input.headSha` in the
@@ -2593,7 +2596,7 @@ export function closeModelReview(r: Extract<ReviewCoreResult, { ended: "model-re
   // Only an answer that passed every check has dispositions; the empty
   // report of one that did not has no summary.
   const answered = r.report.summary !== null;
-  const dispositions = answered ? dispositionsOf(r.report, r.submission, r.scan) : [];
+  const dispositions = answered ? dispositionsOf(r.report, r.submission, r.scan, opts.config) : [];
   const second = r.second ?? null;
   let completion = modelRecord(r.evidence, { second: second?.evidence ?? null, secrets: r.secrets, change: r.change, ...(r.keyed ? { keyed: { where: r.keyed, ...(r.passed ? { passed: r.passed } : {}) } } : {}) });
   let checked = r.report;
@@ -2606,12 +2609,14 @@ export function closeModelReview(r: Extract<ReviewCoreResult, { ended: "model-re
     // it answered changes the primary's findings, dispositions or verdict.
     const joined = second.report !== null && completion.second?.status === "complete" ? second.report : null;
     if (joined) {
-      const theirs = dispositionsOf(joined, second.submission, r.scan, "second");
+      const theirs = dispositionsOf(joined, second.submission, r.scan, opts.config, "second");
       const merged = mergeFindings({ name: opts.name, findings: r.report.findings }, { name: second.name, findings: joined.findings });
       // A candidate the second reviewer raised or dropped is no longer
       // unchecked, even when the primary never answered.
       const disposed = new Set(theirs.map((d) => d.candidate));
-      checked = { ...r.report, findings: merged.findings, possible: possibleAfterSecond(r.report.possible, merged), not_reviewed: r.report.not_reviewed.filter((c) => !disposed.has(c.id)), ...(answered ? { verdict: verdictFor(opts.config.blockOnSeverity, merged.findings.map((f) => f.severity)) } : {}) };
+      const { pre_existing = [], ...primary } = r.report;
+      const older = possibleAfterSecond(pre_existing, merged);
+      checked = { ...primary, findings: merged.findings, possible: possibleAfterSecond(primary.possible, merged), ...(older.length > 0 ? { pre_existing: older } : {}), not_reviewed: r.report.not_reviewed.filter((c) => !disposed.has(c.id)), ...(answered ? { verdict: verdictFor(opts.config.blockOnSeverity, merged.findings.map((f) => f.severity)) } : {}) };
       foundBy = merged.foundBy;
       if (answered) disagreements = disagreementsOf({ name: opts.name, dispositions }, { name: second.name, dispositions: theirs });
       dispositions.push(...theirs);

@@ -524,17 +524,11 @@ describe("end-to-end surface block delivery in staged and one-step review", () =
           const hunks = [...brief.matchAll(/^### (h\d+) /gm)].map((m) => m[1]!);
           const raise = pass === "all" || pass === "contracts";
           const answer = {
-            version: "find-2",
+            version: "find-3",
             change_id: changeId,
             unit: /^Unit: (u\d+)$/m.exec(brief)![1],
             examined: hunks,
-            analysis: [{
-              hunks,
-              changed: "The CLI flag changed from --old-flag to --new-flag.",
-              could_break: "README.md still documents --old-flag.",
-              outcome: raise ? "candidate" : "ruled_out",
-              ...(raise ? {} : { why: "Local logic is valid." }),
-            }],
+            summary: "The CLI flag changed from --old-flag to --new-flag.",
             candidates: raise ? [{
               severity: "minor",
               category: "bug",
@@ -555,7 +549,7 @@ describe("end-to-end surface block delivery in staged and one-step review", () =
           verifies.push(brief);
           const ids = [...brief.matchAll(/^### (k\d+) \(finder\)\n[\s\S]*?^- Location: src\/cli\.ts:(\d+)$[\s\S]*?^- Title: (.*)$/gm)];
           const answer = {
-            version: "verify-1",
+            version: "verify-2",
             change_id: changeId,
             verdicts: ids.map((m) => ({
               id: m[1],
@@ -573,6 +567,7 @@ describe("end-to-end surface block delivery in staged and one-step review", () =
               fix: "Update README.md line 3 to document --new-flag.",
               suggested_change: null,
               tier: "finding",
+              effect: "wrong_result",
               relied_on: [{ file_path: "README.md", line_number: 3 }],
             })),
           };

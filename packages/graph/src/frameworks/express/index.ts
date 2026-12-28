@@ -21,7 +21,8 @@ import { analyse, PLUGIN, RULE_VERSION } from "./resolve.js";
 // 13: a handler written in place is bound to the definition the language extractor makes for it.
 // 14: a first argument of use that is a string the graph can show is a computed mount path, not middleware; a computed string keeps no text; `process.env["X"]` is read as `process.env.X`.
 // 15: top-level exported path-shaped string constants are kept and resolved across imports.
-export const VERSION = 15;
+// 16: an object with an entry the shared reader does not read (a spread, a computed key) says so.
+export const VERSION = 16;
 
 const app = "express-app";
 

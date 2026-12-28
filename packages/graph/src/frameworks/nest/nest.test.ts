@@ -457,6 +457,60 @@ describe("the Nest plugin on what the second review found", () => {
   }, 60_000);
 });
 
+describe("the Nest plugin on an options object that spreads another (issue 364)", () => {
+  // The language keeps the last write of a key: one written after the spread
+  // wins, one before it may be overwritten, one not written may come from it.
+  const ctl = (deco: string, method = '  @Get()\n  one(): void {}\n') => `import { Controller, Get, RequestMapping, RequestMethod } from "@nestjs/common";\nimport { base } from "./base";\n\n${deco}\nexport class CatsController {\n${method}}\n`;
+  const app = {
+    "src/main.ts": BOOT("AppModule", '  app.setGlobalPrefix("api");\n'),
+    "src/app.module.ts": MODULE(["CatsController"], { CatsController: "./cats.controller" }),
+    "src/base.ts": 'import { RequestMethod } from "@nestjs/common";\n\nexport const base = { path: "base", method: RequestMethod.POST };\n',
+  };
+
+  it("lists a RequestMapping route only when nothing after its path and method may overwrite them, and names every other as unknown (1)", async () => {
+    const put = "method: RequestMethod.PUT";
+    const rows: [string, string | null][] = [
+      [`{ ...base, path: "a", ${put} }`, "PUT /api/cats/a"],
+      [`{ path: "b", ${put}, ...base }`, null],
+      [`{ path: "c", ...base, ${put} }`, null],
+      [`{ ${put}, ...base, path: "d" }`, null],
+      ['{ ...base, path: "e" }', null],
+      [`{ ...base, ${put} }`, null],
+      ["{ ...base }", null],
+      [`{ path: "h", ${put}, [String(base)]: "x" }`, null],
+      // The controls: no spread, with a key left out or written twice.
+      ['{ path: "i" }', "GET /api/cats/i"],
+      [`{ path: "j", ${put}, path: "k" }`, "PUT /api/cats/k"],
+    ];
+    const g = await build({ ...app, "src/cats.controller.ts": ctl('@Controller("cats")', rows.map(([o], i) => `  @RequestMapping(${o})\n  m${i}(): void {}\n`).join("")) });
+    expect(lines(g)).toEqual(rows.flatMap(([, route], i) => (route ? [`${route} CatsController.m${i}`] : [])).sort());
+    const unread = gaps(g).filter((u) => u.cause === "dynamic" && u.affects.includes("handles")).map((u) => u.name);
+    expect(unread).toEqual(rows.flatMap(([, route], i) => (route ? [] : [`CatsController.m${i}`])));
+  }, 60_000);
+
+  it("keeps a controller's path written after a spread, and leaves one written before it with no pattern (1)", async () => {
+    const after = await build({ ...app, "src/cats.controller.ts": ctl('@Controller({ ...base, path: "cats" })') });
+    expect(lines(after)).toEqual(["GET /api/cats CatsController.one"]);
+    // The spread may still set a version, which matters once versioning is on.
+    expect(gaps(after).some((u) => u.site?.file === "src/cats.controller.ts" && u.note.includes("version"))).toBe(true);
+    const before = await build({ ...app, "src/cats.controller.ts": ctl('@Controller({ path: "cats", ...base })') });
+    expect(regs(before).map((r) => r.pattern)).toEqual([null]);
+  }, 120_000);
+
+  it("mounts a module's controllers written after a spread, and never as certain those a later spread may replace (1)", async () => {
+    const module = (meta: string) => `import { Module } from "@nestjs/common";\nimport { CatsController } from "./cats.controller";\nimport { shared } from "./shared";\n\n@Module(${meta})\nexport class AppModule {}\n`;
+    const files = { ...app, "src/cats.controller.ts": ctl('@Controller("cats")'), "src/shared.ts": "export const shared = { controllers: [], imports: [] };\n" };
+    const said = (g: Graph) => gaps(g).filter((u) => u.site?.file === "src/app.module.ts").length;
+    const after = await build({ ...files, "src/app.module.ts": module("{ ...shared, controllers: [CatsController], imports: [] }") });
+    expect(lines(after)).toEqual(["GET /api/cats CatsController.one"]);
+    // Both lists are written after the spread, so it hides nothing.
+    expect(said(after)).toBe(0);
+    const before = await build({ ...files, "src/app.module.ts": module("{ controllers: [CatsController], ...shared }") });
+    expect(regs(before).map((r) => `${r.pattern} ${r.mounted}`)).toEqual(["/cats false"]);
+    expect(said(before)).toBe(1);
+  }, 120_000);
+});
+
 describe("Nest's own path rules", () => {
   it("composes paths exactly as Nest's RoutePathFactory does, with each piece's slashes (1)", () => {
     const p = (o: Partial<Parameters<typeof composePaths>[0]>) => composePaths({ versioning: undefined, version: undefined, module: undefined, ctrl: "/", method: "/", prefix: undefined, exclude: [], requestMethod: "GET", ...o }).map((x) => x.pattern ?? `(${x.partial})`);

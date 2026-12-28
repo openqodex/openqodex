@@ -724,12 +724,12 @@
             "started_at": "<TIMESTAMP>",
             "ended_at": "<TIMESTAMP>",
             "duration_ms": "<DURATION_MS>",
-            "rounds": 7,
+            "rounds": 10,
             "usage": {
-              "turns": 7,
-              "input_tokens": 7000,
-              "output_tokens": 3500,
-              "fresh_input_tokens": 7000,
+              "turns": 10,
+              "input_tokens": 10000,
+              "output_tokens": 5000,
+              "fresh_input_tokens": 10000,
               "cache_read_tokens": 0,
               "cost_usd": null
             },
@@ -748,28 +748,60 @@
                 },
                 "failure": null,
                 "examined": [
-                  "h1",
-                  "h2",
-                  "h3",
-                  "h4",
-                  "h5",
                   "h6",
                   "h7",
                   "h8",
                   "h9",
                   "h10",
-                  "h11",
+                  "h11"
+                ]
+              },
+              {
+                "role": "finder:u2:all",
+                "unit": "u2",
+                "rounds": 1,
+                "usage": {
+                  "turns": 1,
+                  "input_tokens": 1000,
+                  "output_tokens": 500,
+                  "fresh_input_tokens": 1000,
+                  "cache_read_tokens": 0,
+                  "cost_usd": null
+                },
+                "failure": null,
+                "examined": [
+                  "h1",
+                  "h2",
+                  "h3",
+                  "h4",
+                  "h5",
                   "h12",
                   "h13",
-                  "h14",
-                  "h15",
                   "h16",
                   "h17",
                   "h18"
                 ]
               },
               {
-                "role": "verifier:u1:1",
+                "role": "finder:u3:all",
+                "unit": "u3",
+                "rounds": 1,
+                "usage": {
+                  "turns": 1,
+                  "input_tokens": 1000,
+                  "output_tokens": 500,
+                  "fresh_input_tokens": 1000,
+                  "cache_read_tokens": 0,
+                  "cost_usd": null
+                },
+                "failure": null,
+                "examined": [
+                  "h14",
+                  "h15"
+                ]
+              },
+              {
+                "role": "verifier:1",
                 "rounds": 1,
                 "usage": {
                   "turns": 1,
@@ -782,7 +814,7 @@
                 "failure": null
               },
               {
-                "role": "verifier:u1:2",
+                "role": "verifier:2",
                 "rounds": 1,
                 "usage": {
                   "turns": 1,
@@ -795,7 +827,7 @@
                 "failure": null
               },
               {
-                "role": "verifier:u1:3",
+                "role": "verifier:3",
                 "rounds": 1,
                 "usage": {
                   "turns": 1,
@@ -808,7 +840,7 @@
                 "failure": null
               },
               {
-                "role": "verifier:u1:4",
+                "role": "verifier:4",
                 "rounds": 1,
                 "usage": {
                   "turns": 1,
@@ -821,7 +853,20 @@
                 "failure": null
               },
               {
-                "role": "verifier:u1:5",
+                "role": "verifier:5",
+                "rounds": 1,
+                "usage": {
+                  "turns": 1,
+                  "input_tokens": 1000,
+                  "output_tokens": 500,
+                  "fresh_input_tokens": 1000,
+                  "cache_read_tokens": 0,
+                  "cost_usd": null
+                },
+                "failure": null
+              },
+              {
+                "role": "verifier:6",
                 "rounds": 1,
                 "usage": {
                   "turns": 1,
@@ -851,8 +896,8 @@
           "snapshot": {
             "change_id": "597352237e5136f4462a792835c483d3224a4216fa84bbfbf2a9761a490605de",
             "tree": "11339ee807cdbc609722e28dfd2775cb599efe97",
-            "before": "d7671c3b2aa99a1abceb0a079ee5573072107249bf8475d736d4edda65c75edb",
-            "after": "d7671c3b2aa99a1abceb0a079ee5573072107249bf8475d736d4edda65c75edb"
+            "before": "6705de64c16a5c7c53a4d248a15f80450e513a70bea0bb3f70fe0c3485aeebcf",
+            "after": "6705de64c16a5c7c53a4d248a15f80450e513a70bea0bb3f70fe0c3485aeebcf"
           },
           "candidates": {
             "total": 22,

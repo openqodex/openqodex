@@ -64,7 +64,7 @@
 //    flag, and binds those fields into scoreHash and accepted.json.
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { benchRoot } from "./cases.mjs";
 import { ISSUE_METRICS } from "./interval.mjs";
 import { NPM_PACKAGE_LABEL, PACKAGE_NAME, SHA512_SRI, VERSION, npmPackageLabel } from "./package.mjs";
@@ -154,11 +154,40 @@ export function listEntries(runs = runsRoot) {
     .map((f) => ({ file: f, entry: JSON.parse(readFileSync(join(runs, f), "utf8")) }));
 }
 
+const entryText = (entry) => `${JSON.stringify(entry, null, 2)}\n`;
+
+// Why writing this entry would break a comparison record beside the runs
+// folder (comparisons/<release>.json): a record pins each attached entry by
+// the sha256 of its file, so any other bytes stop it validating, signed or
+// not. One line per record; empty when none pins the run to other bytes.
+export function pinProblems(entry, runs = runsRoot) {
+  const folder = join(dirname(runs), "comparisons");
+  if (!existsSync(folder)) return [];
+  const out = [];
+  for (const file of readdirSync(folder).filter((f) => f.endsWith(".json")).sort(byBytes)) {
+    let record;
+    try {
+      record = JSON.parse(readFileSync(join(folder, file), "utf8"));
+    } catch (error) {
+      out.push(`the comparison record ${join(folder, file)} is not JSON (${error.message}), so what it pins cannot be read`);
+      continue;
+    }
+    const { runs: pins = [], acceptance } = record;
+    const pin = pins.find((r) => r.runId === entry.runId);
+    if (!pin || pin.sha256 === sha256(entryText(entry))) continue;
+    const signed = acceptance?.person ? `signed by ${acceptance.person} on ${acceptance.date}` : "not signed yet";
+    out.push(`the comparison record ${join(folder, file)} (${signed}) pins ${entry.runId}'s entry as it stands, and this would change the entry. Accept a run and refresh its boards before you attach it. To change it now, take the run out of the record's runs, change the entry, commit it, attach the run again and have the record signed`);
+  }
+  return out;
+}
+
 export function writeEntry(entry, runs = runsRoot) {
   const problems = entryProblems(entry);
   if (problems.length > 0) throw new Error(`the index entry for ${entry.runId} is not sound:\n${problems.join("\n")}`);
+  const pinned = pinProblems(entry, runs);
+  if (pinned.length > 0) throw new Error(`refused: ${pinned.join("\n")}`);
   mkdirSync(runs, { recursive: true });
-  writeFileSync(entryPath(entry.runId, runs), `${JSON.stringify(entry, null, 2)}\n`);
+  writeFileSync(entryPath(entry.runId, runs), entryText(entry));
   return entryPath(entry.runId, runs);
 }
 
@@ -350,8 +379,9 @@ export function buildEntry({ runId, manifest, resumes, score, asset, privateList
     // Only when the OpenQodex reviewer got the case's title and body
     // (--intent on), so an entry without it keeps its group and hash.
     ...(manifest.review?.intent === "on" ? { intent: "on" } : {}),
-    // Only when the run named a review mode (--stages), likewise.
+    // Only when the run named a review mode (--stages) or effort (--reviewer-effort), likewise.
     ...(manifest.review?.stages ? { stages: manifest.review.stages } : {}),
+    ...(manifest.review?.effort ? { effort: manifest.review.effort } : {}),
     caseSetHash: v3 ? score.caseSetHash : (manifest.caseSetHash ?? null),
     caseIds,
     rulesVersion: v3 ? score.rules.version : (manifest.rulesVersion ?? null),
@@ -474,6 +504,7 @@ export function entryProblems(e) {
   need(isInt(e.repeat, 1), "repeat must be a whole number of at least 1");
   need(e.intent === undefined || e.intent === "on", "intent must be \"on\" or left out (off)");
   need(e.stages === undefined || ["one-step", "staged", "auto"].includes(e.stages), "stages must be one-step, staged, auto or left out");
+  need(e.effort === undefined || ["low", "medium", "high", "xhigh", "max"].includes(e.effort), "effort must be low, medium, high, xhigh, max or left out");
   need(e.caseIds === null || (Array.isArray(e.caseIds) && e.caseIds.every((id) => /^[a-z]+\/[^@]+@[0-9a-f]{8}$/.test(id))), "caseIds must be <suite>/<name>@<hash8> ids, or null when the run did not record its case hashes");
   need(e.ended && "how" in e.ended && "why" in e.ended, "ended must say how the run ended");
   need(e.scores && typeof e.scores === "object" && Object.keys(e.scores).length > 0, "scores must hold each configuration's headline numbers");
@@ -547,8 +578,8 @@ export function entryProblems(e) {
 // Each group key names the run the trend compares that group's newer runs
 // against. The top level names the run accepted last, of either mode. The
 // reviewer loop's base is the commit of the review run accepted last, which
-// loop/propose.mjs reads from the review groups, so a scanner-only accept
-// never moves it.
+// loop/propose.mjs reads from the review groups of our own reviewers, so a
+// scanner-only or a control accept never moves it.
 export const ACCEPTED_VERSION = 1;
 export const acceptedPath = (index = indexRoot) => join(index, "accepted.json");
 
@@ -562,14 +593,15 @@ const reviewerOf = (config) => config.replace(/-graph-(on|off)$/, "");
 // entry, and "legacy" for the rules of a run its own scorer scored. A run
 // whose OpenQodex reviewer got the case's title and body ends its key with
 // "intent-on", so it is never compared with a run that did not. A run made
-// with --stages ends it with "stages-<mode>" in the same way.
+// with --stages ends it with "stages-<mode>" in the same way, and a run made
+// with --reviewer-effort ends it with "effort-<level>".
 export function groupKeys(e) {
   return e.configs.map((config) => {
     const scan = e.mode === "scan";
     const reviewer = scan ? "none" : reviewerOf(config);
     const model = scan ? "none" : (e.reviewers?.[reviewer]?.model ?? "unknown");
     // A subset ends the key only when the run named one (failure 11).
-    const key = [e.suite, e.split, e.splitHash ?? "none", e.mode, e.path, reviewer, model, config, e.rulesVersion ?? "legacy", ...(e.subset ? [e.subset] : []), ...(e.purpose ? [e.purpose] : []), ...(e.intent === "on" ? ["intent-on"] : []), ...(e.stages ? [`stages-${e.stages}`] : [])].join("|");
+    const key = [e.suite, e.split, e.splitHash ?? "none", e.mode, e.path, reviewer, model, config, e.rulesVersion ?? "legacy", ...(e.subset ? [e.subset] : []), ...(e.purpose ? [e.purpose] : []), ...(e.intent === "on" ? ["intent-on"] : []), ...(e.stages ? [`stages-${e.stages}`] : []), ...(e.effort ? [`effort-${e.effort}`] : [])].join("|");
     return { key, config, reviewer, model };
   });
 }
@@ -580,7 +612,7 @@ export function groupKeys(e) {
 // Marking the entry accepted does not change it.
 export function scoreHash(e) {
   const pick = (k) => e[k] ?? null;
-  const base = { runId: pick("runId"), commit: e.build?.commit ?? null, rulesVersion: pick("rulesVersion"), rulesHash: pick("rulesHash"), decisionsHash: pick("decisionsHash"), caseSetHash: pick("caseSetHash"), caseIds: pick("caseIds"), scores: pick("scores"), perCase: pick("perCase"), perBug: pick("perBug"), intervals: pick("intervals"), ...(e.intent === "on" ? { intent: "on" } : {}), ...(e.stages ? { stages: e.stages } : {}) };
+  const base = { runId: pick("runId"), commit: e.build?.commit ?? null, rulesVersion: pick("rulesVersion"), rulesHash: pick("rulesHash"), decisionsHash: pick("decisionsHash"), caseSetHash: pick("caseSetHash"), caseIds: pick("caseIds"), scores: pick("scores"), perCase: pick("perCase"), perBug: pick("perBug"), intervals: pick("intervals"), ...(e.intent === "on" ? { intent: "on" } : {}), ...(e.stages ? { stages: e.stages } : {}), ...(e.effort ? { effort: e.effort } : {}) };
   if (isPackageBuild(e.build)) {
     return sha256(canonical({
       ...base,

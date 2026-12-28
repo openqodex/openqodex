@@ -69,8 +69,10 @@ export type Arg =
   | { t: "ref"; path: string[]; line: number; column: number }
   | { t: "bool"; v: boolean; line: number; column: number }
   | { t: "arr"; items: Arg[]; more: number; line: number; column: number }
-  // `more`: entries the reader cut, spreads and computed keys.
-  | { t: "obj"; props: { key: string; value: Arg }[]; more: number; line: number; column: number }
+  // `more`: entries the reader cut, spreads and computed keys. `open`: how
+  // many of `props` stand before the last such entry, which may write any
+  // of those again, and any key not in `props`; absent when there is none.
+  | { t: "obj"; props: { key: string; value: Arg }[]; more: number; open?: number; line: number; column: number }
   | { t: "call"; fn: string[] | null; args: Arg[]; more: number; line: number; column: number }
   | { t: "new"; fn: string[] | null; line: number; column: number }
   | { t: "arrow"; body: Arg | null; line: number; column: number }
@@ -402,10 +404,15 @@ export function readFacts(root: Node): NestFact[] {
     if (at.type === "object") {
       const props: { key: string; value: Arg }[] = [];
       let more = 0;
+      let open = 0;
+      const skip = () => {
+        more++;
+        open = props.length;
+      };
       for (const c of at.namedChildren) {
         if (c.type === "comment") continue;
         if (props.length >= MAX_ITEMS) {
-          more++;
+          skip();
           continue;
         }
         if (c.type === "pair") {
@@ -413,7 +420,7 @@ export function readFacts(root: Node): NestFact[] {
           const v = c.childForFieldName("value");
           const key = k?.type === "property_identifier" ? k.text : k && stringOf(k) !== null ? stringOf(k) : null;
           if (key === null || !v) {
-            more++;
+            skip();
             continue;
           }
           props.push({ key, value: readArg(v, ctx.key ? ctx.key(key) : NONE, depth + 1, local) });
@@ -424,9 +431,9 @@ export function readFacts(root: Node): NestFact[] {
             if (sub.refs) noteRead(c.text, sub.refs);
             props.push({ key: c.text, value: { t: "ref", path: [c.text], ...pos(c) } });
           }
-        } else more++;
+        } else skip();
       }
-      return { t: "obj", props, more, ...p };
+      return { t: "obj", props, more, ...(more > 0 ? { open } : {}), ...p };
     }
     if (at.type === "call_expression") {
       let fnNode = at.childForFieldName("function");
@@ -691,7 +698,7 @@ export function isArg(v: unknown, depth = 0): v is Arg {
     case "arr":
       return Array.isArray(v.items) && v.items.every((x) => isArg(x, depth + 1)) && isNum(v.more);
     case "obj":
-      return Array.isArray(v.props) && v.props.every((p) => isObj(p) && typeof p.key === "string" && isArg(p.value, depth + 1)) && isNum(v.more);
+      return Array.isArray(v.props) && v.props.every((p) => isObj(p) && typeof p.key === "string" && isArg(p.value, depth + 1)) && isNum(v.more) && (v.open === undefined || isNum(v.open));
     case "call":
       return (v.fn === null || isStrs(v.fn)) && Array.isArray(v.args) && v.args.every((x) => isArg(x, depth + 1)) && isNum(v.more);
     case "new":

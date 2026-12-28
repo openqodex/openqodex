@@ -234,7 +234,7 @@
   "generated_at": "<TIMESTAMP>",
   "verdict": "passed",
   "block_on_severity": null,
-  "summary": "Reviewed units u1. The planted operation changes here.",
+  "summary": "Reviewed units u1, u2, u3. The planted operation changes here. The planted operation changes here. The planted operation changes here.",
   "findings": [
     {
       "origin": "agent",
@@ -1071,12 +1071,12 @@
       "started_at": "<TIMESTAMP>",
       "ended_at": "<TIMESTAMP>",
       "duration_ms": "<DURATION_MS>",
-      "rounds": 7,
+      "rounds": 10,
       "usage": {
-        "turns": 7,
+        "turns": 10,
         "input_tokens": null,
         "output_tokens": null,
-        "cost_usd": 0.07
+        "cost_usd": 0.09999999999999999
       },
       "sessions": [
         {
@@ -1091,28 +1091,56 @@
           },
           "failure": null,
           "examined": [
-            "h1",
-            "h2",
-            "h3",
-            "h4",
-            "h5",
             "h6",
             "h7",
             "h8",
             "h9",
             "h10",
-            "h11",
+            "h11"
+          ]
+        },
+        {
+          "role": "finder:u2:all",
+          "unit": "u2",
+          "rounds": 1,
+          "usage": {
+            "turns": 1,
+            "input_tokens": null,
+            "output_tokens": null,
+            "cost_usd": 0.01
+          },
+          "failure": null,
+          "examined": [
+            "h1",
+            "h2",
+            "h3",
+            "h4",
+            "h5",
             "h12",
             "h13",
-            "h14",
-            "h15",
             "h16",
             "h17",
             "h18"
           ]
         },
         {
-          "role": "verifier:u1:1",
+          "role": "finder:u3:all",
+          "unit": "u3",
+          "rounds": 1,
+          "usage": {
+            "turns": 1,
+            "input_tokens": null,
+            "output_tokens": null,
+            "cost_usd": 0.01
+          },
+          "failure": null,
+          "examined": [
+            "h14",
+            "h15"
+          ]
+        },
+        {
+          "role": "verifier:1",
           "rounds": 1,
           "usage": {
             "turns": 1,
@@ -1123,7 +1151,7 @@
           "failure": null
         },
         {
-          "role": "verifier:u1:2",
+          "role": "verifier:2",
           "rounds": 1,
           "usage": {
             "turns": 1,
@@ -1134,7 +1162,7 @@
           "failure": null
         },
         {
-          "role": "verifier:u1:3",
+          "role": "verifier:3",
           "rounds": 1,
           "usage": {
             "turns": 1,
@@ -1145,7 +1173,7 @@
           "failure": null
         },
         {
-          "role": "verifier:u1:4",
+          "role": "verifier:4",
           "rounds": 1,
           "usage": {
             "turns": 1,
@@ -1156,7 +1184,18 @@
           "failure": null
         },
         {
-          "role": "verifier:u1:5",
+          "role": "verifier:5",
+          "rounds": 1,
+          "usage": {
+            "turns": 1,
+            "input_tokens": null,
+            "output_tokens": null,
+            "cost_usd": 0.01
+          },
+          "failure": null
+        },
+        {
+          "role": "verifier:6",
           "rounds": 1,
           "usage": {
             "turns": 1,
@@ -1182,8 +1221,8 @@
     "snapshot": {
       "change_id": "597352237e5136f4462a792835c483d3224a4216fa84bbfbf2a9761a490605de",
       "tree": "933a16d2c5b24b7bf3a6482b16757008fc7e7cd8",
-      "before": "417c8d2c796c159222c030cc23d55c28dde1c99ccc94fcb5574f860560e1c9e5",
-      "after": "417c8d2c796c159222c030cc23d55c28dde1c99ccc94fcb5574f860560e1c9e5"
+      "before": "554e9059a545240977777d04d6b9bfcadacaa4df88217d8448d4705aa635d1a1",
+      "after": "554e9059a545240977777d04d6b9bfcadacaa4df88217d8448d4705aa635d1a1"
     },
     "candidates": {
       "total": 22,

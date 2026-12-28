@@ -101,22 +101,23 @@ export function chatReply({ text = "", toolCall = null, finish = "stop", model =
   };
 }
 
-// The answer a careful reviewer gives to an OpenQodex find or verify brief:
-// every hunk of the unit examined, and each planted line raised (finder) or
-// confirmed (verifier). Anything else gets a reply that fails the checks.
+// The answer a careful reviewer gives to an OpenQodex find, verify or
+// reconcile brief: every hunk of the unit examined, and each planted line
+// raised (finder), confirmed (verifier) or left a finding of its own
+// (reconciler). Anything else gets a reply that fails the checks.
 // `plant` is one plant, a list of them, or null.
 export function reviewAnswer(brief, plant, read) {
   const plants = Array.isArray(plant) ? plant : plant ? [plant] : [];
-  const changeId = /change[_ ]id[`:\s]+"?([0-9a-f]{12,})/i.exec(brief)?.[1] ?? "";
+  const changeId = /change[_ ]id[`":\s]+([0-9a-f]{12,})/i.exec(brief)?.[1] ?? "";
   if (brief.startsWith("# OpenQodex review brief: find")) {
     const hunks = [...brief.matchAll(/^### (h\d+) (.+) (\d+)-(\d+)(?: \([^\n]*\))*$/gm)].map((m) => ({ id: m[1], file: m[2], start: Number(m[3]), end: Number(m[4]) }));
     const raised = plants.filter((p) => hunks.some((h) => h.file === p.file && p.line >= h.start && p.line <= h.end));
     return JSON.stringify({
-      version: "find-2",
+      version: "find-3",
       change_id: changeId,
       unit: /^Unit: (u\d+)$/m.exec(brief)?.[1],
       examined: hunks.map((h) => h.id),
-      analysis: hunks.length ? [{ hunks: hunks.map((h) => h.id), changed: "The operation changed.", could_break: "The changed behavior can fail.", outcome: "ruled_out", why: "No defect here." }] : [],
+      summary: "The operation changed.",
       candidates: raised.map((p) => ({ file_path: p.file, line_number: p.line, title: p.title, severity: p.severity ?? "major", category: "bug", confidence: 0.9, problem: "The planted operation accepts an invalid value.", consequence: "A caller gets incorrect output.", fix: "Validate the value before using it.", suggested_change: null, source: null, claim: "The planted operation accepts an invalid value.", lens: null, evidence: [{ file_path: p.file, line_number: p.line, quote: read(p.file, p.line) }] })),
     });
   }
@@ -126,14 +127,15 @@ export function reviewAnswer(brief, plant, read) {
       return { id: m[1], kind: m[2], file: location?.[1] ?? "", line: Number(location?.[2]), title: /^- Title: (.*)$/m.exec(m[3])?.[1] };
     });
     return JSON.stringify({
-      version: "verify-1",
+      version: "verify-2",
       change_id: changeId,
       verdicts: candidates.map((c) => {
         const ours = c.kind === "finder" ? plants.find((p) => c.file === p.file && c.line === p.line) : undefined;
-        return { id: c.id, verdict: ours ? "confirmed" : "refuted", reason: ours ? "The cited operation confirms the claim." : "The cited line does not show this.", duplicate_of: null, severity: ours?.severity ?? "major", category: "bug", confidence: 0.9, file_path: c.file, line_number: c.line, title: ours ? ours.title : "Refuted claim", problem: ours ? "The planted operation accepts an invalid value." : "", consequence: ours ? "A caller gets incorrect output." : "", fix: ours ? "Validate the value before using it." : "", suggested_change: null, tier: "finding" };
+        return { id: c.id, verdict: ours ? "confirmed" : "refuted", reason: ours ? "The cited operation confirms the claim." : "The cited line does not show this.", duplicate_of: null, severity: ours?.severity ?? "major", category: "bug", confidence: 0.9, file_path: c.file, line_number: c.line, title: ours ? ours.title : "Refuted claim", problem: ours ? "The planted operation accepts an invalid value." : "", consequence: ours ? "A caller gets incorrect output." : "", fix: ours ? "Validate the value before using it." : "", suggested_change: null, tier: "finding", effect: ours ? "wrong_result" : undefined };
       }),
     });
   }
+  if (brief.startsWith("# OpenQodex post-verification reconciliation")) return JSON.stringify({ version: "reconcile-2", change_id: changeId, groups: [] });
   return "{}";
 }
 

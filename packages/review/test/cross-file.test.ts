@@ -114,16 +114,18 @@ function provider(raised: Raised[]): ModelReviewer & { finds: Map<string, string
         if (pass === "all" || pass === "contracts") contracts.push(brief);
         const hunks = [...brief.matchAll(/^### (h\d+) /gm)].map((m) => m[1]!);
         answer = {
-          version: "find-2", change_id: changeId, unit: /^Unit: (u\d+)$/m.exec(brief)![1], examined: hunks,
-          analysis: (hunks.length ? [{ hunks: hunks, changed: "The lookup changed.", could_break: "A caller can get no user.", outcome: "ruled_out" as const, why: "No defect here." }] : []),
+          version: "find-3", change_id: changeId, unit: /^Unit: (u\d+)$/m.exec(brief)![1], examined: hunks,
+          summary: "The lookup changed.",
           candidates: raised.filter((r) => pass === "all" || r.pass === pass).map((r) => ({ severity: "major", category: r.category ?? "bug", confidence: 0.9, file_path: "src/users.ts", line_number: r.line, title: r.title, claim: "The lookup can return no user. A caller then reads a field of nothing.", evidence: r.evidence })),
         };
+      } else if (brief.startsWith("# OpenQodex post-verification reconciliation")) {
+        answer = { version: "reconcile-2", change_id: /"change_id": "([0-9a-f]{12})"/.exec(brief)?.[1], groups: [] };
       } else {
         verifies.push(brief);
         const ids = [...brief.matchAll(/^### (k\d+) \(finder\)\n[\s\S]*?^- Location: src\/users\.ts:(\d+)$[\s\S]*?^- Title: (.*)$/gm)];
         answer = {
-          version: "verify-1", change_id: changeId,
-          verdicts: ids.map((m) => ({ id: m[1], verdict: "confirmed", reason: `src/users.ts:${m[2]} returns the lookup result unchecked.`, duplicate_of: null, severity: "major", category: "bug", confidence: 0.9, file_path: "src/users.ts", line_number: Number(m[2]), title: m[3], problem: "The lookup can return no user.", consequence: "The greeting then fails at run time.", fix: "Check the result before reading its name.", suggested_change: null, tier: "finding", relied_on: raised.find((r) => r.title === m[3])?.relied ?? null })),
+          version: "verify-2", change_id: changeId,
+          verdicts: ids.map((m) => ({ id: m[1], verdict: "confirmed", reason: `src/users.ts:${m[2]} returns the lookup result unchecked.`, duplicate_of: null, severity: "major", category: "bug", confidence: 0.9, file_path: "src/users.ts", line_number: Number(m[2]), title: m[3], problem: "The lookup can return no user.", consequence: "The greeting then fails at run time.", fix: "Check the result before reading its name.", suggested_change: null, tier: "finding", effect: "wrong_result", relied_on: raised.find((r) => r.title === m[3])?.relied ?? null })),
         };
       }
       return { message: { text: JSON.stringify(answer), toolCalls: [] }, usage: { model: "fixture-model", inputTokens: 100, outputTokens: 50, costUsd: 0.001 } };
@@ -277,8 +279,8 @@ describe("cross-file evidence in the staged review", () => {
     expect(contracts).toContain("src/greet.ts:4");
     expect(around).not.toContain("src/greet.ts:4");
 
-    // Multi-unit PR: force two separate units via two large changed files and verify each unit's impactBlock is scoped.
-    const filler = (tag: string) => Array.from({ length: 1800 }, (_, i) => `export const ${tag}_${i} = "${"x".repeat(70)}";`).join("\n");
+    // Multi-unit PR: two changed files too long to share a unit. Verify each unit's impactBlock is scoped.
+    const filler = (tag: string) => Array.from({ length: 60 }, (_, i) => `export const ${tag}_${i} = "${"x".repeat(70)}";`).join("\n");
     const base: Record<string, string> = {
       "src/alpha.ts": `export function alphaFn(): number { return 1; }\n${filler("a")}\n`,
       "src/beta.ts": `export function betaFn(): number { return 2; }\n${filler("b")}\n`,

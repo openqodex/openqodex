@@ -249,7 +249,8 @@ describe("the Rails plugin on hostile input", () => {
   };
   const { routes, spec, files } = hostile(1);
   const quarter = hostile(1 / 4);
-  const build = (root: string) => () => buildGraph({ repoRoot: root, store: null, maxFileBytes: 2 * MiB, budgetMs: 120_000 });
+  // The parse limit is lifted with the budget: a loaded machine must not leave a large file unread (#470).
+  const build = (root: string) => () => buildGraph({ repoRoot: root, store: null, maxFileBytes: 2 * MiB, budgetMs: 120_000, maxParseMs: 120_000 });
   const committed = (of: Record<string, string>) => {
     const root = makeRepo(of);
     commitAll(root);

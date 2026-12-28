@@ -1,8 +1,9 @@
 // Plain values of the frozen types, built by hand for the review-brain tests.
 // They are real input to the functions under test, not stand-ins for code.
 import { makeLineSet } from "../../../tests/line-set.mjs";
+import type { Placement, VerdictRecord } from "./assemble.js";
 import { fingerprintSecrets } from "./redact.js";
-import type { Candidate, Change, Config, RunManifest, ScanResult } from "./types.js";
+import type { Candidate, Change, Config, Report, RunManifest, ScanResult } from "./types.js";
 
 // Built from parts so this file never holds the secret as one literal.
 export const SECRET = ["sk", "live", "Qw3rTy7890uIoPaSdF1234zx"].join("_");
@@ -177,4 +178,53 @@ export function makeSubmission(over: Record<string, unknown> = {}): Record<strin
 export function finding(over: Record<string, unknown>): Record<string, unknown> {
   const base = (makeSubmission().findings as Record<string, unknown>[])[0] ?? {};
   return { ...base, ...over };
+}
+
+// Where the report, verdicts.json and the ledger of one staged review disagree
+// about a candidate; empty when they agree. `rejected`: how many candidates
+// the finders' evidence check dropped, which only the report lists.
+export function contradictions(said: { report: Report; verdicts: readonly VerdictRecord[]; placements: readonly Placement[]; rejected: number }): string[] {
+  const { report, verdicts, placements } = said;
+  const out: string[] = [];
+  const same = (what: string, a: unknown, b: unknown) => {
+    if (JSON.stringify(a) !== JSON.stringify(b)) out.push(`${what}: ${JSON.stringify(a)} against ${JSON.stringify(b)}`);
+  };
+  const placeOf = new Map(placements.map((p) => [p.id, p]));
+  same("candidates", verdicts.map((v) => v.id), placements.map((p) => p.id));
+  for (const { id, verdict, outcome, folded_into } of verdicts) {
+    const place = placeOf.get(id);
+    if (!place) continue;
+    // verdicts.json calls a candidate the verifier could not settle that,
+    // unless it is shown as a possible issue.
+    const unsettled = verdict === "unresolved" && (place.group === "low_confidence" || place.rule === "duplicate" || place.rule === "rule_disabled");
+    same(`outcome of ${id}`, outcome, unsettled ? "unresolved" : place.group === "hidden" ? place.rule : place.group);
+    same(`folded_into of ${id}`, folded_into, unsettled ? null : (place.folded_into ?? null));
+  }
+  const ending = (kind: VerdictRecord["kind"], group: Placement["group"], rule?: string) =>
+    verdicts.filter((v) => v.kind === kind && placeOf.get(v.id)?.group === group && (rule === undefined || placeOf.get(v.id)?.rule === rule)).map((v) => v.id).sort();
+  for (const [list, group] of [["findings", "finding"], ["possible", "possible"], ["observations", "observation"]] as const) {
+    const lines = report[list] ?? [];
+    same(`${list} from scanners`, lines.flatMap((f) => f.candidate ?? []).sort(), ending("scanner", group));
+    same(`${list} from finders`, lines.filter((f) => f.candidate === null).length, ending("finder", group).length);
+  }
+  // A finder's candidate no verdict counts for is listed there too.
+  const low = [...ending("finder", "low_confidence"), ...ending("scanner", "low_confidence"), ...ending("finder", "not_verified")];
+  same("low_confidence", report.low_confidence.length, low.length + said.rejected);
+  same("not_reviewed", report.not_reviewed.map((c) => c.id).sort(), ending("scanner", "not_verified"));
+  same("dropped", report.dropped.map((d) => d.candidate.id).sort(), ending("scanner", "hidden", "refuted"));
+  // Whatever is placed as older than the change is listed, each problem once,
+  // so a candidate that was not confirmed can never be lost there.
+  const older = (kind: VerdictRecord["kind"]) => ending(kind, "hidden", "already_there").filter((id) => !placeOf.get(id)?.folded_into);
+  same("pre_existing from scanners", (report.pre_existing ?? []).flatMap((f) => f.candidate ?? []).sort(), older("scanner"));
+  same("pre_existing from finders", (report.pre_existing ?? []).filter((f) => f.candidate === null).length, older("finder").length);
+  same("observations left out", (report.observations_omitted ?? 0) > 0, [...ending("finder", "hidden", "observation_omitted"), ...ending("scanner", "hidden", "observation_omitted")].length > 0);
+  for (const { id, folded_into: into } of placements) {
+    if (!into) continue;
+    const survivor = placeOf.get(into);
+    if (!survivor) out.push(`${id} is folded into ${into}, which has no place`);
+    // A copy folded before the verifiers names the candidate they were given,
+    // whatever became of that one.
+    else if (survivor.folded_into && !id.includes(":folded")) out.push(`${id} is folded into ${into}, itself folded into ${survivor.folded_into}`);
+  }
+  return out;
 }

@@ -17,6 +17,10 @@
 //    be the class comes first.
 // 8. A class field typed by a function type, named or written in place
 //    (`#resolve: ResolveToken`): a member a call on `this` binds to.
+// 9. A property typed by an interface that can be called (its own call
+//    signature or one it extends), copied to a local and run with `call` or
+//    `apply`, loses the possible call of that property (issue #382); a
+//    property typed by an interface that cannot be called gains one.
 import { afterAll, describe, expect, it } from "vitest";
 import { buildGraph } from "../src/index.js";
 import type { Graph } from "../src/index.js";
@@ -388,4 +392,56 @@ describe("structural lookups on cyclic types", () => {
     const close = into(g, symbol(g, "lib.ts", "close", "Sessions"));
     expect(close.filter((c) => c.startsWith("cycles.ts:"))).toEqual([]);
   }, 20_000);
+});
+
+describe("a property typed by an interface that can be called", () => {
+  const callable: Record<string, string> = {
+    "src/types.ts": [
+      "export class Store { save(): void {} }",
+      "export interface Fn { (x: string): Store }",
+      "export interface Cancelable extends Fn { cancel(): void }",
+      "export interface Generic<T> { (x: T): T }",
+      "export interface Repo { find(x: string): string }",
+      "",
+    ].join("\n"),
+    "src/svc.ts": [
+      'import type { ExtFn } from "ext-lib";',
+      'import type { Cancelable, Fn, Generic, Repo } from "./types";',
+      "export interface Outside extends ExtFn { tag: string }",
+      "export interface Deps {",
+      "  fn: Fn;",
+      "  cancelable: Cancelable;",
+      "  generic: Generic<string>;",
+      "  outside: Outside;",
+      "  repo: Repo;",
+      "}",
+      "export class Service {",
+      "  constructor(private readonly deps: Deps) {}",
+      "  own() { const f = this.deps.fn; f.call(null, 'a'); } // own",
+      "  applied() { const f = this.deps.fn; f.apply(null, ['a']); } // applied",
+      "  inherited() { const f = this.deps.cancelable; f.call(null, 'b'); } // inherited",
+      "  generic() { const f = this.deps.generic; f.call(null, 'c'); } // generic",
+      "  outside() { const f = this.deps.outside; f.call(null, 'd'); } // outside",
+      "  repo() { const r = this.deps.repo; r.call(null, 'e'); } // repo",
+      "  result() { this.deps.fn('f').save(); } // result",
+      "}",
+      "",
+    ].join("\n"),
+  };
+  const invokes = (g: Graph, name: string) => (g.in.get(symbol(g, "src/svc.ts", name, "Deps")) ?? []).filter((e) => e.kind === "may_invoke").flatMap((e) => e.sites.map((s) => `${s.file}:${s.line} ${s.tier}`)).sort();
+
+  it("keeps the possible call of a copy run with call or apply (9)", async () => {
+    const g = await graphOf(callable);
+    expect(invokes(g, "fn")).toEqual([`${at(callable, "src/svc.ts", "// own")} possible`, `${at(callable, "src/svc.ts", "// applied")} possible`]);
+    expect(invokes(g, "cancelable")).toEqual([`${at(callable, "src/svc.ts", "// inherited")} possible`]);
+    expect(invokes(g, "generic")).toEqual([`${at(callable, "src/svc.ts", "// generic")} possible`]);
+    // Whether a type of a package can be called is not known: the call stays possible.
+    expect(invokes(g, "outside")).toEqual([`${at(callable, "src/svc.ts", "// outside")} possible`]);
+    expect(invokes(g, "repo")).toEqual([]);
+  });
+
+  it("reads what a call of it returns from the call signature (9)", async () => {
+    const g = await graphOf(callable);
+    expect(into(g, symbol(g, "src/types.ts", "save", "Store"))).toEqual([`${at(callable, "src/svc.ts", "// result")} certain`]);
+  });
 });

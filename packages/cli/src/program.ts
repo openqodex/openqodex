@@ -17,6 +17,7 @@ export const REVIEW_HELP_OPTIONS: readonly { flags: string; description: string 
   { flags: "--reviewer-effort <level>", description: "Reasoning effort for the selected reviewer (minimal, low, medium, high, xhigh, max)" },
   { flags: "--reviewer-web <on|off>", description: "Enable or disable the reviewer's web tools for this run" },
   { flags: "--stages <mode>", description: "Review mode for this run: one-step, staged, or auto" },
+  { flags: "--deep", description: "Read the source a second time for what the first look missed; takes more time and tokens" },
   { flags: "--reuse", description: "Reopen the last verified report with 0 tokens when the change and policy still match" },
   { flags: "--fresh", description: "Ignore any saved mid-review checkpoint and start a fresh review" },
   { flags: "--timeout <seconds>", description: "Stop the review after <seconds> (default: 1800 for a change, 7200 for --all)" },

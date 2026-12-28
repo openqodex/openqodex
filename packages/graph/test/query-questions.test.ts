@@ -138,9 +138,11 @@ async function build(name: string): Promise<Built> {
 
 const cases = findCases(corpusRoot).map((d) => relative(corpusRoot, d));
 
+// No limit of its own: this takes 37 s on a quiet Mac and four times that on a
+// busy one, and a limit below the run's default skipped the whole file (#465).
 beforeAll(async () => {
   for (const c of cases) await build(c);
-}, 180_000);
+});
 
 const ask = (b: Built, req: Omit<Request, "apiVersion">, extra: Parameters<typeof query>[2] = {}): Answer => query(b.s, { apiVersion: 1, ...req } as Request, { changes: b.changes, ...extra });
 const idOf = (g: Graph, spec: string): string => {

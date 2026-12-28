@@ -82,16 +82,15 @@ describe("a side by side review's reviewers in the outputs", () => {
     expect(md).toContain("C1: raised by claude:opus, dropped by codex (not reachable)");
   });
 
-  it("6b. side by side, observations and possible issues are counted in the receipt and keep who found them in report.md and HTML", () => {
+  it("6b. side by side, observations are counted in the receipt, possible issues are named there, and both keep who found them in HTML", () => {
     const r = report({ seats: two({}), observations: [finding({ severity: "minor", category: "maintainability", title: "Long function", line_number: 7, line_end: 7, found_by: ["codex"] })], possible: [finding({ title: "Maybe unchecked input", line_number: 9, line_end: 9, found_by: ["claude:opus", "codex"] })] });
     const out = renderReceipt(r, { html: "r.html", md: "r.md" });
-    expect(out).toContain("Not counted, number 2: 1 observation.");
-    expect(out).toContain("Not counted, number 3: 1 possible issue.");
+    expect(out).toContain("Notes: 1 style note (details in report.json)");
+    expect(out).toContain("Not counted, number 3: 1 possible issue.\n 3  critical security  Maybe unchecked input [claude:opus, codex]\n");
     const html = renderHtml({ report: r, display: null, version: "0.0.0" });
     expect(html).toContain("Found by: codex.");
     expect(html).toContain("Found by: claude:opus, codex.");
     const md = renderReview(r, { format: "markdown" });
-    expect(md).toContain("- **Found by:** codex");
     expect(md).toContain("- **Found by:** claude:opus, codex");
   });
 

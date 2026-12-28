@@ -167,7 +167,7 @@ it("names each staged session and prints the staged receipt once", async () => {
   const r = await runCore(dir, standIn(home, []), true);
   expect(r.lines).toContain("Reviewer: claude 9.9.9, effort medium; staged review, 1 unit, 1 finder session, then verifiers; this takes several minutes");
   expect(r.lines).toContain("Finder for unit u1 started (process 1)");
-  expect(r.lines).toContain("Verifier u1:1 for db/x.sql started (process 1)");
+  expect(r.lines).toContain("Verifier 1 for db/x.sql started (process 1)");
   expect(r.lines.filter((line) => line.startsWith("Reviewer:"))).toHaveLength(1);
 });
 
@@ -239,14 +239,14 @@ it("saves ended sessions in reviewer.json before the review finishes and preserv
   expect(await runReview({ flags: global, scope: {}, noGraph: true, only: "sqllint", reviewer: "claude", timeoutMs: 60_000, drivers: [driver], reportDir: folder })).toBe(0);
   expect(journal).toMatchObject({ sessions: expect.arrayContaining([
     { role: "finder:u1:all", unit: "u1", rounds: 1, failure: null, usage: expect.any(Object), examined: expect.any(Array) },
-    { role: "verifier:u1:1", rounds: 0, failure: "the session had not ended when this was written", usage: expect.any(Object) },
+    { role: "verifier:1", rounds: 0, failure: "the session had not ended when this was written", usage: expect.any(Object) },
   ]) });
 });
 
 it("writes rounds.json in session order after corrections arrive in reverse order", async () => {
   const dir = repo();
-  // Add a second large file so staged review creates two concurrent finder units (u1, u2).
-  writeFileSync(join(dir, "db/y.sql"), Array.from({ length: 600 }, (_, i) => `SELECT '${"x".repeat(60)}' AS col_${i};`).join("\n") + "\n");
+  // Add a second file of ~12 KB so staged review creates two concurrent finder units (u1, u2).
+  writeFileSync(join(dir, "db/y.sql"), Array.from({ length: 150 }, (_, i) => `SELECT '${"x".repeat(60)}' AS col_${i};`).join("\n") + "\n");
   const folder = tempDir("oq-core-rounds-");
   const base = standIn(home, []);
   const arrivals: string[] = [];

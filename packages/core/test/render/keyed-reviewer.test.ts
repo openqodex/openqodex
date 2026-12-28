@@ -94,14 +94,14 @@ describe("the receipt", () => {
       keyless: ["localhost:4999"],
     };
     const receipt = renderReceipt(r, paths);
-    expect(receipt).toContain("Reviewer: codex 1.0.0, 5 s, 1 turn, 150 tokens (100 in, 50 out); tried first: deepseek, model deepseek-chat failed: the reviewer hit a rate limit");
+    expect(receipt).toContain("Reviewer: codex 1.0.0, 5 s, 1 run, 150 tokens (100 in, 50 out); tried first: deepseek, model deepseek-chat failed: the reviewer hit a rate limit");
     expect(receipt).toContain("The change was also sent by key to api.deepseek.com and with no key to localhost:4999.");
     expect(receipt).toContain("It took over from deepseek, model deepseek-chat: the reviewer hit a rate limit.");
     const md = renderReview(r, { format: "markdown" });
-    expect(md).toContain("Reviewer: codex 1.0.0, 5 s, 1 turn, 150 tokens \\(100 in, 50 out\\); tried first: deepseek, model deepseek-chat failed: the reviewer hit a rate limit. The change was also sent by key to api.deepseek.com and with no key to localhost:4999.");
+    expect(md).toContain("Reviewer: codex 1.0.0, 5 s, 1 run, 150 tokens \\(100 in, 50 out\\); tried first: deepseek, model deepseek-chat failed: the reviewer hit a rate limit. The change was also sent by key to api.deepseek.com and with no key to localhost:4999.");
     expect(md).not.toContain("..");
     const html = renderHtml({ report: r, display: null, version: "0.0.0" });
-    expect(html).toContain("codex 1.0.0, 5 s, 1 turn, 150 tokens (100 in, 50 out); tried first: deepseek, model deepseek-chat failed: the reviewer hit a rate limit. The change was also sent by key to api.deepseek.com and with no key to localhost:4999.");
+    expect(html).toContain("codex 1.0.0, 5 s, 1 run, 150 tokens (100 in, 50 out); tried first: deepseek, model deepseek-chat failed: the reviewer hit a rate limit. The change was also sent by key to api.deepseek.com and with no key to localhost:4999.");
     expect(html).not.toContain("..");
 
     // A passed reason that already ends with a full stop still joins with one full stop.

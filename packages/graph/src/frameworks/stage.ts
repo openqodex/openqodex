@@ -10,7 +10,7 @@ import { createHash } from "node:crypto";
 import type { NodeProject, ProjectModel } from "../discovery/projects.js";
 import { normalisePy } from "../discovery/projects.js";
 import type { World } from "../resolve.js";
-import type { FileFacts, GraphEdge, GraphNode } from "../types.js";
+import type { FileFacts, GraphEdge, GraphNode, Lang } from "../types.js";
 import { FRAMEWORK_EDGE_KINDS, MAX_ENTITIES_PER_APP, MAX_EDGES_PER_APP, RESERVED_FACT_KINDS, validateFrameworkEvidence } from "./plugin.js";
 import type { Detection, Entity, FrameworkCall, FrameworkEdge, FrameworkFactBase, FrameworkPlugin, FrameworkUnknown, PluginIndex, RoleAssignment } from "./plugin.js";
 import { validateEvidence } from "../model/records.js";
@@ -88,6 +88,9 @@ export type StageInput = {
   world: World;
   model: ProjectModel;
   projectOf: (file: string) => string;
+  // The languages of the repository's source files, the ones left unread
+  // too. A plugin of none of them is not run; every plugin runs when not set.
+  languages?: ReadonlySet<Lang>;
   plugins?: readonly FrameworkPlugin[];
   stop?: () => boolean;
   // Which bound stopped the plugin when `stop` said yes: "budget" when not set.
@@ -207,6 +210,11 @@ export function runFrameworks(input: StageInput): FrameworkData {
     const started = performance.now();
     const run: PluginRun = { id: plugin.id, version: plugin.version, status: "ok", reason: null, apps: 0, ms: 0, invalid: 0 };
     data.plugins.push(run);
+    // Asked before the budget: its framework is not here, so it misses nothing.
+    if (input.languages && !plugin.languages.some((l) => input.languages?.has(l))) {
+      run.status = "not-detected";
+      continue;
+    }
     if (input.stop?.()) {
       run.status = "stopped";
       const by = input.stopBy?.() ?? "budget";

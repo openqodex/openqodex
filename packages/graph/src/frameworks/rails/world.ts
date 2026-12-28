@@ -2,6 +2,8 @@
 // through the PluginIndex: the applications and engines, the classes and
 // modules with their bases and includes, method lookup through includes and
 // superclasses, action visibility, and the view files of each application.
+import { posix } from "node:path";
+import type { Cause } from "../../model/records.js";
 import { symbolId } from "../../resolve.js";
 import type { DefFact } from "../../types.js";
 import type { Detection, PluginIndex, Site } from "../plugin.js";
@@ -41,8 +43,9 @@ export type ClassInfo = {
 export type MethodHit = { id: string; def: DefFact; owner: ClassInfo; via: "own" | "base" | "include" };
 // Why a method was not found: the class chain ends at a framework class
 // (missing), leaves the repository at a class it cannot read (external),
-// or could not be followed (unresolved).
-export type MethodMiss = { status: "missing" | "external" | "unresolved"; note: string };
+// or could not be followed (unresolved: it is too deep, or the file of a
+// class on it was not read).
+export type MethodMiss = { status: "missing" | "external" | "unresolved"; cause: Cause; note: string };
 
 // Framework classes whose ancestors define no application method.
 export const FRAMEWORK_BASES = new Set([
@@ -86,6 +89,8 @@ export class RailsWorld {
   private readonly byClassCache = new Map<string, Map<number, RailsFact[]>>();
   private subclassMap: Map<string, ClassInfo[]> | null = null;
   private readonly spanCache = new Map<string, { symbols: Int32Array; classes: Int32Array; ids: string[] }>();
+  // The Ruby files the graph did not read, by their own name.
+  private readonly unread = new Map<string, string[]>();
 
   constructor(
     readonly index: PluginIndex,
@@ -96,6 +101,10 @@ export class RailsWorld {
     for (const file of index.paths()) {
       if (!file.endsWith(".rb")) continue;
       const facts = index.languageFacts(file);
+      if (!facts) {
+        const own = posix.basename(file);
+        (this.unread.get(own) ?? this.unread.set(own, []).get(own))?.push(file);
+      }
       if (!facts || facts.lang !== "ruby") continue;
       const mine = new Map<string, ClassFact>();
       for (const f of this.facts(file)) if (f.kind === "class") mine.set(`${f.line}\0${f.name}`, f);
@@ -153,6 +162,13 @@ export class RailsWorld {
       if (list && list.length > 0) return this.pick(list, app);
     }
     return null;
+  }
+
+  // The file the autoload convention finds a constant in, when it is there
+  // and was not read: what no file read defines may be defined in it.
+  unreadFileOf(name: string): string | null {
+    const file = `${underscore(name)}.rb`;
+    return this.unread.get(posix.basename(file))?.find((p) => `/${p}`.endsWith(`/${file}`)) ?? null;
   }
 
   pick(list: readonly ClassInfo[], app: App | null): ClassInfo {
@@ -240,17 +256,22 @@ export class RailsWorld {
   }
 
   // An instance method by name: the class's own body, its includes, then
-  // its superclasses, at most MAX_CHAIN classes deep.
+  // its superclasses, at most MAX_CHAIN classes deep. Ruby takes the first
+  // in that order, so the search ends at a module or a class whose file was
+  // not read: it may define the method, whatever comes after it.
   findMethod(cls: ClassInfo, name: string): MethodHit | MethodMiss {
     const app = this.appOf(cls.file);
     let cur: ClassInfo | null = cls;
     const outside: string[] = [];
+    const notRead = (at: string, file: string): MethodMiss => ({ status: "unresolved", cause: "file-not-parsed", note: `${name} is not defined in ${cls.name}, nor looked for in ${strip(at)}, whose file ${file} was not read` });
     for (let depth = 0; cur && depth < MAX_CHAIN; depth++) {
       const own = this.ownMethods(cur).find((m) => m.def.name === name);
       if (own) return { id: own.id, def: own.def, owner: cur, via: depth === 0 ? "own" : "base" };
       for (const inc of [...cur.includes].reverse()) {
         const mod = this.resolveConst(inc, cur.name, app);
         if (!mod) {
+          const file = this.unreadFileOf(inc);
+          if (file) return notRead(inc, file);
           outside.push(strip(inc));
           continue;
         }
@@ -260,14 +281,17 @@ export class RailsWorld {
       const base = cur.base;
       if (base === null || FRAMEWORK_BASES.has(strip(base))) {
         const also = outside.length > 0 ? `; it also includes ${outside.join(", ")}, which is outside the repository` : "";
-        return { status: "missing", note: `${name} is not defined in ${cls.name} or the classes it inherits from in the repository${also}` };
+        return { status: "missing", cause: "miss", note: `${name} is not defined in ${cls.name} or the classes it inherits from in the repository${also}` };
       }
       const next = this.resolveConst(base, cur.def.owner ?? null, app);
-      if (!next) return { status: "external", note: `${name} is not defined in ${cls.name}; its base ${strip(base)} is outside the repository and may define it.` };
+      if (!next) {
+        const file = this.unreadFileOf(base);
+        return file ? notRead(base, file) : { status: "external", cause: "external", note: `${name} is not defined in ${cls.name}; its base ${strip(base)} is outside the repository and may define it.` };
+      }
       if (next.id === cur.id) break;
       cur = next;
     }
-    return { status: "unresolved", note: `the class chain of ${cls.name} is deeper than ${MAX_CHAIN} classes; the plugin stops there` };
+    return { status: "unresolved", cause: "fan-out-capped", note: `the class chain of ${cls.name} is deeper than ${MAX_CHAIN} classes; the plugin stops there` };
   }
 
   // Whether the class chain reaches one of `roots` (qualified names), at most

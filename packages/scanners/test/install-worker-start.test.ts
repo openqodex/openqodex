@@ -1,7 +1,8 @@
 // Which program the scanner install starts as its worker, from a throwaway
 // script that imports the resolver the way a debug script would. These tests
 // import the built package (dist) and start the built CLI: run `pnpm build`
-// first. The first one downloads actionlint from GitHub into a fresh home.
+// first. The first one installs actionlint, from a release served by this
+// machine (local-release.ts), into a fresh home.
 //
 // Ways it could fail, written before the code (issue #69):
 // 1. The worker is the running script (process.argv[1]) started again, so a
@@ -28,22 +29,22 @@
 // and the script itself is killed after 80 seconds.
 import { spawn, execFileSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { removeTempDirs, tempDir } from "../../../tests/temp-dirs.mjs";
+import { localRelease, type LocalRelease } from "./local-release.js";
 
 afterAll(removeTempDirs);
 
-const here = dirname(fileURLToPath(import.meta.url));
-const dist = join(here, "..", "dist", "index.js");
-const bin = join(here, "..", "..", "cli", "dist", "bin.js");
 const MARKER = "OPENQODEX_INSTALL_WORKER=1";
 const MAX_STARTS = 3;
 
-beforeAll(() => {
-  if (!existsSync(dist) || !existsSync(bin)) throw new Error("run pnpm build before these tests");
+// The built package and CLI, with actionlint's release served from here.
+let release: LocalRelease;
+beforeAll(async () => {
+  release = await localRelease();
 });
+afterAll(() => release?.close());
 
 // The throwaway script: notes each start of itself in a file, imports the
 // resolver, tries to name its own file as the install program (should the
@@ -61,7 +62,7 @@ function throwaway(): { script: string; starts: string } {
       'import { appendFileSync, readFileSync } from "node:fs";',
       `appendFileSync(${JSON.stringify(starts)}, process.pid + "\\n");`,
       `if (readFileSync(${JSON.stringify(starts)}, "utf8").trim().split("\\n").length > ${MAX_STARTS}) process.exit(0);`,
-      `const tc = await import(${JSON.stringify(dist)});`,
+      `const tc = await import(${JSON.stringify(release.dist)});`,
       "if (typeof tc.setInstallWorkerEntry === 'function') tc.setInstallWorkerEntry(process.argv[1]);",
       "if (process.env.OQ_TEST_CALL === 'worker') {",
       '  process.stdout.write(JSON.stringify({ code: await tc.runInstallWorker("actionlint") }));',
@@ -133,9 +134,13 @@ type Run = { home: string; result: Record<string, unknown>; stderr: string; star
 // Runs the throwaway script with a fresh home and watches, until it exits,
 // every process that carries the worker marker and that home. More than
 // MAX_STARTS workers is the fault itself: each is killed and the test fails.
+// The release is served from here, so an install could end between two looks:
+// its download is answered only once a look has seen a worker.
 async function runScript(env: Record<string, string>): Promise<Run> {
   const home = tempDir("oq-worker-home-");
   const { script, starts } = throwaway();
+  let seen = (): void => undefined;
+  release.answerAfter(new Promise<void>((resolve) => (seen = resolve)));
   const child = spawn(process.execPath, [script], {
     env: { ...process.env, OPENQODEX_HOME: home, ...env },
     stdio: ["ignore", "pipe", "pipe"],
@@ -154,6 +159,7 @@ async function runScript(env: Record<string, string>): Promise<Run> {
     // and a worker it starts must still count.
     const found = processesWith([MARKER, `OPENQODEX_HOME=${home}`]).filter((p) => p.pid !== child.pid);
     for (const { pid, command } of withoutChildren(found)) workers.set(pid, command);
+    if (workers.size > 0) seen();
     if (workers.size > MAX_STARTS) {
       for (const pid of workers.keys()) kill(pid);
       if (child.pid !== undefined) kill(child.pid);
@@ -188,7 +194,7 @@ describe("the install worker", () => {
     const run = await runScript({});
     expect(run.result).toMatchObject({ ok: true });
     expect(run.starts).toBe(1);
-    expect([...run.workers.values()].map((command) => command.includes(`${bin} __install actionlint`))).toEqual([true]);
+    expect([...run.workers.values()].map((command) => command.includes(`${release.bin} __install actionlint`))).toEqual([true]);
     expect(readFileSync(join(run.home, "tools", "actionlint", "install.log"), "utf8").trim().split("\n")).toHaveLength(1);
   }, 90_000);
 

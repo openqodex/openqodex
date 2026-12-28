@@ -6,8 +6,8 @@
 //    complete instead of remaining unread and incomplete.
 // 3. A blank-only 2-line deletion left out of `examined` beside a real finding
 //    fails completion instead of completing with the finding and exempt note.
-// 4. A diligent finder that lists an exempt deletion in `examined` and
-//    `analysis[].hunks` is rejected by unit-membership validation.
+// 4. A diligent finder that lists an exempt deletion in `examined` is rejected
+//    by unit-membership validation.
 // 5. Removing an auth guard (`if (!user) return 401`) or a single comment line
 //    (`// ...` or `# ...`) or a deletion with missing diff rows is mistakenly
 //    exempted when omitted from `examined`.
@@ -37,7 +37,8 @@ import type { StagedArgs } from "../src/stages.js";
 import { modelSession } from "../src/model-loop.js";
 import type { ModelSession } from "../src/model-loop.js";
 import type { ModelRequest, ModelReviewer } from "../src/reviewer.js";
-import { obligations, unitsOf } from "../src/units.js";
+import { obligations } from "../src/units.js";
+import { unitsOf } from "./units-of.js";
 import { git } from "./repos.js";
 import { candidate, reply, verdict } from "./staged-fixture.js";
 import { removeTempDirs, tempDir } from "../../../tests/temp-dirs.mjs";
@@ -112,21 +113,11 @@ async function runWithFakeModel(opts: RunHarnessOpts) {
         c.line_number = bugLine;
         c.evidence = [{ file_path: bugFile, line_number: bugLine, quote: bugQuote }];
         let answer: FindAnswer = {
-          version: "find-2",
+          version: "find-3",
           change_id: change.shortId,
           unit: unit.id,
           examined: ids,
-          analysis: ids.length
-            ? [
-                {
-                  hunks: ids,
-                  changed: "The operation changed.",
-                  could_break: "Inputs can be unsafe.",
-                  outcome: (meta.pass === "all" || meta.pass === "local") && hasBug ? "candidate" : "ruled_out",
-                  ...((meta.pass === "all" || meta.pass === "local") && hasBug ? {} : { why: "No defect here." }),
-                },
-              ]
-            : [],
+          summary: "The operation changed.",
           candidates: (meta.pass === "all" || meta.pass === "local") && hasBug ? [c] : [],
         };
         if (opts.customizeFind) answer = opts.customizeFind(answer, unit, meta.pass!);
@@ -134,7 +125,7 @@ async function runWithFakeModel(opts: RunHarnessOpts) {
       }
       const batch = meta.batch!;
       const answer: VerifyAnswer = {
-        version: "verify-1",
+        version: "verify-2",
         change_id: change.shortId,
         verdicts: batch.candidates.map((c) => {
           const v = verdict(c);
@@ -263,40 +254,35 @@ function makeLargePackageLock(indices: number[]): string {
 
 describe("Issue #572 Layer 1: root-cause repros for 2-line deletions", () => {
   it("(a) credits a 2-line deletion when finder lists every hunk: source and lockfile, solo and shared units", async () => {
-    const largeFiller =
-      Array.from({ length: 400 }, (_, i) => `export const pad_${i} = "${"x".repeat(80)}";`).join("\n") + "\n";
-
-    const cases: { name: string; delPath: string; solo: boolean }[] = [
-      { name: "source file in shared unit", delPath: "src/del.ts", solo: false },
-      { name: "source file in solo unit", delPath: "src/del.ts", solo: true },
-      { name: "lockfile in shared unit", delPath: "pnpm-lock.yaml", solo: false },
-      { name: "lockfile in solo unit", delPath: "pnpm-lock.yaml", solo: true },
+    // The other file shares the unit, or is too long to. A lockfile shares one
+    // with docs only, and only when more of it changed than lines taken out.
+    const filler = (lines: number) => Array.from({ length: lines }, (_, i) => `export const pad_${i} = "${"x".repeat(80)}";`).join("\n") + "\n";
+    const cases: { name: string; delPath: string; last?: string; bugFile: string; more: string }[] = [
+      { name: "source file in shared unit", delPath: "src/del.ts", bugFile: "src/bug.ts", more: "" },
+      { name: "source file in solo unit", delPath: "src/del.ts", bugFile: "src/bug.ts", more: filler(115) },
+      { name: "lockfile in shared unit", delPath: "pnpm-lock.yaml", last: "line5 changed", bugFile: "docs/bug.md", more: "" },
+      { name: "lockfile in solo unit", delPath: "pnpm-lock.yaml", bugFile: "docs/bug.md", more: filler(300) },
     ];
 
     for (const c of cases) {
       const { dir, change } = await makeGitChange(
         {
-          [c.delPath]: "line1\nremoved1\nremoved2\nline4\n",
-          "src/bug.ts": "safe operation\n",
+          [c.delPath]: "line1\nremoved1\nremoved2\nline4\nline5\n",
+          [c.bugFile]: "safe operation\n",
         },
         {
-          [c.delPath]: "line1\nline4\n",
-          "src/bug.ts": c.solo ? `unsafe operation\n${largeFiller}` : "unsafe operation\n",
+          [c.delPath]: `line1\nline4\n${c.last ?? "line5"}\n`,
+          [c.bugFile]: `unsafe operation\n${c.more}`,
         },
       );
-      const run = await runWithFakeModel({ dir, change, bugFile: "src/bug.ts" });
-      if (c.solo) {
-        expect(run.plannedUnits.length, c.name).toBeGreaterThanOrEqual(2);
-        const delUnit = run.plannedUnits.find((u) => u.files.includes(c.delPath))!;
-        expect(delUnit.files, c.name).toEqual([c.delPath]);
-      } else {
-        expect(run.plannedUnits, c.name).toHaveLength(1);
-      }
+      const run = await runWithFakeModel({ dir, change, bugFile: c.bugFile });
+      const delUnit = run.plannedUnits.find((u) => u.files.includes(c.delPath))!;
+      expect(delUnit.files.toSorted(), c.name).toEqual((c.more ? [c.delPath] : [c.delPath, c.bugFile]).toSorted());
       expect(run.result.missing, c.name).toEqual([]);
       expect(run.completion.status, c.name).toBe("complete");
       expect(run.mCompletion.status, c.name).toBe("complete");
       expect(run.result.report.findings, c.name).toHaveLength(1);
-      expect(run.result.report.findings[0]!.file_path, c.name).toBe("src/bug.ts");
+      expect(run.result.report.findings[0]!.file_path, c.name).toBe(c.bugFile);
     }
   });
 
@@ -365,7 +351,6 @@ describe("Issue #572 Layer 2: trivial deletion exemptions and guards", () => {
         return {
           ...answer,
           examined: requiredIds,
-          analysis: answer.analysis.map((a) => ({ ...a, hunks: requiredIds })),
         };
       },
     });
@@ -378,38 +363,28 @@ describe("Issue #572 Layer 2: trivial deletion exemptions and guards", () => {
     expect(run.result.report.notes?.some((n) => /Skipped 1 trivial deletion range/.test(n))).toBe(true);
   });
 
-  it("accepts a diligent finder that lists the exempt blank deletion in examined and analysis[].hunks with zero errors", async () => {
+  it("accepts a diligent finder that lists the exempt blank deletion in examined with zero errors", async () => {
     const { dir, change } = await makeGitChange(
       {
-        "src/blank.ts": "alpha\n\n\nbeta\n",
-        "src/bug.ts": "safe operation\n",
+        "src/bug.ts": "safe operation\nalpha\n\n\nbeta\n",
       },
       {
-        "src/blank.ts": "alpha\nbeta\n",
-        "src/bug.ts": "unsafe operation\n",
+        "src/bug.ts": "unsafe operation\nalpha\nbeta\n",
       },
     );
     const refs = obligations(change, fragmentSnapshotText(dir));
     const units = unitsOf(change, refs);
     expect(units).toHaveLength(1);
     const unit = units[0]!;
-    expect(unit.hunks.some((h) => h.path === "src/blank.ts" && h.exempt)).toBe(true);
+    expect(unit.hunks.map((h) => h.exempt === true)).toEqual([false, true]);
 
     const check = checkFindAnswer(
       {
-        version: "find-2",
+        version: "find-3",
         change_id: change.shortId,
         unit: unit.id,
         examined: unit.hunks.map((h) => h.id),
-        analysis: [
-          {
-            hunks: unit.hunks.map((h) => h.id),
-            changed: "Blank lines were removed and operation changed.",
-            could_break: "Unsafe operation can fail.",
-            outcome: "ruled_out",
-            why: "Checked both ranges.",
-          },
-        ],
+        summary: "Blank lines were removed and operation changed.",
         candidates: [],
       },
       unit,
@@ -446,7 +421,6 @@ describe("Issue #572 Layer 2: trivial deletion exemptions and guards", () => {
         return {
           ...answer,
           examined: withoutAuth,
-          analysis: answer.analysis.map((a) => ({ ...a, hunks: withoutAuth })),
         };
       },
     });
@@ -482,7 +456,6 @@ describe("Issue #572 Layer 2: trivial deletion exemptions and guards", () => {
         return {
           ...answer,
           examined: onlyBug,
-          analysis: answer.analysis.map((a) => ({ ...a, hunks: onlyBug })),
         };
       },
     });
@@ -514,7 +487,6 @@ describe("Issue #572 Layer 2: trivial deletion exemptions and guards", () => {
         return {
           ...answer,
           examined: onlyBug,
-          analysis: answer.analysis.map((a) => ({ ...a, hunks: onlyBug })),
         };
       },
     });

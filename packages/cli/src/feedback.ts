@@ -7,7 +7,7 @@
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { lstatSync, readFileSync } from "node:fs";
-import { homedir, userInfo } from "node:os";
+import { constants, homedir, userInfo } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { promisify } from "node:util";
 import { STATE_DIR, findRepoRoot, readRepoFile, repoStat, writeRepoFile } from "@openqodex/core";
@@ -55,19 +55,87 @@ function scannerLabel(source: string): string {
 const NOT_LISTED = "failed for a reason not listed";
 
 // A scanner failure as a fixed class: the reason can hold the tool's stderr,
-// so none of its text is kept beyond the class and an exit code. golangci
+// so none of its text is kept beyond the class, an exit code, a time limit and
+// a system error code. The words OpenQodex itself wrote decide first. golangci
 // runs once per Go module and joins the parts of its reason with "; ", after
 // it turns any "; " in tool text into ", ", so each part gets its own class.
-// Any other scanner's reason is one part: its "; " can be tool text.
+// Any other scanner's reason with no such words is one part: its "; " can be
+// tool text.
 export function failureClass(reason: string | null, source = ""): string {
   const r = reason ?? "";
-  const parts = (source === "golangci" ? r.split("; ") : [r]).map(partClass);
+  if (source !== "golangci") {
+    const own = r.split("; ").map(ownClass).filter((c) => c !== null);
+    if (own.length > 0) return [...new Set(own)].join(", ");
+    const c = partClass(r);
+    return c === NOT_LISTED ? (systemError(r) ?? c) : c;
+  }
+  const parts = r.split("; ").map((p) => ownClass(p) ?? partClass(p));
   // The runner keeps 300 characters of a reason. A golangci reason at that
   // cap ends in a cut part, which names nothing: it is not a reason not listed.
-  if (source === "golangci" && r.length >= 300 && parts.length > 1 && parts[parts.length - 1] === NOT_LISTED) parts.pop();
+  if (r.length >= 300 && parts.length > 1 && parts[parts.length - 1] === NOT_LISTED) parts.pop();
   const listed = [...new Set(parts.filter((c) => c !== NOT_LISTED))];
-  if (listed.length === 0) return NOT_LISTED;
+  if (listed.length === 0) return systemError(r) ?? NOT_LISTED;
   return parts.includes(NOT_LISTED) ? [...listed, "a reason not listed"].join(", ") : listed.join(", ");
+}
+
+// The fixed words OpenQodex puts at the start of a reason, or of one part of
+// it, before any tool text. The class holds no file name: the scrubber would
+// take it out of the issue. The first row that matches decides.
+const FETCH_FAILED = /^could not fetch the RustSec advisory database: /;
+const OWN_CLASSES: [RegExp, string][] = [
+  [/^not installed$/, "was not installed"],
+  // The installer.
+  [/^download failed/, "its download failed"],
+  [/^checksum mismatch$/, "its download did not match the checksum"],
+  [/^(could not unpack: |archive member )/, "its download could not be unpacked"],
+  [/^(install failed|another install of |could not start the install)/, "its install failed"],
+  // The files a run writes for its scanner.
+  [/^(mkdtemp|stage|config): /, "could not prepare its files"],
+  [/^the run's temporary folder is /, "its temporary folder had too long a path"],
+  // cargo-deny.
+  [/^needs Cargo \(Rust\)/, "Cargo was not found"],
+  [/^no Cargo\.toml beside /, "a lockfile had no Cargo manifest beside it"],
+  [/^not run on .*Cargo\.lock: /, "a Cargo project was held back"],
+  [/^cannot make the advisory database folder/, "could not make the advisory database folder"],
+  [FETCH_FAILED, "could not fetch the advisory database"],
+  [/^the crates of /, "crates were missing from the Cargo cache"],
+  [/^cargo metadata failed/, "cargo metadata failed"],
+  [/^cargo-deny stopped on .*: cargo-deny printed no result/, "printed no report"],
+  // An error the scanner itself reported.
+  [/^(cargo-deny stopped on |tflint reported an error: )/, "stopped with an error of its own"],
+  [/^zizmor could not parse any of the files/, "could not parse any of the files"],
+  [/^could not read a Kubernetes schema: /, "could not read a Kubernetes schema"],
+  [/^Repository lockfiles: git /, "could not list the repository's lockfiles"],
+  // A custom scanner, whose name may come first.
+  [/^[^:]+: (the report |report is not |json-map items path )/, "its report could not be read"],
+  [/^the approved binary changed/, "its approved binary had changed"],
+];
+
+function ownClass(part: string): string | null {
+  const ran = runClass(part);
+  if (ran !== null) return ran;
+  const own = OWN_CLASSES.find(([re]) => re.test(part))?.[1];
+  if (own === undefined) return null;
+  // Why the fetch failed, when the runner's words or an exit code say it.
+  const rest = part.replace(FETCH_FAILED, "");
+  const why = rest === part ? null : (runClass(rest) ?? (/^exit \d+$/.test(rest) ? partClass(rest) : null));
+  return [own, why, systemError(part)].filter((c) => c !== null).join(", ");
+}
+
+// How a run of a program ended, as describeFailure (scanners/exec.ts) writes it.
+function runClass(part: string): string | null {
+  const ran = /^(?:\S+|cargo metadata) (?:timed out after (\d+)s$|(could not start|printed more output than the limit|was killed)\b)/.exec(part);
+  if (!ran) return null;
+  return ran[1] ? `timed out after ${ran[1]} s` : ran[2]!;
+}
+
+// The code of a system error Node names ("ENOSPC: no space left on device"),
+// from the closed list this machine knows.
+function systemError(text: string): string | null {
+  for (const [, code] of text.matchAll(/(?:^|: )(E[A-Z0-9]+): /g)) {
+    if (Object.hasOwn(constants.errno, code!)) return `system error ${code}`;
+  }
+  return null;
 }
 
 // The same failure as one word from a closed list, for the usage data: the
@@ -119,6 +187,7 @@ function partClass(r: string): string {
     [/not a regular file/, "not a regular file"],
     [/outside the repo/, "a file was outside the repo"],
     [/larger than/, "a file was too large to read"],
+    [/ is a symbolic link/, "a folder it writes to is a symbolic link"],
   ];
   return classes.find(([re]) => re.test(r))?.[1] ?? NOT_LISTED;
 }

@@ -16,6 +16,7 @@ import type {
   Category,
   Change,
   Config,
+  FindingV2,
   InstructionFile,
   Report,
   ReportFinding,
@@ -332,7 +333,7 @@ function redactAll<T>(value: T, clean: (text: string) => string): T {
 // that cites a candidate in `own` (an added suppression comment, a changed
 // settings file): the scanner it silences shows nothing there, so hiding
 // it too would leave the change with no trace in the report.
-function shown(f: ReportFinding, config: Config, own: ReadonlySet<string>): boolean {
+function shown(f: Pick<ReportFinding, "severity" | "candidate">, config: Config, own: ReadonlySet<string>): boolean {
   if (f.candidate !== null && own.has(f.candidate)) return true;
   if (atOrAbove(f.severity, config.severityThreshold)) return true;
   return config.blockOnSeverity !== null && atOrAbove(f.severity, config.blockOnSeverity);
@@ -505,7 +506,8 @@ function hasWords(text: string, quote: string): boolean {
   }
   return false;
 }
-function ruleProblem(rule: { file: string; heading?: string | null; quote: string }, files: readonly InstructionFile[]): string | null {
+// Why a rule citation does not hold, or null when it does.
+export function ruleProblem(rule: { file: string; heading?: string | null; quote: string }, files: readonly InstructionFile[]): string | null {
   const file = files.find((f) => f.path === rulePath(rule.file));
   if (!file) return `its rule cites ${rule.file}, which is not an instruction file of this review`;
   const quote = ruleText(rule.quote);
@@ -572,7 +574,7 @@ const submissionV2Schema = z.object({
 const submissionV2TieredSchema = submissionV2Schema.extend({ findings: z.array(findingV2Schema.extend({ tier: z.enum(["finding", "observation"]).optional() })) });
 
 // The most observations a report lists; the rest are counted as omitted.
-const MAX_OBSERVATIONS = 12;
+export const MAX_OBSERVATIONS = 12;
 
 export const MAX_SENTENCE_WORDS = 20;
 export const FIELD_SENTENCE_LIMITS = { problem: 2, consequence: 1, fix: 1 } as const;
@@ -720,6 +722,58 @@ export function requiredCandidates(scan: ScanResult, config: Config): Candidate[
   return scan.candidates.filter((c) => !disabled(c.token, config));
 }
 
+// The rules a version 2 finding is judged and printed by. checkSubmission and
+// the staged review's assembly (assemble.ts) both use these, so they never
+// judge one finding differently.
+export function findingRules(args: { scan: ScanResult; manifest: RunManifest; config: Config; confidenceFloor?: number; instructionFiles?: readonly InstructionFile[] }) {
+  const { scan, manifest, config } = args;
+  const own = ownIds(scan);
+  const byId = new Map(scan.candidates.map((c) => [c.id, c]));
+  const floors = new Map(manifest.lenses.map((l) => [l.name, l.confidenceFloor]));
+  const floorOf = (source: string | null): number => {
+    const lensFloor = source?.startsWith("lens:") ? floors.get(source.slice("lens:".length)) : undefined;
+    return Math.max(args.confidenceFloor ?? GLOBAL_CONFIDENCE_FLOOR, lensFloor ?? 0);
+  };
+  const toFinding = (f: Omit<FindingV2, "source"> & { source?: string | null }): ReportFinding => {
+    let rule: RuleCitation | null = null;
+    const problem = f.rule ? ruleProblem(f.rule, args.instructionFiles ?? []) : null;
+    // A finding stands on its own evidence: a citation that does not hold is
+    // dropped, never the finding, and a note on the finding says why.
+    if (f.rule && problem === null) {
+      const path = rulePath(f.rule.file);
+      const source = (args.instructionFiles ?? []).find((file) => file.path === path)?.source;
+      rule = { file: path, heading: f.rule.heading ?? null, quote: unquoted(f.rule.quote).trim(), ...(source ? { source } : {}) };
+    }
+    return {
+      origin: "agent",
+      severity: f.severity,
+      category: f.category,
+      confidence: f.confidence,
+      file_path: f.file_path,
+      line_number: f.line_number,
+      line_end: f.line_end ?? f.line_number,
+      title: f.title,
+      description: `${f.problem} ${f.consequence} ${f.fix}`,
+      suggested_change: f.suggested_change ?? null,
+      source: f.source ?? null,
+      candidate: f.candidate ?? null,
+      notes: [...fixedNotes(byId.get(f.candidate ?? "")), ...(problem !== null ? [`Rule citation dropped: ${problem}`] : [])],
+      problem: f.problem,
+      consequence: f.consequence,
+      fix: f.fix,
+      ...(rule ? { rule } : {}),
+    };
+  };
+  return {
+    disabled: (source: string | null) => disabled(source, config),
+    // Whether the severity threshold lists a finding.
+    shown: (f: Pick<ReportFinding, "severity" | "candidate">) => shown(f, config, own),
+    floorOf,
+    toFinding,
+    redact: <T>(value: T): T => redactAll(value, (text) => redactByFingerprint(text, scan.secretFingerprints)),
+  };
+}
+
 // `required`: the candidates that need a disposition (requiredCandidates);
 // `disposed`: how many of them have exactly one. `notes`: the length notes
 // (lengthNotes) of a rejected answer, never a reason to reject it. `hidden`:
@@ -830,41 +884,7 @@ export function checkSubmission(args: {
   const disposed = live.filter((c) => dispositions.get(c.id) === 1).length;
   if (errors.length > 0) return done(disposed);
 
-  const floors = new Map(manifest.lenses.map((l) => [l.name, l.confidenceFloor]));
-  const floorOf = (source: string | null): number => {
-    const lensFloor = source?.startsWith("lens:") ? floors.get(source.slice("lens:".length)) : undefined;
-    return Math.max(args.confidenceFloor ?? GLOBAL_CONFIDENCE_FLOOR, lensFloor ?? 0);
-  };
-  const toFinding = (f: (typeof sub.findings)[number]): ReportFinding => {
-    let rule: RuleCitation | null = null;
-    const problem = f.rule ? ruleProblem(f.rule, args.instructionFiles ?? []) : null;
-    // A finding stands on its own evidence: a citation that does not hold is
-    // dropped, never the finding, and a note on the finding says why.
-    if (f.rule && problem === null) {
-      const path = rulePath(f.rule.file);
-      const source = (args.instructionFiles ?? []).find((file) => file.path === path)?.source;
-      rule = { file: path, heading: f.rule.heading ?? null, quote: unquoted(f.rule.quote).trim(), ...(source ? { source } : {}) };
-    }
-    return {
-      origin: "agent",
-      severity: f.severity,
-      category: f.category,
-      confidence: f.confidence,
-      file_path: f.file_path,
-      line_number: f.line_number,
-      line_end: f.line_end ?? f.line_number,
-      title: f.title,
-      description: `${f.problem} ${f.consequence} ${f.fix}`,
-      suggested_change: f.suggested_change ?? null,
-      source: f.source ?? null,
-      candidate: f.candidate ?? null,
-      notes: [...fixedNotes(byId.get(f.candidate ?? "")), ...(problem !== null ? [`Rule citation dropped: ${problem}`] : [])],
-      problem: f.problem,
-      consequence: f.consequence,
-      fix: f.fix,
-      ...(rule ? { rule } : {}),
-    };
-  };
+  const { floorOf, toFinding } = findingRules(args);
   // Only a tiered answer (args.tier) holds observations.
   const observed = sub.findings.filter((f) => f.tier === "observation");
   const findings: ReportFinding[] = [];
@@ -900,9 +920,7 @@ export function checkSubmission(args: {
   const parts = new Map<ReportFinding, ReportFinding[]>();
   const keptPossible = uncounted(dedup(uncounted(possible, findings, keptApart), same, parts), kept, same, parts).filter((f) => {
     if (shown(f, config, own)) return true;
-    const lensFloor = f.source?.startsWith("lens:") ? floors.get(f.source.slice("lens:".length)) : undefined;
-    const floor = Math.max(args.confidenceFloor ?? GLOBAL_CONFIDENCE_FLOOR, lensFloor ?? 0);
-    lowConfidence.push({ title: f.title, file_path: f.file_path, confidence: f.confidence!, floor });
+    lowConfidence.push({ title: f.title, file_path: f.file_path, confidence: f.confidence!, floor: floorOf(f.source) });
     return false;
   });
   // An observation that is one defect with a finding or a possible issue is

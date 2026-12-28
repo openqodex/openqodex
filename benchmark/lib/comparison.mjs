@@ -5,7 +5,7 @@
 import { existsSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import { benchRoot, caseHash, git, readLock } from "./cases.mjs";
+import { benchRoot, caseHash, checkoutDirty, git, readLock } from "./cases.mjs";
 import { entryProblems, hashFolder, hashReviewedFolder, sha256 } from "./index.mjs";
 import { toolName } from "./aacr-board.mjs";
 import { boardConfigOf, boardToolName } from "./martian-board.mjs";
@@ -360,7 +360,7 @@ export function validateComparison(record, { root = benchRoot, build } = {}) {
 }
 
 // A comparison release uses the accepted record committed on this branch.
-// Admission checks the checkout; runtime access is logged in the cache.
+// Admission checks the checkout, the run's own records aside.
 // Conversion and a judge check the run's saved build against the record;
 // only admission also checks the installed bundle and its provenance.
 export function comparisonRelease(manifest, { root = benchRoot, admit = false } = {}) {
@@ -393,7 +393,7 @@ export function comparisonRelease(manifest, { root = benchRoot, admit = false } 
     need(provenance.dirty === false && provenance.commitTree === b.tree, "comparison build provenance must be clean");
   }
   need(record.suites[suite] && split === "test" && record.suites[suite].splitHash === splitHash, "comparison suite or test split differs from the accepted pins");
-  if (admit) need(git(repo, "status", "--porcelain").trim() === "", "comparison release requires a clean checkout; the tree is dirty");
+  if (admit) need(!checkoutDirty(repo), "comparison release requires a clean checkout; the tree is dirty");
   return { release, package: p, comparison: { release, hash: checked.hash }, buildLabel: `local build ${b.commit}` };
 }
 

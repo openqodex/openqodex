@@ -11,11 +11,12 @@ export function makeHome(): string {
   return tempDir("oq-graph-home-");
 }
 
-// A real git repo in a temp folder holding `files`.
+// A real git repo in a temp folder holding `files`. Its ids are SHA-1,
+// whatever git's own default is: kept facts are found by them (blobId).
 export function makeRepo(files: Record<string, string>): string {
   const root = tempDir("oq-graph-");
   writeFiles(root, files);
-  git(root, "init", "-q");
+  git(root, "init", "-q", "--object-format=sha1");
   git(root, "config", "user.email", "test@example.com");
   git(root, "config", "user.name", "test");
   return root;
@@ -36,6 +37,13 @@ export function commitAll(root: string): string {
   git(root, "add", "-A");
   git(root, "commit", "-q", "-m", "base");
   return git(root, "rev-parse", "HEAD").trim();
+}
+
+// The same for thousands of files: git writes them into one pack, which
+// takes a twentieth of the time of one object file for each.
+export function commitMany(root: string): string {
+  git(root, "-c", "core.bigFileThreshold=1", "add", "-A");
+  return commitAll(root);
 }
 
 // "path:line" of the line holding `marker` in a fixture file.

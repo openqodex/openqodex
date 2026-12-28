@@ -12,12 +12,17 @@
 // 6. An npm release run of the Greptile suite spends its reviews, then the Greptile judge refuses it: that judge
 //    checks the run's build against the comparison's local build, which an npm package has none of.
 // 7. A future package run's manifest omits build.harness (HEAD) or build.harnessDirty.
+// 8. A stopped npm release run cannot be resumed: its own access line, or its wave's journal, makes the checkout
+//    look dirty (issue 478).
+// 9. The clean check is loosened too far: an edit to the harness, or an access line someone changed or removed,
+//    passes for the run's own record.
+// 10. A run is resumed on another harness commit, so the manifest names a harness that ran only part of it.
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, afterEach, expect, it, vi } from "vitest";
-import { benchRoot, git } from "../lib/cases.mjs";
+import { benchRoot, checkoutDirty, git } from "../lib/cases.mjs";
 import { preparePackage } from "../lib/package.mjs";
 import { selectCases, truthOf } from "../lib/suites.mjs";
 import { packageBuild } from "../run.mjs";
@@ -78,16 +83,18 @@ const cleanBenchmark = () => {
     mkdirSync(join(repo, "benchmark", file, ".."), { recursive: true });
     cpSync(join(benchRoot, file), join(repo, "benchmark", file), { recursive: true });
   }
+  mkdirSync(join(repo, "benchmark/index"));
+  writeFileSync(join(repo, "benchmark/index/heldout-access.jsonl"), `${JSON.stringify({ runId: "an-earlier-run" })}\n`);
   git(repo, "init", "-q");
   git(repo, "add", "-A");
   git(repo, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", "Fixture");
-  return { repo, root: join(repo, "benchmark") };
+  return { repo, root: join(repo, "benchmark"), log: join(repo, "benchmark/index/heldout-access.jsonl") };
 };
-const selection = (packageRecord, registryAnswer) => {
+const selection = (packageRecord, registryAnswer, { tracked = false } = {}) => {
   vi.stubEnv("OPENQODEX_BENCH_CACHE", tempDir("oq-release-package-cache-"));
   const accessLog = join(tempDir("oq-release-package-index-"), "heldout-access.jsonl");
   const checkout = cleanBenchmark();
-  const options = { suite: "martian", split: "test", release: "0.23.0", packageRecord, registryAnswer, runId: "test-run", by: "tester", purpose: "score", accessLog, root: checkout.root };
+  const options = { suite: "martian", split: "test", release: "0.23.0", packageRecord, registryAnswer, runId: "test-run", by: "tester", purpose: "score", accessLog: tracked ? checkout.log : accessLog, root: checkout.root };
   return { accessLog, checkout, select: () => selectCases(options) };
 };
 
@@ -125,6 +132,63 @@ it("an npm release run on a dirty checkout is refused before any held-out case i
   expect(existsSync(s.accessLog), "the access log gained a line").toBe(false);
 });
 
+it("a stopped npm release run is admitted again on the same harness, after its own access line and wave journal", () => {
+  const s = selection(record(), answer(), { tracked: true });
+  const first = s.select();
+  mkdirSync(join(s.checkout.root, "index/waves"));
+  writeFileSync(join(s.checkout.root, "index/waves/w1.jsonl"), `${JSON.stringify({ kind: "wave" })}\n`);
+  expect(s.select()).toEqual(first);
+  const lines = readFileSync(s.checkout.log, "utf8").trim().split("\n").map((l) => JSON.parse(l));
+  expect(lines.map((l) => l.runId), "a start left no line in the repository's access log").toEqual(["an-earlier-run", "test-run", "test-run"]);
+  expect(new Set(lines.slice(1).map((l) => l.harness))).toEqual(new Set([git(s.checkout.repo, "rev-parse", "HEAD").trim()]));
+});
+
+it("an edit to the harness, or to a committed access line, is still a dirty checkout on a resume", () => {
+  for (const [why, edit] of [
+    ["a harness file changed", ({ root }) => writeFileSync(join(root, "splits/martian-v1.json"), "{}\n")],
+    ["a new file beside the access log", ({ root }) => writeFileSync(join(root, "index/scratch.json"), "{}\n")],
+    ["a file in the wave folder that is no journal", ({ root }) => { mkdirSync(join(root, "index/waves")); writeFileSync(join(root, "index/waves/patch.mjs"), "\n"); }],
+    ["a committed access line changed", ({ log }) => writeFileSync(log, readFileSync(log, "utf8").replace("an-earlier-run", "another-run"))],
+    ["a line put before a committed access line", ({ log }) => writeFileSync(log, `{"runId":"put-in"}\n${readFileSync(log, "utf8")}`)],
+    ["the access log emptied", ({ log }) => writeFileSync(log, "")],
+    ["the access log removed", ({ log }) => rmSync(log)],
+  ]) {
+    const { repo, root, log } = cleanBenchmark();
+    expect(checkoutDirty(repo), "the untouched checkout reads as dirty").toBe(false);
+    edit({ root, log });
+    expect(checkoutDirty(repo), `${why}, and the checkout passed as clean`).toBe(true);
+  }
+});
+
+it("a run is resumed only on the harness commit and the package its manifest names, and a folder that holds a run takes no new one", () => {
+  const cache = cacheWithPackage();
+  const head = git(benchRoot, "rev-parse", "HEAD").trim();
+  const start = (build, ...flags) => startFrom({ build }, ...flags);
+  const startFrom = (manifest, ...flags) => {
+    const out = tempDir("oq-release-package-resume-");
+    writeFileSync(join(out, "manifest.json"), JSON.stringify(manifest));
+    const r = spawnSync(process.execPath, [join(benchRoot, "run.mjs"), "--package", "npm:9.9.9", "--cases", "ts-removed-export", "--reviewers", "claude", "--max-usd", "1", "--max-minutes", "60", "--dry-run", ...flags, "--out", out], { encoding: "utf8", env: { ...process.env, OPENQODEX_BENCH_CACHE: cache } });
+    return { status: r.status, said: `${r.stdout}${r.stderr}` };
+  };
+  const other = start({ harness: "0".repeat(40), package: "npm:9.9.9" }, "--resume");
+  expect(other.status).toBe(2);
+  expect(other.said, "a resume on another harness commit was not refused").toContain(`was started by the harness commit ${"0".repeat(40)}`);
+  const release = start({ harness: head, package: "npm:9.9.8" }, "--resume");
+  expect(release.status).toBe(2);
+  expect(release.said, "a resume with another package was not refused").toContain("was started with npm:9.9.8, not npm:9.9.9");
+  // A local build's manifest names its package beside the build.
+  const local = startFrom({ build: { commit: head }, package: { spec: "local" } }, "--resume");
+  expect(local.status).toBe(2);
+  expect(local.said, "a local run was resumed with a package").toContain("was started with local, not npm:9.9.9");
+  const occupied = start({ harness: head, package: "npm:9.9.9" });
+  expect(occupied.status).toBe(2);
+  expect(occupied.said, "a new run was admitted to a folder that holds one").toContain("already holds a run");
+  // Case selection, which logs the access line, prints nothing before it is refused.
+  expect(occupied.said).not.toContain("Package openqodex");
+  const same = start({ harness: head, package: "npm:9.9.9" }, "--resume");
+  expect(same.said, "a resume on the run's own harness commit was refused").not.toMatch(/was started (by|with)|already holds a run/);
+});
+
 it("a future package run's build record carries harness (HEAD) and harnessDirty", async () => {
   const cache = cacheWithPackage();
   const pkg = await preparePackage("npm:9.9.9", { cache });
@@ -140,6 +204,9 @@ it("a future package run's build record carries harness (HEAD) and harnessDirty"
     harness: head,
     harnessDirty: false,
   });
+  // The run's own access line, written before a resume reads the build again, is not an edit to the harness.
+  appendFileSync(checkout.log, `${JSON.stringify({ runId: "test-run" })}\n`);
+  expect(packageBuild(pkg, { root: checkout.repo }).build).toMatchObject({ harness: head, harnessDirty: false });
   writeFileSync(join(checkout.repo, "scratch.txt"), "dirty\n");
   const dirty = packageBuild(pkg, { root: checkout.repo });
   expect(dirty.build).toMatchObject({ harness: head, harnessDirty: true });

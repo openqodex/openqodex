@@ -219,7 +219,8 @@ export function readVerifiedLastReport(home: string, repoRoot: string): { last: 
       report.change_id !== last.change_id ||
       !Array.isArray(report.findings) ||
       (report.observations !== undefined && !Array.isArray(report.observations)) ||
-      (report.possible !== undefined && !Array.isArray(report.possible))
+      (report.possible !== undefined && !Array.isArray(report.possible)) ||
+      (report.pre_existing !== undefined && !Array.isArray(report.pre_existing))
     ) {
       return null;
     }
@@ -253,7 +254,7 @@ export function readHomeCheckpoint(home: string, repoRoot: string, key: string):
     if (
       value === null ||
       typeof value !== "object" ||
-      value.version !== 1 ||
+      value.version !== 2 ||
       (value.changeId !== undefined && typeof value.changeId !== "string") ||
       (value.reviewer !== undefined && !isValidCheckpointReviewer(value.reviewer)) ||
       !Array.isArray(value.finders) ||

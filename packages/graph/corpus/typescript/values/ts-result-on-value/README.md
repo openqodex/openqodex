@@ -7,9 +7,11 @@ Sixteen nested result types stay readable. A longer chain stays unresolved.
 
 Nested callbacks preserve annotated and constructed receiver types.
 The mapped controls bind through both a saved result and a direct chain.
-The unmapped controls return a type through a workspace package's JavaScript export.
-Its solution config references build configs that the graph does not use for source mapping.
-Both result calls stay unknown, with no edge to Item.normalize.
+The built controls return a type through a workspace package's JavaScript export.
+The package's tsconfig.json references the build config that says which source the export is built from.
+Both result calls bind to Item.normalize.
+The unmapped controls do the same through a package with no tsconfig.
+Nothing maps its export to a source, so both result calls stay unknown, with no edge to Item.normalize.
 
 Promise methods stay external until the result is awaited.
 Awaited chains and awaited local initializers bind to the declared result.

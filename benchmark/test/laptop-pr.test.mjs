@@ -14,13 +14,16 @@
 // 6. Pull request reviews lose the planted path's graph and web options.
 // 7. The flags still refuse laptop reviewers for pull request cases.
 // 8. Build validation hides a development case's missing cached truth.
+// 9. A reviewer with web tools opens the pull request it reviews and reads
+//    the comments it is scored on (issue 193), in any suite of public pull
+//    requests, whichever flag names the suite.
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { repoRoot } from "../lib/cases.mjs";
 import { laptopReviewArgs, planJobs, runManifest, sampleRecord } from "../lib/runner.mjs";
-import { aacrTruth, listCases, readCase, specCopy } from "../lib/suites.mjs";
+import { SUITES, aacrTruth, listCases, readCase, specCopy } from "../lib/suites.mjs";
 import { loadRun, scoreRun } from "../score.mjs";
 import { removeTempDirs, tempDir } from "../../tests/temp-dirs.mjs";
 
@@ -50,6 +53,16 @@ describe("a laptop run of pull request cases", () => {
     expect(p.status).toBe(2);
     expect(p.stderr).toContain("the aacr test split is held out: no held-out case runs before a release");
     expect(p.cacheMade).toBeNull();
+  });
+
+  it("refuses web access in every suite of public pull requests, before it reads a case", () => {
+    const named = Object.keys(SUITES).map((suite) => ["--suite", suite]);
+    for (const which of [...named, ["--cases", c.id], ["--seen-diagnostic"]]) {
+      const p = run([...which, "--web", "on", "--reviewers", "claude", "--max-usd", "1", "--max-minutes", "20", "--dry-run"]);
+      expect(p.status, which.join(" ")).toBe(2);
+      expect(p.stderr.split("\n")[0], which.join(" ")).toMatch(/^--web on: .* public pull requests/);
+      expect(p.cacheMade, which.join(" ")).toBeNull();
+    }
   });
 
   it("refuses missing development truth before checking the build", () => {

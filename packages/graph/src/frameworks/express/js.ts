@@ -39,7 +39,10 @@ export function pos(node: Node): Pos {
 // object literal with its literal-keyed properties; `other` anything else.
 // A list the reader cut at MAX_ITEMS (arguments, items, properties) carries
 // `more`, how many it left out, so no reader of the fact takes a cut list
-// for the whole one.
+// for the whole one. An object with an entry the reader did not read (a
+// spread, a computed key, one past MAX_ITEMS) carries `open`, how many of
+// its `props` stand before the last such entry: it may write any of those
+// again, and any key not in `props` (see `propOf`).
 export type Expr =
   | ({ t: "str"; v: string } & Pos)
   | ({ t: "dyn"; parts: ({ s: string } | { ref: string[] })[] | null } & Pos)
@@ -48,7 +51,7 @@ export type Expr =
   | ({ t: "member"; obj: Expr; prop: string } & Pos)
   | ({ t: "fn"; params: number } & Pos)
   | ({ t: "array"; items: Expr[]; more?: number } & Pos)
-  | ({ t: "object"; props: { key: string; value: Expr }[]; more?: number } & Pos)
+  | ({ t: "object"; props: { key: string; value: Expr }[]; more?: number; open?: number } & Pos)
   | ({ t: "other" } & Pos);
 
 // How much of one expression is read before the rest becomes `other`: a
@@ -377,23 +380,36 @@ function read(node: Node | null, depth: number, budget: { left: number }): Expr 
     case "object": {
       const props: { key: string; value: Expr }[] = [];
       let more = 0;
+      let open: number | null = null;
       for (const c of node.namedChildren) {
         if (props.length >= MAX_ITEMS) {
-          if (c.type === "pair" || c.type === "shorthand_property_identifier" || c.type === "spread_element") more++;
+          if (c.type !== "pair" && c.type !== "shorthand_property_identifier" && c.type !== "spread_element") continue;
+          more++;
+          open = props.length;
           continue;
         }
         if (c.type === "pair") {
           const key = c.childForFieldName("key");
           const k = key?.type === "property_identifier" ? key.text : stringValue(key);
           if (k !== null) props.push({ key: k, value: read(c.childForFieldName("value"), depth + 1, budget) });
+          else if (key?.type !== "number") open = props.length;
         } else if (c.type === "shorthand_property_identifier") props.push({ key: c.text, value: { t: "ref", path: [c.text], ...pos(c) } });
+        else if (c.type === "spread_element") open = props.length;
       }
-      return more > 0 ? { t: "object", props, more, ...p } : { t: "object", props, ...p };
+      return { t: "object", props, ...(more > 0 ? { more } : {}), ...(open !== null ? { open } : {}), ...p };
     }
     default:
       if (FN_TYPES.has(node.type)) return { t: "fn", params: paramCount(node), ...p };
       return { t: "other", ...p };
   }
+}
+
+// The value an object gives a key, as the language evaluates it: the last
+// entry that writes the key. "unread" when an entry the reader did not read
+// may write it after that one, or may be the only one that does.
+export function propOf(e: Extract<Expr, { t: "object" }>, key: string): Expr | "unread" | undefined {
+  const at = e.props.map((p) => p.key).lastIndexOf(key);
+  return at < (e.open ?? -1) ? "unread" : e.props[at]?.value;
 }
 
 // A reader of the one depth-first pass over a tree that the core extractor
@@ -506,7 +522,7 @@ export function isExpr(v: unknown, depth = 0): v is Expr {
     case "array":
       return list(e.items) && e.items.every((a) => isExpr(a, depth + 1)) && more(e.more);
     case "object":
-      return list(e.props) && e.props.every((p) => typeof p === "object" && p !== null && typeof (p as { key?: unknown }).key === "string" && isExpr((p as { value?: unknown }).value, depth + 1)) && more(e.more);
+      return list(e.props) && e.props.every((p) => typeof p === "object" && p !== null && typeof (p as { key?: unknown }).key === "string" && isExpr((p as { value?: unknown }).value, depth + 1)) && more(e.more) && (e.open === undefined || Number.isInteger(e.open));
     case "other":
       return true;
     default:

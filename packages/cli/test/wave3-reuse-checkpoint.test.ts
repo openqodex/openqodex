@@ -153,7 +153,7 @@ describe("Wave 3.2: home checkpoint storage", () => {
   it("reads, writes, deletes, refuses invalid/symlink/oversized checkpoints, and prunes stale checkpoints", () => {
     const key = "a".repeat(64);
     const data = {
-      version: 1 as const,
+      version: 2 as const,
       changeId: "e".repeat(64),
       reviewer: { driver: "claude", model: "opus", effort: "medium" },
       finders: [],
@@ -162,19 +162,24 @@ describe("Wave 3.2: home checkpoint storage", () => {
     expect(writeHomeCheckpoint(s.oqHome, s.repo, key, data)).toBe(true);
     expect(readHomeCheckpoint(s.oqHome, s.repo, key)).toEqual(data);
 
+    // Progress from before the verifiers named an effect is refused.
+    const beforeKey = "f".repeat(64);
+    expect(writeHomeCheckpoint(s.oqHome, s.repo, beforeKey, { ...data, version: 1 as never })).toBe(true);
+    expect(readHomeCheckpoint(s.oqHome, s.repo, beforeKey)).toBeNull();
+
     // Invalid keys refused.
     expect(readHomeCheckpoint(s.oqHome, s.repo, "not-hex")).toBeNull();
     expect(() => writeHomeCheckpoint(s.oqHome, s.repo, "../escape", data)).toThrow();
 
     // Oversized checkpoint (> 2 MB) returns false and is not written.
     const bigData = {
-      version: 1 as const,
+      version: 2 as const,
       finders: [
         {
           unitId: "u1",
           passRole: "finder:u1:all",
           hunkIds: ["h1"],
-          answer: { version: "find-2" as const, change_id: "x", unit: "u1", examined: ["h1"], analysis: [], candidates: [] },
+          answer: { version: "find-3" as const, change_id: "x", unit: "u1", examined: ["h1"], candidates: [] },
           briefCarried: [],
           digestCarried: [],
           delivered: [],
@@ -334,9 +339,9 @@ describe("Wave 3.2b: --reuse, --fresh, and cross-run finding diffs", () => {
   }, 60_000);
 
   it("saves mid-review checkpoint on incomplete staged run, resumes on re-run, deletes on complete, and resets+re-saves with --fresh", async () => {
-    // Make two large-enough files (~45 KB each) so staged review splits them into 2 units (u1 and u2).
-    writeFileSync(join(s.repo, "a.ts"), `${Array.from({ length: 700 }, (_, i) => `export const a_${i} = "${"x".repeat(55)}";`).join("\n")}\n`);
-    writeFileSync(join(s.repo, "b.ts"), `${Array.from({ length: 700 }, (_, i) => `export const b_${i} = "${"y".repeat(55)}";`).join("\n")}\n`);
+    // Two files of ~12 KB, too much for one unit: a.ts is u1 and b.ts is u2.
+    writeFileSync(join(s.repo, "a.ts"), `${Array.from({ length: 150 }, (_, i) => `export const a_${i} = "${"x".repeat(55)}";`).join("\n")}\n`);
+    writeFileSync(join(s.repo, "b.ts"), `${Array.from({ length: 150 }, (_, i) => `export const b_${i} = "${"y".repeat(55)}";`).join("\n")}\n`);
 
     const { global } = parseFlags(["--cwd", s.repo, "--no-color", "--no-install"], {});
 
@@ -627,8 +632,8 @@ describe("Wave 3.2b: --reuse, --fresh, and cross-run finding diffs", () => {
         `version: 1\nreview:\n  deep: ${deep}\n  reviewers:\n    - tool: claude\n      model: opus\n      effort: medium\n`,
       );
     };
-    writeFileSync(join(s.repo, "a.ts"), `${Array.from({ length: 700 }, (_, i) => `export const a_${i} = "${"x".repeat(55)}";`).join("\n")}\n`);
-    writeFileSync(join(s.repo, "b.ts"), `${Array.from({ length: 700 }, (_, i) => `export const b_${i} = "${"y".repeat(55)}";`).join("\n")}\n`);
+    writeFileSync(join(s.repo, "a.ts"), `${Array.from({ length: 150 }, (_, i) => `export const a_${i} = "${"x".repeat(55)}";`).join("\n")}\n`);
+    writeFileSync(join(s.repo, "b.ts"), `${Array.from({ length: 150 }, (_, i) => `export const b_${i} = "${"y".repeat(55)}";`).join("\n")}\n`);
 
     const { global } = parseFlags(["--cwd", s.repo, "--no-color", "--no-install"], {});
 

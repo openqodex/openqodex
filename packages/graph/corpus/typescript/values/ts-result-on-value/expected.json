@@ -60,6 +60,18 @@
       "site": "src/promises.ts:22",
       "tier": "certain",
       "kind": "calls"
+    },
+    {
+      "to": "src/item.ts#Item.normalize",
+      "site": "src/built-results.ts:8",
+      "tier": "likely",
+      "kind": "calls"
+    },
+    {
+      "to": "src/item.ts#Item.normalize",
+      "site": "src/built-results.ts:12",
+      "tier": "likely",
+      "kind": "calls"
     }
   ],
   "unknowns": [

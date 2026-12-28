@@ -117,6 +117,17 @@ describe("the build's provenance", () => {
     expect(treeState(dir).tree).toBe(added.tree);
   });
 
+  it("calls the tree clean after a run logged its access and its wave, which no build reads", () => {
+    const dir = repo();
+    const clean = treeState(dir);
+    mkdirSync(join(dir, "benchmark/index/waves"), { recursive: true });
+    writeFileSync(join(dir, "benchmark/index/heldout-access.jsonl"), "{}\n");
+    writeFileSync(join(dir, "benchmark/index/waves/w1.jsonl"), "{}\n");
+    expect(treeState(dir)).toEqual(clean);
+    writeFileSync(join(dir, "benchmark/index/other.json"), "{}\n");
+    expect(treeState(dir).dirty).toBe(true);
+  });
+
   it("refuses a bundle that is not the one built, and a run with no record of its build", () => {
     const prov = { commit: "c1", tree: "t1", commitTree: "t1", dirty: false, bundleHash: "b1" };
     expect(provenanceProblems(prov, "b1")).toEqual([]);

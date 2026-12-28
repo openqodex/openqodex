@@ -59,6 +59,7 @@ import { execFileSync } from "node:child_process";
 import { appendFileSync, closeSync, cpSync, existsSync, fstatSync, linkSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
+import { RUN_RECORDS } from "./cases.mjs";
 import { REVIEWER_FAILED } from "./reviewers.mjs";
 import { SCAN_CONFIG } from "./scan-score.mjs";
 import { RULES_VERSION, jobIdOf, shownFindings } from "./score.mjs";
@@ -69,13 +70,15 @@ import { retryOnce } from "./halts.mjs";
 // `openqodex review`), the same for planted and pull request cases.
 // `intentFile`: the case's stated intent (caseIntent), with --intent on.
 // `stages`: the run's --stages, passed on as it is; left out, none.
-export function laptopReviewArgs({ repo, reportDir, job, web, timeout, instructionsRef, configPath, intentFile, stages }) {
+// `effort`: the run's --reviewer-effort, passed on as it is; left out, none.
+export function laptopReviewArgs({ repo, reportDir, job, web, timeout, instructionsRef, configPath, intentFile, stages, effort }) {
   const args = ["review", "--cwd", repo, "--report-dir", reportDir, "--reviewer", job.reviewer, "--reviewer-web", web, "--timeout", String(timeout), "--no-color"];
   if (configPath !== undefined) args.push("--config", configPath);
   if (instructionsRef !== undefined) args.push("--instructions-ref", instructionsRef);
   if (!job.graph) args.push("--no-graph");
   if (intentFile !== undefined) args.push("--intent-file", intentFile);
   if (stages !== undefined) args.push("--stages", stages);
+  if (effort !== undefined) args.push("--reviewer-effort", effort);
   return args;
 }
 
@@ -628,6 +631,8 @@ export function resumeProblems(earlier, now) {
   same("stated intent", earlier.review?.intent ?? "off", now.review?.intent ?? "off");
   // A run made before --stages, or without it, passed none.
   same("review mode (--stages)", earlier.review?.stages ?? null, now.review?.stages ?? null);
+  // A run made before --reviewer-effort, or without it, passed none.
+  same("reviewer effort (--reviewer-effort)", earlier.review?.effort ?? null, now.review?.effort ?? null);
   same("review timeout in seconds", earlier.review?.timeoutSeconds, now.review?.timeoutSeconds);
   // The tools folder a model review reads its scanners from.
   same("install root", earlier.review?.installRoot, now.review?.installRoot);
@@ -667,7 +672,8 @@ function gitOut(dir, args, env) {
 
 // The commit, the tree the work tree holds now (every file git sees, staged
 // or not, untracked included, through a temporary index so the real one is
-// not touched), the commit's own tree, and whether the two differ.
+// not touched; a run's own records, which no build reads, stay as
+// committed), the commit's own tree, and whether the two differ.
 export function treeState(dir) {
   const env = {};
   for (const [k, v] of Object.entries(process.env)) if (!k.startsWith("GIT_") && v !== undefined) env[k] = v;
@@ -676,7 +682,7 @@ export function treeState(dir) {
   let tree;
   try {
     gitOut(dir, ["read-tree", "HEAD"], withIndex);
-    gitOut(dir, ["add", "-A"], withIndex);
+    gitOut(dir, ["add", "-A", "--", ".", ...RUN_RECORDS.map((p) => `:(exclude)${p}`)], withIndex);
     tree = gitOut(dir, ["write-tree"], withIndex);
   } finally {
     rmSync(temp, { recursive: true, force: true });

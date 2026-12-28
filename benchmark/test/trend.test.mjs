@@ -35,6 +35,9 @@
 // 10. A clean npm package release run is refused at accept for lacking
 //     build.dirty, or a package run with harnessDirty true, tampered
 //     integrity, edited harness/integrity or registry mismatch is accepted.
+// 11. A comparison record pins an entry by the hash of its bytes, and
+//     --accept rewrites the entry, so the record a person signed stops
+//     validating (issue 286).
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -417,6 +420,34 @@ describe("a run that cannot be a baseline is accepted, or the accepted entry cha
     expect(readEntryAt(join(root, "index"), ACCEPTED.runId)).toMatchObject({ accepted: true, acceptedBy: "Sid" });
     const shown = trend(["--index", join(root, "index")]);
     expect(shown.status, shown.stdout + shown.stderr).toBe(0);
+  });
+
+  it("refuses to accept a run a comparison record pins, signed or not, and names the record; accept, then attach, works", async () => {
+    const { index, root } = await indexWith({ before: (c) => c < 6, after: (c) => c < 6, cases: TWENTY.slice(0, 8), repeat: 1 });
+    const entryFile = join(index, "runs", `${NEWER.runId}.json`);
+    const recordFile = join(index, "comparisons", "compare-fixture.json");
+    const pointerFile = join(index, "accepted.json");
+    const record = (runs, acceptance) => write(recordFile, `${JSON.stringify({ version: 1, release: "compare-fixture", runs, acceptance }, null, 2)}\n`);
+    const pin = () => [{ runId: NEWER.runId, sha256: sha(readFileSync(entryFile)) }];
+    const unsigned = { person: "", date: "", hash: "" };
+    const accept = () => trend(["--accept", NEWER.runId, "--by", "Sid", "--index", index, "--results", root]);
+    for (const [acceptance, state] of [[{ person: "Sid", date: "2026-11-08", hash: "f".repeat(64) }, "signed by Sid on 2026-11-08"], [unsigned, "not signed yet"]]) {
+      record(pin(), acceptance);
+      const before = [entryFile, pointerFile].map((f) => readFileSync(f, "utf8"));
+      const refused = accept();
+      expect(refused.status, refused.stdout + refused.stderr).toBe(2);
+      expect(refused.stderr).toContain("comparisons/compare-fixture.json");
+      expect(refused.stderr).toContain(state);
+      expect([entryFile, pointerFile].map((f) => readFileSync(f, "utf8"))).toEqual(before);
+    }
+    // The way out the message gives: off the record, accept, attach again.
+    record([], unsigned);
+    const accepted = accept();
+    expect(accepted.status, accepted.stdout + accepted.stderr).toBe(0);
+    record(pin(), unsigned);
+    const again = accept();
+    expect(again.stderr).toMatch(/already accepted/);
+    expect(again.stderr).not.toContain("compare-fixture");
   });
 
   it("refuses an entry whose numbers no longer match its run's score, a missing run folder and a changed one, before writing either file", async () => {

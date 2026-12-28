@@ -47,7 +47,7 @@ import type {
   ScannerSeverity as StaticFindingSeverity,
   StaticFinding,
 } from "@openqodex/core";
-import { ARG_BUDGET_BYTES, checkoutReason, describeFailure, execTool, splitArgs, stderrTail } from "../exec.js";
+import { ARG_BUDGET_BYTES, checkoutReason, execTool, splitArgs, stderrTail, throwIfFailed } from "../exec.js";
 import type { Scratch } from "../scratch.js";
 import type { Adapter } from "./index.js";
 import { folderList, folderName, suchAs } from "./words.js";
@@ -485,12 +485,11 @@ async function execGolangci(
   // higher = config / analysis error. It writes the JSON report
   // to stdout for 0 and 1 (and often still emits a JSON report on
   // a partial analysis error). Prefer stdout whenever it carries
-  // a JSON object; only a missing binary or an empty-output
-  // failure is fatal.
-  const failed = describeFailure("golangci-lint", result, timeoutMs);
-  if (result.failure === "not_found" && failed) throw new Error(failed);
+  // a JSON object; only a missing binary, a report cut at the
+  // output limit or an empty-output failure is fatal.
+  if (result.failure === "not_found" || result.failure === "overflow") throwIfFailed("golangci-lint", result, timeoutMs);
   if (result.stdout.includes("{")) return result.stdout;
-  if (failed) throw new Error(failed);
+  throwIfFailed("golangci-lint", result, timeoutMs);
   if (result.exitCode !== null && result.exitCode !== 0) {
     throw new Error(`golangci-lint exit ${result.exitCode}: ${stderrTail(result)}`);
   }
