@@ -36,7 +36,7 @@ import type {
 } from "@openqodex/core";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { execTool, runInChunks, stderrTail, throwIfFailed } from "../exec.js";
+import { execTool, runInChunks, SplitChunkError, stderrTail, throwIfFailed } from "../exec.js";
 import { safeFileArgs } from "../safe-args.js";
 import type { Adapter } from "./index.js";
 import { withOwnedConfig } from "./owned-config.js";
@@ -84,20 +84,22 @@ export async function runSquawk(args: {
   changedPaths: string[];
   tool: ResolvedTool | null;
   scratch: Scratch;
+  timeoutMs?: number;
 }): Promise<AdapterResult> {
   const files = sqlFiles(args.changedPaths);
   if (files.length === 0) return { findings: [], error: null };
   if (!args.tool) return { findings: [], error: "not installed" };
 
   const tool = args.tool;
+  const timeoutMs = args.timeoutMs !== undefined ? Math.min(SQUAWK_TIMEOUT_MS, Math.max(1, Math.floor(args.timeoutMs))) : SQUAWK_TIMEOUT_MS;
   const run = async (config: string): Promise<AdapterResult> => {
     // One process per chunk of files, so a whole-repo file list stays under
     // the argument limit; the findings of every chunk are merged.
     const cliArgs = (chunk: string[]): string[] => ["--reporter", "json", "-c", config, "--", ...chunk.map(globLiteral)];
     const completed: StaticFinding[] = [];
     try {
-      const findings = await runInChunks("squawk", files, SQUAWK_TIMEOUT_MS, async (chunk, left) => {
-        const stdout = await execSquawk(tool, cliArgs(chunk), args.repoDir, left);
+      const findings = await runInChunks("squawk", files, timeoutMs, async (chunk, left) => {
+        const stdout = await execSquawk(tool, cliArgs(chunk), args.repoDir, left, timeoutMs);
         try {
           return parseSquawkJson(stdout);
         } catch (err) {
@@ -115,18 +117,24 @@ export async function runSquawk(args: {
   return own !== null ? run(own) : withOwnedConfig(args.scratch.temp, SQUAWK_CONFIG, "", (config) => run(config));
 }
 
-async function execSquawk(tool: ResolvedTool, cliArgs: string[], cwd: string, timeoutMs: number): Promise<string> {
+async function execSquawk(tool: ResolvedTool, cliArgs: string[], cwd: string, timeoutMs: number, budgetMs: number): Promise<string> {
   const result = await execTool(tool.path, cliArgs, {
     cwd,
     timeoutMs,
     maxBytes: SQUAWK_OUTPUT_MAX_BYTES,
     env: tool.env,
   });
-  throwIfFailed("squawk", result, SQUAWK_TIMEOUT_MS);
+  throwIfFailed("squawk", result, budgetMs);
   if (result.exitCode === 0) return result.stdout;
   if (result.exitCode === 1 && result.stdout.trim().startsWith("[")) return result.stdout;
   // No changed file is left to check: each is gone, or the settings leave it out.
   if (result.exitCode === 1 && result.stderr.startsWith("Failed to find files for provided patterns")) return "";
+  // Exit code 101 is a Rust panic (for example on a single SQL file squawk's
+  // parser cannot handle). Split the chunk so the other files keep their findings.
+  if (result.exitCode === 101) {
+    const summary = stderrTail(result).split(/\r?\n\s+0:/)[0]!.replace(/\s+/g, " ").trim();
+    throw new SplitChunkError(`squawk exit ${result.exitCode}: ${summary}`);
+  }
   throw new Error(`squawk exit ${result.exitCode}: ${stderrTail(result)}`);
 }
 

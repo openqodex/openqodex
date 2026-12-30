@@ -19,12 +19,18 @@ import path from "node:path";
 import { parse as parseToml } from "smol-toml";
 import { redactSecrets } from "@openqodex/core";
 import type { AdapterResult, ResolvedTool, StaticFinding } from "@openqodex/core";
-import { describeFailure, execTool, stderrTail } from "../exec.js";
+import { describeFailure, execTool, scanBudgetMs, stderrTail } from "../exec.js";
 import type { Scratch } from "../scratch.js";
 import type { Adapter } from "./index.js";
 import { noLinkOnTheWay, readRepoFile, repoFileOrReason } from "./read.js";
 
 const GITLEAKS_TIMEOUT_MS = 60_000;
+const GITLEAKS_PER_FILE_TIMEOUT_MS = 50;
+const GITLEAKS_MAX_TIMEOUT_MS = 15 * 60_000;
+
+export function gitleaksBudgetMs(fileCount: number): number {
+  return scanBudgetMs(GITLEAKS_TIMEOUT_MS, fileCount, GITLEAKS_PER_FILE_TIMEOUT_MS, GITLEAKS_MAX_TIMEOUT_MS);
+}
 const REPORT_MAX_BYTES = 8 * 1024 * 1024;
 const GITLEAKS_CONFIG_MAX_BYTES = 1024 * 1024;
 // Always passed when the repo has no safe root config, so gitleaks cannot
@@ -45,7 +51,8 @@ export async function runGitleaks(args: GitleaksRunArgs): Promise<AdapterResult>
   if (args.timeoutMs !== undefined && !(args.timeoutMs > 0)) {
     return { findings: [], error: "gitleaks timed out after 0s" };
   }
-  const timeoutMs = args.timeoutMs === undefined ? GITLEAKS_TIMEOUT_MS : Math.min(GITLEAKS_TIMEOUT_MS, Math.max(1, Math.floor(args.timeoutMs)));
+  const scaled = gitleaksBudgetMs(args.changedPaths.length);
+  const timeoutMs = args.timeoutMs === undefined ? scaled : Math.min(scaled, Math.max(1, Math.floor(args.timeoutMs)));
   const deadline = Date.now() + timeoutMs;
 
   let reportDir: string | null = null;
@@ -119,7 +126,7 @@ export async function runGitleaks(args: GitleaksRunArgs): Promise<AdapterResult>
       maxBytes: 1024 * 1024,
       env: args.tool.env,
     });
-    const failed = describeFailure("gitleaks", result, left);
+    const failed = describeFailure("gitleaks", result, timeoutMs);
     if (failed) return { findings: [], error: failed };
     if (result.exitCode !== 0) {
       return { findings: [], error: `gitleaks exit ${result.exitCode}: ${stderrTail(result)}` };
@@ -267,6 +274,7 @@ export async function stageChangedFiles(
   tempRoot: string,
 ): Promise<StagedTree> {
   const dir = await fs.mkdtemp(path.join(tempRoot, "openqodex-gitleaks-src-"));
+  const createdDirs = new Set<string>([dir]);
   let fileCount = 0;
   let stagedIgnore = false;
   for (const rel of changedPaths) {
@@ -287,7 +295,11 @@ export async function stageChangedFiles(
       if (!noLinkOnTheWay(repoDir, normalized)) continue;
       const checked = await repoFileOrReason(repoDir, normalized, Number.MAX_SAFE_INTEGER);
       if ("reason" in checked) continue;
-      await fs.mkdir(path.dirname(dest), { recursive: true });
+      const parent = path.dirname(dest);
+      if (!createdDirs.has(parent)) {
+        await fs.mkdir(parent, { recursive: true });
+        createdDirs.add(parent);
+      }
       try {
         await fs.link(src, dest);
       } catch {

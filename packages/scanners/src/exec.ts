@@ -157,8 +157,13 @@ export function describeFailure(name: string, result: ExecResult, timeoutMs: num
   }
 }
 
+// Thrown when one file in a chunk broke the run (for example its report passed
+// the output limit, or the tool panicked on it), so `runInChunks` halves the
+// chunk down to the files that failed and keeps the findings from the rest.
+export class SplitChunkError extends Error {}
+
 // Thrown when a process printed more than its limit, so its report was cut.
-export class OutputLimitError extends Error {}
+export class OutputLimitError extends SplitChunkError {}
 
 // Throws when a run left nothing to read. Output past the limit gets an error
 // of its own, which `runInChunks` answers with smaller groups.
@@ -248,6 +253,7 @@ export async function runInChunks<T>(
   const chunks = splitArgs(files, ARG_BUDGET_BYTES);
   const tooLong: string[] = [];
   let limitReason = "";
+  let sawOutputLimit = false;
   const named = (): string => `${limitReason} for ${tooLong.join(", ")}`;
   for (let chunk = chunks.shift(); chunk; chunk = chunks.shift()) {
     try {
@@ -255,10 +261,11 @@ export async function runInChunks<T>(
       if (left <= 0) throw new Error(`${name} timed out after ${Math.round(timeoutMs / 1000)}s`);
       for (const item of await step(chunk, left)) out.push(item);
     } catch (err) {
-      if (!(err instanceof OutputLimitError)) {
+      if (!(err instanceof SplitChunkError)) {
         if (tooLong.length === 0) throw err;
         throw new Error(`${err instanceof Error ? err.message : String(err)}; ${named()}`);
       }
+      if (err instanceof OutputLimitError) sawOutputLimit = true;
       limitReason = err.message;
       if (chunk.length === 1) {
         tooLong.push(chunk[0]!);
@@ -268,6 +275,6 @@ export async function runInChunks<T>(
       }
     }
   }
-  if (tooLong.length > 0) throw new OutputLimitError(named());
+  if (tooLong.length > 0) throw sawOutputLimit ? new OutputLimitError(named()) : new SplitChunkError(named());
   return out;
 }
