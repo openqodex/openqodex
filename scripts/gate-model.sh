@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # The real-model tier: the end-to-end cases that call the real Claude Code
 # and the real Codex as the reviewer, then the planted scan sample of the
-# benchmark. It spends real usage, so it runs on a logged-in Mac once per
-# release, before the version pull request merges, and never in CI. The
+# benchmark. It spends real usage, so a maintainer runs it on a logged-in
+# Mac after a big change, not on every release, and never in CI. The
 # other tiers: pnpm gate:fast before a push, pnpm gate --full for the real
 # programs (scripts/gate.sh says what each runs).
 #

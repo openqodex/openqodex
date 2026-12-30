@@ -13,8 +13,8 @@
 #   still running every unit test and the golden run; that is the fast gate
 #   CI runs on ordinary pull requests.
 # - real model (pnpm gate:model, scripts/gate-model.sh): the model cases of
-#   the end-to-end tests and the planted scan sample, on a logged-in Mac,
-#   once per release. Never in CI.
+#   the end-to-end tests and the planted scan sample, on a logged-in Mac.
+#   A maintainer runs it after a big change, not on every release, and never in CI.
 # CI runs the same steps (.github/actions/gate, which both gate jobs in
 # .github/workflows/ci.yml use); keep the two in step, and a step this file
 # marks full_step is a step the action runs only when full is true. Pull

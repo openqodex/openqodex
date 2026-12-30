@@ -27,7 +27,8 @@ runs:
         ruby-version: "3.3"
     - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
       with:
-        # golangci-lint 2.12.2 is built with Go 1.26 and cannot check a newer Go.
+        # Pin Go 1.26, which the pinned golangci-lint supports; a Go newer
+        # than the one golangci-lint was built with fails scans.
         go-version: "1.26"
         cache: false
     - shell: bash

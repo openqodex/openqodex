@@ -48,7 +48,8 @@ RUN mkdir -p /etc/claude-code \
  && printf '%s\n' '{"env":{"DISABLE_AUTOUPDATER":"1","CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC":"1"}}' > /etc/claude-code/managed-settings.json \
  && claude --version
 
-# Go for golangci: 1.26, the Go golangci-lint 2.12.2 is built with. The
+# Go for golangci: pinned to 1.26, which the pinned golangci-lint supports
+# (a Go newer than the one golangci-lint was built with fails scans). The
 # archive is checked against the sha256 go.dev publishes.
 ARG WITH_GO=1
 ARG GO_VERSION=1.26.9
