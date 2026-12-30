@@ -21,6 +21,7 @@ import { fileURLToPath } from "node:url";
 const BENCHMARK_TESTS = "benchmark/test";
 // Unit tests that read documentation files outside packages/.
 const DOC_TESTS = [
+  "packages/cli/test/instruction-sections.test.ts",
   "packages/core/test/config-docs.test.ts",
   "packages/scanners/test/scanner-page-versions.test.ts",
   "tests/docs-index.test.ts",

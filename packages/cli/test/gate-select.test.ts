@@ -75,6 +75,7 @@ describe("the packages a change selects", () => {
       expect(r, p).toMatchObject({
         all: false,
         filters: [
+          "packages/cli/test/instruction-sections.test.ts",
           "packages/core/test/config-docs.test.ts",
           "packages/scanners/test/scanner-page-versions.test.ts",
           "tests/docs-index.test.ts",
@@ -86,6 +87,7 @@ describe("the packages a change selects", () => {
     expect(select(["packages/top/src/a.ts", "README.md"], map)).toMatchObject({
       all: false,
       filters: [
+        "packages/cli/test/instruction-sections.test.ts",
         "packages/core/test/config-docs.test.ts",
         "packages/scanners/test/scanner-page-versions.test.ts",
         "packages/top",
