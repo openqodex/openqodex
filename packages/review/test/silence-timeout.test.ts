@@ -534,6 +534,9 @@ describe("retry once on silence stop in one-step review (9)", () => {
     let starts = 0;
     let fallbackStarts = 0;
     const events: string[] = [];
+    // The developer's agent environment must not choose the reviewer here
+    // (issue 676): `reviewer: "auto"` would otherwise try that agent first.
+    for (const name of ["CLAUDECODE", "CODEX_THREAD_ID", "CURSOR_AGENT"]) vi.stubEnv(name, "");
 
     const primaryDriver: ReviewerDriver = {
       name: "claude",
