@@ -33,7 +33,7 @@ Project scope copies the shipped skill with its pinned version, and the Cursor a
 
 The project-scope skill is not a template: `init` copies it from `skills/openqodex/SKILL.md` in the package.
 
-User scope is the default. Project scope (`--project`) writes into the repository for a team to commit. A repository file written in user scope is added to `.git/info/exclude` so `git status` does not change, except the team section.
+User scope is the default. Project scope (`--project`) writes into the repository for a team to commit. A repository rule file written in user scope is kept out of commits by a local `.gitignore` beside it, without writing inside `.git`, except the team section which is committed.
 
 Every path below was read from the source named beside it on 2026-10-01; the MCP server rows on 2026-10-08. Anything marked "assumption, untested" was not confirmed and must not be written by `init` as if it were.
 
@@ -82,7 +82,7 @@ No template: `src/agents/targets.ts` builds each entry, and `src/agents/mcp.ts` 
 | What | Template | User scope | Project scope |
 |---|---|---|---|
 | Skill | `skill-stub.md` in user scope, `skills/openqodex/SKILL.md` in project scope | `~/.cursor/skills/openqodex/SKILL.md` | `.agents/skills/openqodex/SKILL.md` |
-| Rule | `cursor/openqodex-user.mdc` in user scope, `cursor/openqodex.mdc` in project scope | `.cursor/rules/openqodex.mdc` in the repository, excluded from git | `.cursor/rules/openqodex.mdc` |
+| Rule | `cursor/openqodex-user.mdc` in user scope, `cursor/openqodex.mdc` in project scope | `.cursor/rules/openqodex.mdc` in the repository, ignored by `.cursor/rules/.gitignore` | `.cursor/rules/openqodex.mdc` |
 | MCP server | `{ "type": "stdio", "command", "args" }` under `mcpServers.openqodex` | `~/.cursor/mcp.json` | `.cursor/mcp.json` |
 
 - Rule location and frontmatter: https://cursor.com/docs/context/rules. Project rules are `.mdc` files in `.cursor/rules`; the fields are `description`, `globs` and `alwaysApply`; `alwaysApply: true` makes the rule apply to every chat. User rules live in Cursor's settings, not on disk, so there is no user-level rule file.
@@ -95,10 +95,10 @@ No template: `src/agents/targets.ts` builds each entry, and `src/agents/mcp.ts` 
 | What | Template | User scope | Project scope |
 |---|---|---|---|
 | Skill | `skill-stub.md` in user scope, `skills/openqodex/SKILL.md` in project scope | `~/.cline/skills/openqodex/SKILL.md` | `.cline/skills/openqodex/SKILL.md` |
-| Rule | `cline/openqodex-user.md` in user scope, `cline/openqodex.md` in project scope | `~/Documents/Cline/Rules/openqodex.md` | `.clinerules/openqodex.md` |
+| Rule | `cline/openqodex-user.md` in user scope, `cline/openqodex.md` in project scope | `.clinerules/openqodex.md` in the repository, ignored by `.clinerules/.gitignore` (legacy `~/Documents/Cline/Rules/openqodex.md` removed by `--uninstall`) | `.clinerules/openqodex.md` |
 | MCP server | `{ "command", "args" }` under `mcpServers.openqodex` | `~/.cline/data/settings/cline_mcp_settings.json`, only when `~/.cline/data` is there | none: a note in the plan |
 
-- Rule paths: https://docs.cline.bot/features/cline-rules. Cline reads every file in `.clinerules/` (or `.cline/rules/`) at the project root; global rules are in `~/Documents/Cline/Rules` on macOS and Linux (`Documents\Cline\Rules` on Windows), with `~/.cline/rules` and `~/Cline/Rules` also searched. A rule with no frontmatter always applies. The plan's default (rule in the repository, excluded from git) also works; the global rule folder avoids touching the repository.
+- Rule paths: https://docs.cline.bot/features/cline-rules. Cline reads every file in `.clinerules/` (or `.cline/rules/`) at the project root; global rules live in `~/Documents/Cline/Rules` on macOS and Linux (`Documents\Cline\Rules` on Windows). Fresh `init` uses the per-repository `.clinerules/` folder so no machine-wide rule file is written; `init --uninstall` still removes a legacy `~/Documents/Cline/Rules/openqodex.md`. A rule with no frontmatter always applies.
 - Skill path conflict: the `skills` CLI table puts Cline skills in `.agents/skills/` and `~/.agents/skills/`; Cline's docs (https://docs.cline.bot/features/skills) list `.cline/skills/`, `.clinerules/skills/`, `.claude/skills/` and `~/.cline/skills/`, and not `.agents/skills/`. Write the path Cline's docs name. That Cline reads `.agents/skills/`: assumption, untested.
 
 - MCP server: https://docs.cline.bot/mcp/configuring-mcp-servers names `~/.cline/data/settings/cline_mcp_settings.json` for the Cline CLI, and no project file. The VS Code extension's file is not documented there, so when Cline is found but `~/.cline/data` is not there, and in project scope, `init` writes nothing for Cline and its plan names the entry to add in Cline's "Configure MCP Servers". The test is `~/.cline/data`, not `~/.cline`: `init` itself makes `~/.cline` for the skill, which would make a second run register the server where the first did not.

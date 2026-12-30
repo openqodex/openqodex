@@ -1,10 +1,11 @@
 // The few git lookups `init` and `hook` need. Never through a shell.
-import { execFile } from "node:child_process";
+import { execFile, spawnSync } from "node:child_process";
 import { realpathSync } from "node:fs";
-import { isAbsolute, relative, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { promisify } from "node:util";
+import { safeGitEnv } from "@openqodex/core";
 import type { Action } from "./plan.js";
-import { assertNotSymlink, readText } from "./files.js";
+import { assertNotSymlink, readText, sha256 } from "./files.js";
 import type { Guard } from "./guarded-fs.js";
 import type { InstallRecord } from "./record.js";
 
@@ -176,4 +177,91 @@ export function planUnexclude(excludeFile: string, line: string, repo: string, r
       forget();
     },
   };
+}
+
+function isIgnoredByGit(repoRoot: string, path: string): boolean {
+  return spawnSync("git", ["check-ignore", "-q", "--", path], { cwd: repoRoot, env: safeGitEnv(), stdio: "ignore", timeout: 15_000 }).status === 0;
+}
+
+// Keeps a user-scope rule file in the repository out of commits without
+// writing inside `.git`: creates a self-ignoring `.gitignore` beside the
+// rule file when none exists, or appends the rule's filename to an existing
+// one unless git already ignores the rule.
+export function planRuleGitignore(rulePath: string, repoRoot: string, record: InstallRecord, guard: Guard): Action {
+  const dir = dirname(rulePath);
+  const name = basename(rulePath);
+  const ignoreFile = join(dir, ".gitignore");
+  guard.check(ignoreFile);
+  const text = readText(ignoreFile);
+  if (text !== null) {
+    if (lines(text).includes(name) || isIgnoredByGit(repoRoot, rulePath)) {
+      return { verb: "skip", path: ignoreFile, note: `${name} already ignored by git` };
+    }
+    const next = text === "" ? `${name}\n` : `${text}${text.endsWith("\n") ? "" : "\n"}${name}\n`;
+    const mine = { file: ignoreFile, line: name, repo: repoRoot };
+    return {
+      verb: "append",
+      path: ignoreFile,
+      note: `ignore ${name} so git status does not change`,
+      guard: { path: ignoreFile, before: text },
+      apply: () => {
+        guard.write(ignoreFile, next, { keepMode: true });
+        record.excludes = record.excludes.filter((e) => !(e.file === ignoreFile && e.line === name && e.repo === repoRoot));
+        record.excludes.push(mine);
+      },
+    };
+  }
+  if (isIgnoredByGit(repoRoot, rulePath)) {
+    return { verb: "skip", path: ignoreFile, note: `${name} already ignored by git` };
+  }
+  const content = `.gitignore\n${name}\n`;
+  return {
+    verb: "create",
+    path: ignoreFile,
+    note: `ignore ${name} so git status does not change`,
+    guard: { path: ignoreFile, before: null },
+    apply: () => {
+      guard.write(ignoreFile, content, { keepMode: true });
+      record.files = record.files.filter((f) => f.path !== ignoreFile);
+      record.files.push({ path: ignoreFile, sha256: sha256(content), usesLauncher: false });
+    },
+  };
+}
+
+export function planRuleGitignoreRemoval(rulePath: string, repoRoot: string, record: InstallRecord, guard: Guard): Action | null {
+  const dir = dirname(rulePath);
+  const name = basename(rulePath);
+  const ignoreFile = join(dir, ".gitignore");
+  const rec = record.files.find((f) => f.path === ignoreFile);
+  if (rec !== undefined) {
+    guard.check(ignoreFile);
+    const before = readText(ignoreFile);
+    const forget = (): void => {
+      record.files = record.files.filter((f) => f.path !== ignoreFile);
+    };
+    if (before === null) {
+      forget();
+      return null;
+    }
+    if (sha256(before) !== rec.sha256) {
+      forget();
+      return { verb: "keep", path: ignoreFile, note: `${name} .gitignore was edited after install; left in place` };
+    }
+    return {
+      verb: "remove",
+      path: ignoreFile,
+      note: `remove .gitignore for ${name}`,
+      guard: { path: ignoreFile, before },
+      apply: () => {
+        guard.remove(ignoreFile);
+        forget();
+        try {
+          guard.removeEmptyFolder(dir);
+        } catch {
+          // folder is not empty or not ours
+        }
+      },
+    };
+  }
+  return planUnexclude(ignoreFile, name, repoRoot, record, guard);
 }

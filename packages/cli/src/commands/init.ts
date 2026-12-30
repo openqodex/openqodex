@@ -18,7 +18,7 @@ import { AGENT_NAMES, AGENTS, detectAgents, type AgentId } from "../agents/detec
 import { readText, sha256 } from "../agents/files.js";
 import { Guard } from "../agents/guarded-fs.js";
 import { claudeHome, codexHome, gooseHome } from "../agents/homes.js";
-import { excludeLine, gitCommonDir, gitDirs, gitPath, inWorkTree, planExclude, planUnexclude, repoRootOf } from "../agents/git.js";
+import { excludeLine, gitCommonDir, gitDirs, gitPath, inWorkTree, planRuleGitignore, planRuleGitignoreRemoval, planUnexclude, repoRootOf } from "../agents/git.js";
 import { isTargetSetUp, planInstall, planMcpOff, planUninstall, type Action, type Ctx } from "../agents/plan.js";
 import { withBoundary } from "../agents/lock.js";
 import { loadRecord, saveRecord, serialize, type InstallRecord } from "../agents/record.js";
@@ -393,9 +393,9 @@ function collectTargets(s: Setup, record: InstallRecord, mcpOn: boolean): { targ
 // only while OpenQodex's part of it is there.
 async function planAgents(s: Setup, record: InstallRecord, targets: Target[], mcpOn: boolean, kept: Map<string, AgentId[]>): Promise<Action[]> {
   const ctx: Ctx = { record, scope: s.scope, repoRoot: s.repoRoot, guard: s.guard };
-  // A project-scope uninstall too: removing a rule removes the exclude line
-  // a user-scope rule at that path left (planUnexclude takes only recorded lines).
-  const excludeFile = s.repoRoot !== null && (!s.flags.project || s.flags.uninstall) ? await gitPath(s.repoRoot, "info/exclude") : null;
+  // On uninstall, also remove any legacy `.git/info/exclude` line an earlier
+  // version recorded for a user-scope rule at that path.
+  const excludeFile = s.repoRoot !== null && s.flags.uninstall ? await gitPath(s.repoRoot, "info/exclude") : null;
   const actions: Action[] = [];
   const done = new Set<string>();
   for (const agent of s.agents) {
@@ -414,17 +414,21 @@ async function planAgents(s: Setup, record: InstallRecord, targets: Target[], mc
         const a = s.flags.uninstall ? planUninstall(t, ctx) : !mcpOn && isMcp(t) ? planMcpOff(t, ctx) : planInstall(t, ctx);
         if (a) planned.push(a);
         plannedKeys.push(key);
-        // A repo file written in user scope is hidden from git status.
-        if (excludeFile !== null && t.kind === "file" && t.inRepo) {
-          const line = excludeLine(s.repoRoot!, t.path);
+        // A repo file written in user scope is hidden from git status via a
+        // local `.gitignore` beside it (never writing inside `.git`).
+        if (s.repoRoot !== null && (!s.flags.project || s.flags.uninstall) && t.kind === "file" && t.inRepo) {
           // A rule the developer edited or owns stays, and so does its
-          // exclude line; on uninstall so does any file left at that path.
+          // ignore rule; on uninstall so does any file left at that path.
           const stays = a !== null ? a.verb === "keep" || a.verb === "refuse" : s.flags.uninstall && present(t.path);
           if (stays) continue;
           if (s.flags.uninstall) {
-            const a = planUnexclude(excludeFile, line, s.repoRoot!, record, s.guard);
-            if (a) planned.push(a);
-          } else planned.push(planExclude(excludeFile, line, s.repoRoot!, record, s.guard));
+            const gi = planRuleGitignoreRemoval(t.path, s.repoRoot, record, s.guard);
+            if (gi) planned.push(gi);
+            if (excludeFile !== null) {
+              const ex = planUnexclude(excludeFile, excludeLine(s.repoRoot, t.path), s.repoRoot, record, s.guard);
+              if (ex) planned.push(ex);
+            }
+          } else planned.push(planRuleGitignore(t.path, s.repoRoot, record, s.guard));
         }
       }
     } catch (error) {
