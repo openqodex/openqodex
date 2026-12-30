@@ -353,7 +353,7 @@ describe("1. Comment text decision table (every row)", () => {
       "OpenQodex commented on pull request #12 in acme/widget. To stop it, set pr_comment: off in ~/.openqodex/config.yaml.",
     );
     expect(formatUnsupportedHostLine("github-work")).toBe(
-      "No pull request comment: host github-work is not supported yet (github.com only).",
+      "No pull request comment: host github-work is not supported yet (github.com, gitlab.com, or a host listed under gitlab_hosts in ~/.openqodex/config.yaml).",
     );
   });
 });

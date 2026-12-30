@@ -4,13 +4,13 @@
 
 No key needed, and no account. By default the reviewer is Claude Code or Codex, on your own login and plan. You can add a provider reached by key. OpenQodex then calls that provider's model with your key. On macOS, Antigravity (`agy` 1.5.22 or newer) can review too when you name it. Without Claude Code, Codex, Antigravity or a keyed provider, there is no full review. The GitHub Action is the exception. Its review needs an Anthropic API key, a self-hosted runner with Codex logged in, or one with Claude Code logged in under `review: required`. The Action tries the config's reviewer list in order, and the first reviewer that can start reviews. Keyed providers are off in the Action. Codex needs the list to name it. `github-action` says when each reviewer can start.
 
-## Can OpenQodex review pull requests?
+## Can OpenQodex review pull requests and merge requests?
 
-Yes. `~/.openqodex/bin/openqodex review '#42'` reviews a GitHub pull request from your machine. A pull request link works too. The GitHub Action reviews pull requests in your own CI. GitHub gives pull requests from forks, and Dependabot's, no repository secrets. Without a reviewer on the runner's own login, they get the scanners only. Under `review: required`, their job fails, unless the config's exclusions leave nothing to review. When the review completes, the job summary shows its report. Code scanning shows the uploaded findings on the pull request's changed lines. Code scanning on a private repository needs a GitHub Code Security licence. `github-action` has the workflows.
+Yes. `~/.openqodex/bin/openqodex review '#42'` reviews a GitHub pull request and `~/.openqodex/bin/openqodex review '!42'` reviews a GitLab merge request from your machine. Pull request and merge request links (including self-hosted GitLab instances) work too. The GitHub Action reviews pull requests in GitHub Actions, and `gitlab-ci` covers merge request reviews and Code Quality reports in GitLab CI (including self-hosted GitLab). GitHub gives pull requests from forks, and Dependabot's, no repository secrets. Without a reviewer on the runner's own login, they get the scanners only. Under `review: required`, their job fails, unless the config's exclusions leave nothing to review. When the review completes, the job summary shows its report. Code scanning shows the uploaded findings on the pull request's changed lines. Code scanning on a private repository needs a GitHub Code Security licence. `github-action` and `gitlab-ci` have the workflows.
 
 ## Can I self-host OpenQodex?
 
-Yes. OpenQodex has no server of its own. It runs on your machine and on GitHub-hosted or self-hosted runners. On your own server, the Node library's `reviewChange` reviews a change with your own model. `library` explains the server profile. Usage data goes to PostHog unless you turn it off. `telemetry` says how.
+Yes. OpenQodex has no server of its own. It runs on your machine, on GitHub-hosted or self-hosted runners, and on self-hosted GitLab instances (`gitlab-ci`). On your own server, the Node library's `reviewChange` reviews a change with your own model. `library` explains the server profile. Usage data goes to PostHog unless you turn it off. `telemetry` says how.
 
 ## Is OpenQodex the same as OpenAI Codex or Qodo?
 

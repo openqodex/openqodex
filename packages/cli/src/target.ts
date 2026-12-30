@@ -1,10 +1,12 @@
-// What `review <target>` reviews: a branch or a pull request, its head
-// commit, its base and the merge base of the two. The head is fetched from
-// its remote first unless --offline, so a stale remote-tracking ref is
-// refreshed. A pull request's head is GitHub's `pull/<n>/head` ref, read with
-// git's own credentials. `gh`, when it is installed and signed in, only names
-// a pull request's base and its title and body (the author's stated intent,
-// intent.ts); without it the next source is used. No token is ever read here.
+// What `review <target>` reviews: a branch, a GitHub pull request or a GitLab
+// merge request, its head commit, its base and the merge base of the two. The
+// head is fetched from its remote first unless --offline, so a stale
+// remote-tracking ref is refreshed. A pull request's head is GitHub's
+// `pull/<n>/head` ref, and a merge request's head is GitLab's
+// `merge-requests/<n>/head` ref, both read with git's own credentials. `gh`
+// (for GitHub) and `glab` (for GitLab), when installed and signed in, only
+// name the base and the title and body (the author's stated intent,
+// intent.ts); without them the next source is used. No token is ever read here.
 import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { promisify } from "node:util";
@@ -34,16 +36,51 @@ export type Resolved = {
 
 export type PullRequestText = { title: string; body: string; url: string | null };
 
-type Parsed = { kind: "branch"; name: string } | { kind: "pr"; number: number; owner: string | null; repo: string | null };
+type Parsed =
+  | { kind: "branch"; name: string }
+  | { kind: "pr"; number: number; owner: string | null; repo: string | null }
+  | { kind: "mr"; number: number; host: string | null; projectPath: string | null };
 
 const PR_URL = /^https:\/\/github\.com\/([^/]+)\/([^/]+)\/pull\/(\d+)(?:[/?#].*)?$/;
+const MR_URL = /^https:\/\/([A-Za-z0-9.-]+)(?::(\d{1,5}))?\/([^?#]+?)\/-\/merge_requests\/(\d+)(?:[/?#].*)?$/;
+const SAFE_SEGMENT = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
+
+function validHost(host: string): boolean {
+  return /^[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?$/.test(host) && !host.includes("..");
+}
+
+function validPort(port: string | undefined): boolean {
+  if (port === undefined) return true;
+  const n = Number(port);
+  return Number.isInteger(n) && n >= 1 && n <= 65535;
+}
+
+function validProjectPath(raw: string): string | null {
+  const trimmed = raw.replace(/^\/+|\/+$/g, "");
+  const parts = trimmed.split("/");
+  if (parts.length < 2) return null;
+  for (const part of parts) {
+    if (!SAFE_SEGMENT.test(part) || part === ".." || part.includes("..")) return null;
+  }
+  return parts.join("/");
+}
 
 export function parseTarget(spec: string): Parsed {
   const hash = /^#(\d+)$/.exec(spec);
   if (hash) return { kind: "pr", number: Number(hash[1]), owner: null, repo: null };
+  const bang = /^!(\d+)$/.exec(spec);
+  if (bang) return { kind: "mr", number: Number(bang[1]), host: null, projectPath: null };
   const url = PR_URL.exec(spec);
   if (url) return { kind: "pr", number: Number(url[3]), owner: url[1], repo: url[2] };
-  if (/^[a-z]+:\/\//i.test(spec)) throw new OpenQodexError(`not a branch or a GitHub pull request link: ${spec}`);
+  const mr = MR_URL.exec(spec);
+  if (mr) {
+    const host = mr[1]!.toLowerCase();
+    const projectPath = validProjectPath(mr[3]!);
+    if (host !== "github.com" && validHost(host) && validPort(mr[2]) && projectPath !== null) {
+      return { kind: "mr", number: Number(mr[4]), host, projectPath };
+    }
+  }
+  if (/^[a-z]+:\/\//i.test(spec)) throw new OpenQodexError(`not a branch, GitHub pull request link, or GitLab merge request link: ${spec}`);
   return { kind: "branch", name: spec };
 }
 
@@ -114,6 +151,55 @@ async function remoteFor(repoRoot: string, owner: string, repo: string): Promise
     if (url.ok && githubRepoOf(url.out) === `${owner}/${repo.replace(/\.git$/, "")}`.toLowerCase()) return name;
   }
   throw new OpenQodexError(`the pull request is on github.com/${owner}/${repo}, which is not a remote of this repository`);
+}
+
+// { host, path } (lower case) of a GitLab remote URL (gitlab.com or a
+// self-hosted host, with optional subgroups such as group/sub/project), in the
+// forms git accepts: https://[user@]host[:port]/path[.git],
+// http://[user@]host[:port]/path[.git], ssh://[user@]host[:port]/path[.git],
+// git://host[:port]/path[.git], and the scp-like [user@]host:path[.git].
+// Null for github.com, local paths, or an invalid host or path shape.
+export function gitlabRepoOf(url: string): { host: string; path: string } | null {
+  let host: string;
+  let path: string;
+  const scheme = /^([a-z][a-z0-9+.-]*):\/\/(.*)$/i.exec(url);
+  if (scheme) {
+    if (!/^(https?|ssh|git)$/i.test(scheme[1])) return null;
+    const slash = scheme[2].indexOf("/");
+    if (slash === -1) return null;
+    const authority = scheme[2].slice(0, slash);
+    const hostPort = authority.slice(authority.lastIndexOf("@") + 1);
+    const portMatch = /^(.*):(\d+)$/.exec(hostPort);
+    if (portMatch) {
+      if (!validPort(portMatch[2])) return null;
+      host = portMatch[1]!;
+    } else {
+      host = hostPort;
+    }
+    path = scheme[2].slice(slash + 1);
+  } else {
+    const scp = /^(?:[^@/:]+@)?([^/:]+):(.*)$/.exec(url);
+    if (!scp) return null;
+    host = scp[1]!;
+    path = scp[2]!;
+  }
+  const normalizedHost = host.toLowerCase();
+  if (normalizedHost === "github.com" || !validHost(normalizedHost)) return null;
+  const stripped = path.replace(/\/+$/, "").replace(/\.git$/, "");
+  const normalizedPath = validProjectPath(stripped);
+  if (normalizedPath === null) return null;
+  return { host: normalizedHost, path: normalizedPath.toLowerCase() };
+}
+
+async function gitlabRemoteFor(repoRoot: string, host: string, projectPath: string): Promise<string> {
+  const wantHost = host.toLowerCase();
+  const wantPath = projectPath.replace(/\.git$/, "").toLowerCase();
+  for (const name of await remotes(repoRoot)) {
+    const url = await git(repoRoot, ["remote", "get-url", name]);
+    const parsed = url.ok ? gitlabRepoOf(url.out) : null;
+    if (parsed !== null && parsed.host === wantHost && parsed.path === wantPath) return name;
+  }
+  throw new OpenQodexError(`the merge request is on ${host}/${projectPath}, which is not a remote of this repository`);
 }
 
 // Fetches exactly `refspec`, into the destination it names and nowhere else:
@@ -227,17 +313,88 @@ async function ghPullRequest(repoRoot: string, which: string): Promise<GhPullReq
   }
 }
 
+type GlabMergeRequest = { base: string; host: string | null; projectPath: string | null; pullRequest: PullRequestText };
+
+const GLAB_CLEAN_MR_URL = /^https:\/\/([A-Za-z0-9.-]+)(?::(\d{1,5}))?\/([^?#]+?)\/-\/merge_requests\/\d+$/;
+
+// glab's JSON for a merge request: the target branch it names, the host and
+// project path from web_url, and its title and description whole, line breaks
+// kept (as \n). Null when the answer is not that JSON or names no target_branch.
+export function parseMergeRequestView(stdout: string): GlabMergeRequest | null {
+  let v: Record<string, unknown>;
+  try {
+    v = JSON.parse(stdout) as Record<string, unknown>;
+  } catch {
+    return null;
+  }
+  const text = (key: string) => (typeof v?.[key] === "string" ? (v[key] as string) : "");
+  const base = text("target_branch").trim();
+  if (base === "") return null;
+  const url = text("web_url").trim();
+  const m = GLAB_CLEAN_MR_URL.exec(url);
+  let host: string | null = null;
+  let projectPath: string | null = null;
+  let shown: string | null = null;
+  if (m !== null) {
+    const candidateHost = m[1]!.toLowerCase();
+    const candidatePath = validProjectPath(m[3]!);
+    if (candidateHost !== "github.com" && validHost(candidateHost) && validPort(m[2]) && candidatePath !== null) {
+      host = candidateHost;
+      projectPath = candidatePath.toLowerCase();
+      shown = url;
+    }
+  }
+  const lines = (s: string) => s.replace(/\r\n?/g, "\n");
+  return { base, host, projectPath, pullRequest: { title: lines(text("title")).trim(), body: lines(text("description")), url: shown } };
+}
+
+function glabEnv(): NodeJS.ProcessEnv {
+  return { ...process.env, NO_PROMPT: "1", GLAB_CHECK_UPDATE: "false", NO_COLOR: "1", PAGER: "" };
+}
+
+async function glabMergeRequest(repoRoot: string, iid: number, repoFlag?: string): Promise<GlabMergeRequest | null> {
+  const args = ["mr", "view", String(iid), "--output", "json", ...(repoFlag !== undefined ? ["-R", repoFlag] : [])];
+  try {
+    const { stdout } = await execFileAsync("glab", args, {
+      cwd: repoRoot,
+      timeout: GH_TIMEOUT_MS,
+      maxBuffer: 16 << 20,
+      env: glabEnv(),
+    });
+    return parseMergeRequestView(stdout);
+  } catch {
+    return null;
+  }
+}
+
+async function glabBase(repoRoot: string, branch: string, repoFlag: string): Promise<string | null> {
+  try {
+    const { stdout } = await execFileAsync(
+      "glab",
+      ["mr", "list", "--source-branch", branch, "--state", "opened", "--output", "json", "-R", repoFlag],
+      { cwd: repoRoot, timeout: GH_TIMEOUT_MS, maxBuffer: 16 << 20, env: glabEnv() },
+    );
+    const parsed: unknown = JSON.parse(stdout);
+    if (!Array.isArray(parsed) || parsed.length !== 1) return null;
+    const item = parsed[0] as Record<string, unknown> | null;
+    const target = typeof item?.target_branch === "string" ? item.target_branch.trim() : "";
+    return target !== "" ? target : null;
+  } catch {
+    return null;
+  }
+}
+
 type Head = {
   sha: string;
   remote: string | null;
   branch: string | null;
   prNumber: number | null;
   tmpRef?: string;
-  // For a pull request online: the base gh named (null: gh had no answer, or
-  // answered for a pull request not on the fetched remote's repository), and
-  // its title and body.
+  // For a pull request or merge request online: the base gh or glab named
+  // (null: no answer, or answered for a request not on the fetched remote's
+  // repository), and its title and body.
   ghBase?: string | null;
-  // gh answered, for a pull request not on the fetched remote's repository.
+  // gh or glab answered, for a request not on the fetched remote's repository.
   ghElsewhere?: boolean;
   pullRequest?: PullRequestText | null;
   note?: string;
@@ -280,6 +437,49 @@ async function resolveHead(repoRoot: string, spec: string, parsed: Parsed, offli
     const sha = await commitOf(repoRoot, tmpRef);
     if (sha === null) throw new OpenQodexError(`the fetch of pull request ${parsed.number} returned no commit`);
     return { sha, remote, branch: null, prNumber: parsed.number, tmpRef, ...ghInfo };
+  }
+
+  if (parsed.kind === "mr") {
+    const repoFlag = parsed.host && parsed.projectPath ? `${parsed.host}/${parsed.projectPath}` : undefined;
+    const glab = offline ? null : await glabMergeRequest(repoRoot, parsed.number, repoFlag);
+    let remote: string;
+    if (parsed.host && parsed.projectPath) remote = await gitlabRemoteFor(repoRoot, parsed.host, parsed.projectPath);
+    else {
+      const viaGlab =
+        glab?.host && glab.projectPath
+          ? await gitlabRemoteFor(repoRoot, glab.host, glab.projectPath).catch(() => null)
+          : null;
+      remote = viaGlab ?? (await defaultRemote(repoRoot));
+    }
+    const remoteUrl = glab === null ? null : await git(repoRoot, ["remote", "get-url", remote]);
+    const remoteInfo = remoteUrl !== null && remoteUrl.ok ? gitlabRepoOf(remoteUrl.out) : null;
+    const sameRepo =
+      remoteInfo !== null &&
+      glab !== null &&
+      glab.host !== null &&
+      glab.projectPath !== null &&
+      remoteInfo.host === glab.host &&
+      remoteInfo.path === glab.projectPath;
+    const glabInfo = offline
+      ? {}
+      : {
+          ghBase: sameRepo ? (glab?.base ?? null) : null,
+          ghElsewhere: glab !== null && !sameRepo,
+          pullRequest: sameRepo ? (glab?.pullRequest ?? null) : null,
+          note: `merge request ${parsed.number} is read from the remote ${remote}`,
+        };
+    if (offline) {
+      for (const ref of [`refs/remotes/${remote}/merge-requests/${parsed.number}`, `refs/merge-requests/${parsed.number}/head`]) {
+        const sha = await commitOf(repoRoot, ref);
+        if (sha !== null) return { sha, remote, branch: null, prNumber: parsed.number };
+      }
+      throw missing(`merge request ${parsed.number}`);
+    }
+    const tmpRef = `${TEMP_REFS}${Date.now()}-${randomBytes(6).toString("hex")}`;
+    await fetch(repoRoot, remote, `+refs/merge-requests/${parsed.number}/head:${tmpRef}`, `merge request ${parsed.number}`);
+    const sha = await commitOf(repoRoot, tmpRef);
+    if (sha === null) throw new OpenQodexError(`the fetch of merge request ${parsed.number} returned no commit`);
+    return { sha, remote, branch: null, prNumber: parsed.number, tmpRef, ...glabInfo };
   }
 
   const name = parsed.name;
@@ -356,16 +556,27 @@ async function resolveBase(
 
   if (base === null) {
     let name: string | null = null;
+    let baseSource: BaseSource = parsed.kind === "mr" ? "the merge request" : "the pull request";
     if (!offline) {
-      if (parsed.kind === "pr") name = head.ghBase ?? null;
-      else if (head.branch !== null) name = await ghBase(repoRoot, ["pr", "list", "--head", head.branch, "--state", "open", "--json", "baseRefName", "--jq", ".[].baseRefName"]);
+      if (parsed.kind === "pr" || parsed.kind === "mr") name = head.ghBase ?? null;
+      else if (head.branch !== null) {
+        const branchRemote = head.remote ?? (await defaultRemote(repoRoot).catch(() => null));
+        const remoteUrl = branchRemote !== null ? await git(repoRoot, ["remote", "get-url", branchRemote]) : null;
+        const gitlabRemote = remoteUrl !== null && remoteUrl.ok ? gitlabRepoOf(remoteUrl.out) : null;
+        if (gitlabRemote !== null) {
+          name = await glabBase(repoRoot, head.branch, `${gitlabRemote.host}/${gitlabRemote.path}`);
+          baseSource = "the merge request";
+        } else {
+          name = await ghBase(repoRoot, ["pr", "list", "--head", head.branch, "--state", "open", "--json", "baseRefName", "--jq", ".[].baseRefName"]);
+        }
+      }
     }
     if (name !== null) {
       const remote = head.remote ?? (await defaultRemote(repoRoot));
       await refresh(repoRoot, remote, name);
       const ref = `${remote}/${name}`;
       const sha = await commitOf(repoRoot, ref);
-      if (sha !== null) base = { ref, source: "the pull request", sha };
+      if (sha !== null) base = { ref, source: baseSource, sha };
     } else if (parsed.kind === "pr") {
       notes.push(
         offline
@@ -373,6 +584,14 @@ async function resolveBase(
           : head.ghElsewhere === true
             ? `gh named a pull request OpenQodex cannot match to the remote ${head.remote}, so its base is not used; the next base source is used`
             : "gh is not installed or not signed in here, so the pull request's base is not known; the next base source is used",
+      );
+    } else if (parsed.kind === "mr") {
+      notes.push(
+        offline
+          ? "--offline: the merge request's base is not known without glab, so the next base source is used"
+          : head.ghElsewhere === true
+            ? `glab named a merge request OpenQodex cannot match to the remote ${head.remote}, so its base is not used; the next base source is used`
+            : "glab is not installed or not signed in here, so the merge request's base is not known; the next base source is used",
       );
     }
   }

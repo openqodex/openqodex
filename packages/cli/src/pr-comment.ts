@@ -1,8 +1,11 @@
-// Pull request comment (P6): `openqodex comment` and review cleanup catch-up.
+// Pull request and merge request comment (P6): `openqodex comment` and review
+// cleanup catch-up.
 //
-// Posts or edits at most one comment per pull request (found by a hidden
-// marker), only on GitHub, only when base and head repositories both equal the
-// pushed repository, only after the first-time notice has been shown for that
+// Posts or edits at most one comment per pull request or merge request (found
+// by a hidden marker), only on github.com (through gh), gitlab.com, or a
+// self-hosted GitLab host listed under gitlab_hosts in ~/.openqodex/config.yaml
+// (through glab), only when base and head repositories both equal the pushed
+// repository, only after the first-time notice has been shown for that
 // repository, and matched to a review strictly by change identity (same base
 // commit and same tree via rangeChangeId + exact complete home receipt), never
 // by head commit. Never reads tokens, never runs in CI, never changes a
@@ -38,18 +41,20 @@ import {
   commentNoticeLine,
   commentNoticeSeenAt,
   formatRemoteNoticeId,
+  parseGitLabRemoteUrl,
   parseRemoteUrl,
   readPreparedStamp,
   recordCommentNotice,
   repoNoticeKey,
   type ParsedGitHubRemote,
 } from "./prepare.js";
-export { parseRemoteUrl, type ParsedGitHubRemote } from "./prepare.js";
+export { parseGitLabRemoteUrl, parseRemoteUrl, type ParsedGitHubRemote } from "./prepare.js";
 import { readHomeReceipt } from "./receipts.js";
 import { isCiEnvironment } from "./reviewers/list.js";
-import { prCommentEnabled, readUserConfig } from "./user-config.js";
+import { allowedGitLabHosts, prCommentEnabled, readUserConfig } from "./user-config.js";
 
 export const GITHUB_HOST = "github.com";
+export const GITLAB_HOST = "gitlab.com";
 export const COMMENT_MARKER = "<!-- openqodex:local-check -->";
 export const COMMENT_FOOTER = "A note from the author's own machine, not a CI check.";
 export const COMMENT_WAITS_FOR_NEXT_REVIEW_LINE =
@@ -146,8 +151,33 @@ export function formatPostedLine(prNumber: number, repoFullName: string): string
   return `OpenQodex commented on pull request #${prNumber} in ${repoFullName}. To stop it, set pr_comment: off in ~/.openqodex/config.yaml.`;
 }
 
+export function formatGitLabPostedLine(mrIid: number, repoFullName: string): string {
+  return `OpenQodex commented on merge request !${mrIid} in ${repoFullName}. To stop it, set pr_comment: off in ~/.openqodex/config.yaml.`;
+}
+
 export function formatUnsupportedHostLine(host: string): string {
-  return `No pull request comment: host ${host} is not supported yet (github.com only).`;
+  return `No pull request comment: host ${host} is not supported yet (github.com, gitlab.com, or a host listed under gitlab_hosts in ~/.openqodex/config.yaml).`;
+}
+
+// Resolves the GitLab CLI hostname for a parsed GitLab remote if it is
+// gitlab.com (default port) or explicitly listed under machine gitlab_hosts.
+export function resolveGitLabHostname(
+  remote: Pick<ParsedGitHubRemote, "host" | "port">,
+  configuredHosts: ReadonlySet<string>,
+): string | null {
+  const host = remote.host.toLowerCase();
+  if (host === GITHUB_HOST) return null;
+  const port = remote.port ?? null;
+  if (host === GITLAB_HOST && port === null) return GITLAB_HOST;
+  if (port !== null) {
+    const withPort = `${host}:${port}`;
+    if (configuredHosts.has(withPort)) return withPort;
+    if (configuredHosts.has(host)) return host;
+    return null;
+  }
+  if (configuredHosts.has(host)) return host;
+  const portMatches = [...configuredHosts].filter((entry) => entry.startsWith(`${host}:`));
+  return portMatches.length === 1 ? portMatches[0]! : null;
 }
 
 // Accepts only remotes whose host is exactly `github.com`.
@@ -379,8 +409,125 @@ export function findMarkerComments(comments: readonly GhComment[], login: string
   });
 }
 
+export type GlabProject = {
+  id: number;
+  pathWithNamespace: string;
+  defaultBranch: string | null;
+};
+
+export function parseGlabUser(raw: string): string | null {
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!isRecord(parsed) || typeof parsed.username !== "string") return null;
+    const username = parsed.username.trim();
+    return username === "" ? null : username;
+  } catch {
+    return null;
+  }
+}
+
+export function parseGlabProject(raw: string): GlabProject | null {
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!isRecord(parsed)) return null;
+    if (typeof parsed.id !== "number" || !Number.isInteger(parsed.id) || parsed.id <= 0) return null;
+    const pathWithNamespace = typeof parsed.path_with_namespace === "string" ? parsed.path_with_namespace.trim() : "";
+    if (pathWithNamespace === "") return null;
+    const defaultBranch =
+      typeof parsed.default_branch === "string" && parsed.default_branch.trim() !== ""
+        ? parsed.default_branch.trim()
+        : null;
+    return { id: parsed.id, pathWithNamespace, defaultBranch };
+  } catch {
+    return null;
+  }
+}
+
+export type GlabMergeRequest = {
+  iid: number;
+  authorUsername: string;
+  sourceBranch: string;
+  targetBranch: string;
+  headSha: string;
+  baseSha: string | null;
+  sourceProjectId: number | null;
+  targetProjectId: number | null;
+};
+
+export function parseGlabMergeRequests(raw: string): GlabMergeRequest[] {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return [];
+  }
+  if (!Array.isArray(parsed)) return [];
+  const out: GlabMergeRequest[] = [];
+  for (const item of parsed) {
+    if (!isRecord(item)) continue;
+    if (typeof item.iid !== "number" || !Number.isInteger(item.iid) || item.iid <= 0) continue;
+    const author = isRecord(item.author) && typeof item.author.username === "string" ? item.author.username.trim() : "";
+    const sourceBranch = typeof item.source_branch === "string" ? item.source_branch.trim() : "";
+    const targetBranch = typeof item.target_branch === "string" ? item.target_branch.trim() : "";
+    const diffRefs = isRecord(item.diff_refs) ? item.diff_refs : null;
+    const shaField = typeof item.sha === "string" ? item.sha.trim() : "";
+    const diffHeadSha = diffRefs !== null && typeof diffRefs.head_sha === "string" ? diffRefs.head_sha.trim() : "";
+    const headSha = shaField !== "" ? shaField : diffHeadSha;
+    const baseShaRaw = diffRefs !== null && typeof diffRefs.base_sha === "string" ? diffRefs.base_sha.trim() : "";
+    const baseSha = baseShaRaw !== "" ? baseShaRaw : null;
+    if (author === "" || headSha === "") continue;
+    const sourceProjectId =
+      typeof item.source_project_id === "number" && Number.isInteger(item.source_project_id) && item.source_project_id > 0
+        ? item.source_project_id
+        : null;
+    const targetProjectId =
+      typeof item.target_project_id === "number" && Number.isInteger(item.target_project_id) && item.target_project_id > 0
+        ? item.target_project_id
+        : null;
+    out.push({
+      iid: item.iid,
+      authorUsername: author,
+      sourceBranch,
+      targetBranch,
+      headSha,
+      baseSha,
+      sourceProjectId,
+      targetProjectId,
+    });
+  }
+  return out;
+}
+
+export function selectMatchingMergeRequest(
+  mrs: readonly GlabMergeRequest[],
+  projectId: number,
+  username: string,
+): { match: GlabMergeRequest; reason: "ok" } | { match: null; reason: "no-pr" | "fork" } {
+  const targetUser = username.toLowerCase();
+  const byUser = mrs.filter((m) => m.authorUsername.toLowerCase() === targetUser);
+  const exact = byUser.filter((m) => m.sourceProjectId === projectId && m.targetProjectId === projectId);
+  if (exact.length === 1) return { match: exact[0]!, reason: "ok" };
+  if (exact.length > 1) return { match: null, reason: "no-pr" };
+  const isFork = byUser.some((m) => m.sourceProjectId === projectId && m.targetProjectId !== null && m.targetProjectId !== projectId);
+  return { match: null, reason: isFork ? "fork" : "no-pr" };
+}
+
+export function parseGlabNotes(raw: string): GhComment[] {
+  const items = parseConcatenatedJsonArrays(raw);
+  const out: GhComment[] = [];
+  for (const item of items) {
+    if (!isRecord(item)) continue;
+    if (item.system === true) continue;
+    if (typeof item.id !== "number" || !Number.isInteger(item.id) || item.id <= 0) continue;
+    const author = isRecord(item.author) && typeof item.author.username === "string" ? item.author.username.trim() : "";
+    if (author === "" || typeof item.body !== "string") continue;
+    out.push({ id: item.id, userLogin: author, body: item.body });
+  }
+  return out;
+}
+
 export type GhWriteRequest = {
-  method: "POST" | "PATCH";
+  method: "POST" | "PATCH" | "PUT";
   path: string;
   body: string;
   args: string[];
@@ -440,6 +587,58 @@ export function planCommentWrites(opts: PlanCommentWritesOptions): CommentWriteP
         path,
         body: decision.body,
         args: ["api", "--hostname", GITHUB_HOST, "--method", "POST", path, "-f", `body=${decision.body}`],
+      },
+    ],
+    historyResult: "posted",
+    printedLine,
+  };
+}
+
+export type PlanGitLabCommentWritesOptions = {
+  hostname: string;
+  projectPath: string;
+  mrIid: number;
+  username: string;
+  notes: readonly GhComment[];
+  matched: CommentDecisionInput["matched"];
+  allowStaleUpdate: boolean;
+};
+
+// Plans the exact GitLab API v4 write requests (POST new note or PUT every
+// existing marker note authored by the signed-in username) against hostname.
+export function planGitLabCommentWrites(opts: PlanGitLabCommentWritesOptions): CommentWritePlan {
+  const markerNotes = findMarkerComments(opts.notes, opts.username);
+  const decision = decideCommentText({
+    matched: opts.matched,
+    allowStaleUpdate: opts.allowStaleUpdate,
+    existingMarkerBodies: markerNotes.map((c) => c.body),
+  });
+  if (decision.action === "skip") return { action: "skip" };
+
+  const encodedProject = encodeURIComponent(opts.projectPath);
+  const printedLine = formatGitLabPostedLine(opts.mrIid, opts.projectPath);
+  if (markerNotes.length > 0) {
+    const requests: GhWriteRequest[] = markerNotes.map((existing) => {
+      const path = `projects/${encodedProject}/merge_requests/${opts.mrIid}/notes/${existing.id}`;
+      return {
+        method: "PUT",
+        path,
+        body: decision.body,
+        args: ["api", "--hostname", opts.hostname, "--method", "PUT", path, "-f", `body=${decision.body}`],
+      };
+    });
+    return { action: "edit", requests, historyResult: "edited", printedLine };
+  }
+
+  const path = `projects/${encodedProject}/merge_requests/${opts.mrIid}/notes`;
+  return {
+    action: "post",
+    requests: [
+      {
+        method: "POST",
+        path,
+        body: decision.body,
+        args: ["api", "--hostname", opts.hostname, "--method", "POST", path, "-f", `body=${decision.body}`],
       },
     ],
     historyResult: "posted",
@@ -512,6 +711,67 @@ export function buildGhEnv(baseEnv: NodeJS.ProcessEnv = process.env): NodeJS.Pro
 
 export function resolveGhBinary(repoRoot: string, env: NodeJS.ProcessEnv = process.env): string | null {
   return findOnPath("gh", [repoRoot], env.PATH ?? "", process.platform, env.PATHEXT ?? "");
+}
+
+// Strict environment allow list for `glab`: drops GITLAB_HOST, GITLAB_URI,
+// GITLAB_REPO, GLAB_DEBUG, BROWSER, EDITOR, GitHub variables and every GIT_*
+// variable. Token variables are passed through by name without ever reading
+// or logging their values.
+const GLAB_ENV_ALLOW = [
+  "PATH",
+  "HOME",
+  "USER",
+  "LANG",
+  "TMPDIR",
+  "GLAB_CONFIG_DIR",
+  "XDG_CONFIG_HOME",
+  "HTTP_PROXY",
+  "HTTPS_PROXY",
+  "NO_PROXY",
+  "ALL_PROXY",
+  "http_proxy",
+  "https_proxy",
+  "no_proxy",
+  "all_proxy",
+  "SSL_CERT_FILE",
+  "SSL_CERT_DIR",
+  "NODE_EXTRA_CA_CERTS",
+  "CURL_CA_BUNDLE",
+  "REQUESTS_CA_BUNDLE",
+  "GITLAB_TOKEN",
+  "GLAB_TOKEN",
+  "DBUS_SESSION_BUS_ADDRESS",
+  "XDG_RUNTIME_DIR",
+  "XDG_DATA_HOME",
+  "XDG_STATE_HOME",
+  "APPDATA",
+  "LOCALAPPDATA",
+  "USERPROFILE",
+  "SystemRoot",
+  "PATHEXT",
+  "TEMP",
+  "TMP",
+  "HOMEDRIVE",
+  "HOMEPATH",
+] as const;
+
+export function buildGlabEnv(baseEnv: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = {};
+  for (const key of GLAB_ENV_ALLOW) {
+    if (Object.prototype.hasOwnProperty.call(baseEnv, key) && baseEnv[key] !== undefined) {
+      env[key] = baseEnv[key];
+    }
+  }
+  env.NO_PROMPT = "1";
+  env.GLAB_CHECK_UPDATE = "false";
+  env.PAGER = "";
+  env.NO_COLOR = "1";
+  env.CLICOLOR = "0";
+  return env;
+}
+
+export function resolveGlabBinary(repoRoot: string, env: NodeJS.ProcessEnv = process.env): string | null {
+  return findOnPath("glab", [repoRoot], env.PATH ?? "", process.platform, env.PATHEXT ?? "");
 }
 
 export type DeadlineRunResult = {
@@ -778,6 +1038,8 @@ export async function reviewCoversWholePullRequest(opts: {
 }
 
 type PushContext = {
+  provider: "github" | "gitlab";
+  hostname: string;
   branch: string;
   remote: string;
   remoteBranch: string;
@@ -798,7 +1060,11 @@ async function gitStdout(repoRoot: string, args: string[]): Promise<string | nul
   return text === "" ? null : text;
 }
 
-async function resolvePushContext(repoRoot: string, explicitRemote?: string): Promise<PushContextResult> {
+async function resolvePushContext(
+  repoRoot: string,
+  explicitRemote: string | undefined,
+  gitlabHosts: ReadonlySet<string>,
+): Promise<PushContextResult> {
   const branch = await gitStdout(repoRoot, ["symbolic-ref", "--short", "-q", "HEAD"]);
   if (branch === null) return { ok: false, unsupportedHost: null };
   const headSha = await gitStdout(repoRoot, ["rev-parse", "--verify", "--quiet", "HEAD"]);
@@ -845,12 +1111,29 @@ async function resolvePushContext(repoRoot: string, explicitRemote?: string): Pr
   const trackingSha = await gitStdout(repoRoot, ["rev-parse", "--verify", "--quiet", trackingRef]);
   if (trackingSha === null) return { ok: false, unsupportedHost: null };
 
-  // Check remote URL and enforce github.com only before any gh call.
+  // Check remote URL and enforce supported hosts before any gh or glab call.
   const remoteUrl = await gitStdout(repoRoot, ["remote", "get-url", "--push", "--", remote]);
   if (remoteUrl === null) return { ok: false, unsupportedHost: null };
-  const parsedAny = parseRemoteUrl(remoteUrl);
-  if (parsedAny === null) return { ok: false, unsupportedHost: null };
-  if (parsedAny.host.toLowerCase() !== GITHUB_HOST) return { ok: false, unsupportedHost: parsedAny.host };
+  const parsedGh = parseGitHubRemoteUrl(remoteUrl);
+  let provider: "github" | "gitlab";
+  let hostname: string;
+  let parsedRemote: ParsedGitHubRemote;
+  if (parsedGh !== null) {
+    provider = "github";
+    hostname = GITHUB_HOST;
+    parsedRemote = parsedGh;
+  } else {
+    const parsedGl = parseGitLabRemoteUrl(remoteUrl);
+    if (parsedGl === null) {
+      const parsedAny = parseRemoteUrl(remoteUrl);
+      return { ok: false, unsupportedHost: parsedAny?.host ?? null };
+    }
+    const glHost = resolveGitLabHostname(parsedGl, gitlabHosts);
+    if (glHost === null) return { ok: false, unsupportedHost: parsedGl.host };
+    provider = "gitlab";
+    hostname = glHost;
+    parsedRemote = parsedGl;
+  }
 
   // Skip when the branch is known locally to be the remote's default branch.
   const defaultHead = await gitStdout(repoRoot, ["symbolic-ref", "--quiet", `refs/remotes/${remote}/HEAD`]);
@@ -863,14 +1146,14 @@ async function resolvePushContext(repoRoot: string, explicitRemote?: string): Pr
 
   return {
     ok: true,
-    ctx: { branch, remote, remoteBranch, headSha, trackingSha, localDefaultBranch, parsedRemote: parsedAny },
+    ctx: { provider, hostname, branch, remote, remoteBranch, headSha, trackingSha, localDefaultBranch, parsedRemote },
   };
 }
 
-function ghFailureDetail(res: DeadlineRunResult): string {
+function ghFailureDetail(res: DeadlineRunResult, tool = "gh"): string {
   if (res.timedOut) return "timed out";
   if (res.code !== null) return `exit ${res.code}`;
-  return "could not run gh";
+  return `could not run ${tool}`;
 }
 
 function recordCommentSafely(
@@ -1064,6 +1347,170 @@ async function executeGitHubComment(opts: PostFlowOptions): Promise<string | nul
   }
 }
 
+async function executeGitLabComment(opts: PostFlowOptions): Promise<string | null> {
+  if (opts.ctx.provider !== "gitlab") return null;
+  const glabBin = resolveGlabBinary(opts.repoRoot, opts.env);
+  if (glabBin === null) return null;
+
+  const glabEnv = buildGlabEnv(opts.env);
+  const deadlineAt = Date.now() + opts.deadlineMs;
+  const scratchCwd = mkdtempSync(join(tmpdir(), "oq-glab-"));
+  const hostname = opts.ctx.hostname;
+  const projectPath = opts.ctx.parsedRemote.fullName;
+  const encodedProject = encodeURIComponent(projectPath);
+
+  const runGlabArgs = (args: readonly string[]): Promise<DeadlineRunResult> =>
+    runWithDeadline(glabBin, args, {
+      cwd: scratchCwd,
+      env: glabEnv,
+      timeoutMs: deadlineAt - Date.now(),
+    });
+
+  const callGlab = (args: readonly string[]): Promise<DeadlineRunResult> =>
+    runGlabArgs(["api", "--hostname", hostname, ...args]);
+
+  const fail = async (res: DeadlineRunResult, mrIid: number | null): Promise<null> => {
+    await recordCommentSafely(opts.repoRoot, opts.env, opts.targetSha, projectPath, mrIid, "failed");
+    opts.print(`No merge request comment: the GitLab CLI call failed (${ghFailureDetail(res, "glab")}).`);
+    return null;
+  };
+
+  try {
+    // 1. Read project metadata: id, path_with_namespace (prevents renamed
+    // project mismatch) and default_branch.
+    const projRes = await callGlab([`projects/${encodedProject}`]);
+    if (!projRes.ok) return await fail(projRes, null);
+    const project = parseGlabProject(projRes.stdout);
+    if (project === null) {
+      await recordCommentSafely(opts.repoRoot, opts.env, opts.targetSha, projectPath, null, "failed");
+      return null;
+    }
+    if (project.pathWithNamespace.toLowerCase() !== projectPath.toLowerCase()) {
+      await recordCommentSafely(opts.repoRoot, opts.env, opts.targetSha, projectPath, null, "no-pr");
+      return null;
+    }
+    if (
+      shouldSkipForDefaultOrBaseBranch({
+        remoteBranch: opts.ctx.remoteBranch,
+        localDefaultBranch: opts.ctx.localDefaultBranch,
+        remoteDefaultBranch: project.defaultBranch,
+      })
+    ) {
+      await recordCommentSafely(opts.repoRoot, opts.env, opts.targetSha, projectPath, null, "no-pr");
+      return null;
+    }
+
+    // 2. Read authenticated GitLab username.
+    const userRes = await callGlab(["user"]);
+    if (!userRes.ok) return await fail(userRes, null);
+    const username = parseGlabUser(userRes.stdout);
+    if (username === null) {
+      await recordCommentSafely(opts.repoRoot, opts.env, opts.targetSha, projectPath, null, "failed");
+      opts.print("No merge request comment: the GitLab CLI returned an unexpected user response.");
+      return null;
+    }
+
+    // 3. List open merge requests for this source branch.
+    const branchQuery = encodeURIComponent(opts.ctx.remoteBranch);
+    const mrsRes = await callGlab([`projects/${encodedProject}/merge_requests?state=opened&source_branch=${branchQuery}`]);
+    if (!mrsRes.ok) return await fail(mrsRes, null);
+
+    const mrs = parseGlabMergeRequests(mrsRes.stdout);
+    const selected = selectMatchingMergeRequest(mrs, project.id, username);
+    if (selected.match === null) {
+      await recordCommentSafely(opts.repoRoot, opts.env, opts.targetSha, projectPath, null, selected.reason);
+      return null;
+    }
+
+    const mr = selected.match;
+    if (
+      shouldSkipForDefaultOrBaseBranch({
+        remoteBranch: opts.ctx.remoteBranch,
+        localDefaultBranch: opts.ctx.localDefaultBranch,
+        remoteDefaultBranch: project.defaultBranch,
+        pr: {
+          baseRef: mr.targetBranch,
+          headRepoDefaultBranch: project.defaultBranch,
+          baseRepoDefaultBranch: project.defaultBranch,
+        },
+      })
+    ) {
+      await recordCommentSafely(opts.repoRoot, opts.env, opts.targetSha, projectPath, mr.iid, "no-pr");
+      return null;
+    }
+
+    if (evaluatePullRequestHead(mr, opts.targetSha) === "mismatch") {
+      await recordCommentSafely(opts.repoRoot, opts.env, opts.targetSha, projectPath, mr.iid, "failed");
+      return null;
+    }
+
+    // 4. Take the post lock.
+    const locked = await acquirePostLock(opts.repoRoot);
+    if (!locked) {
+      opts.print("No merge request comment: another comment run is in progress.");
+      return null;
+    }
+
+    try {
+      const notesPath = `projects/${encodedProject}/merge_requests/${mr.iid}/notes?per_page=100`;
+      const notesRes = await callGlab(["--paginate", notesPath]);
+      if (!notesRes.ok) return await fail(notesRes, mr.iid);
+
+      const coversWholePr =
+        opts.matched !== null
+          ? await reviewCoversWholePullRequest({
+              repoRoot: opts.repoRoot,
+              remote: opts.ctx.remote,
+              matched: opts.matched,
+              prHeadSha: mr.headSha,
+              prBaseRef: mr.targetBranch,
+              prBaseSha: mr.baseSha,
+            })
+          : false;
+
+      const plan = planGitLabCommentWrites({
+        hostname,
+        projectPath,
+        mrIid: mr.iid,
+        username,
+        notes: parseGlabNotes(notesRes.stdout),
+        matched:
+          opts.matched !== null
+            ? {
+                commitSha: opts.targetSha,
+                coversWholePr,
+                hasOpenFindings: opts.matched.hasOpenFindings,
+                firstReviewFindings: opts.matched.firstReviewFindings,
+              }
+            : null,
+        allowStaleUpdate: opts.allowStaleUpdate,
+      });
+      if (plan.action === "skip") return null;
+
+      for (const req of plan.requests) {
+        const writeRes = await runGlabArgs(req.args);
+        if (!writeRes.ok) return await fail(writeRes, mr.iid);
+      }
+
+      await recordCommentSafely(opts.repoRoot, opts.env, opts.targetSha, projectPath, mr.iid, plan.historyResult);
+      opts.print(plan.printedLine);
+      return plan.printedLine;
+    } finally {
+      releasePostLock(opts.repoRoot);
+    }
+  } finally {
+    try {
+      rmSync(scratchCwd, { recursive: true, force: true });
+    } catch {
+      // ignore
+    }
+  }
+}
+
+async function executeHostComment(opts: PostFlowOptions): Promise<string | null> {
+  return opts.ctx.provider === "gitlab" ? executeGitLabComment(opts) : executeGitHubComment(opts);
+}
+
 // True when the repository's own settings file turns pull request comments off
 // or cannot be read. Checked alongside --config and machine settings so an
 // alternate config file can never override a repository opt-out.
@@ -1095,10 +1542,11 @@ export async function runPrComment(opts: RunCommentOptions): Promise<string | nu
 
   if (isCiEnvironment(env)) return null;
   if (opts.offline === true || env.OPENQODEX_OFFLINE === "1") return null;
-  if (!prCommentEnabled(opts.config, readUserConfig(home)).enabled) return null;
+  const userConfig = readUserConfig(home);
+  if (!prCommentEnabled(opts.config, userConfig).enabled) return null;
   if (repoPrCommentOff(opts.repoRoot)) return null;
 
-  const resolved = await resolvePushContext(opts.repoRoot, opts.remote);
+  const resolved = await resolvePushContext(opts.repoRoot, opts.remote, allowedGitLabHosts(userConfig));
   if (!resolved.ok) {
     if (resolved.unsupportedHost !== null) {
       const line = formatUnsupportedHostLine(resolved.unsupportedHost);
@@ -1154,7 +1602,7 @@ export async function runPrComment(opts: RunCommentOptions): Promise<string | nu
     }
   }
 
-  return executeGitHubComment({
+  return executeHostComment({
     repoRoot: opts.repoRoot,
     home,
     config: opts.config,
@@ -1188,10 +1636,11 @@ export async function catchUpComment(opts: CatchUpOptions): Promise<string | nul
   if (isCiEnvironment(env)) return null;
   if (opts.offline === true || env.OPENQODEX_OFFLINE === "1") return null;
   if (opts.noticeJustShown === true) return null;
-  if (!prCommentEnabled(opts.config, readUserConfig(home)).enabled) return null;
+  const userConfig = readUserConfig(home);
+  if (!prCommentEnabled(opts.config, userConfig).enabled) return null;
   if (repoPrCommentOff(opts.repoRoot)) return null;
 
-  const resolved = await resolvePushContext(opts.repoRoot);
+  const resolved = await resolvePushContext(opts.repoRoot, undefined, allowedGitLabHosts(userConfig));
   if (!resolved.ok) return null;
   const { ctx } = resolved;
 
@@ -1231,7 +1680,7 @@ export async function catchUpComment(opts: CatchUpOptions): Promise<string | nul
   if (!reviewStartedAfterNotice(matched.line, noticeSeenMs)) return null;
 
   let postedLine: string | null = null;
-  await executeGitHubComment({
+  await executeHostComment({
     repoRoot: opts.repoRoot,
     home,
     config: opts.config,
@@ -1242,8 +1691,14 @@ export async function catchUpComment(opts: CatchUpOptions): Promise<string | nul
     deadlineMs: CATCHUP_DEADLINE_MS,
     env,
     print: (line) => {
-      if (line.startsWith("OpenQodex commented on pull request #")) postedLine = line;
-      else warn(line);
+      if (
+        line.startsWith("OpenQodex commented on pull request #") ||
+        line.startsWith("OpenQodex commented on merge request !")
+      ) {
+        postedLine = line;
+      } else {
+        warn(line);
+      }
     },
   });
   return postedLine;

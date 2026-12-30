@@ -16,7 +16,11 @@
 //                                 reviewers/allowed.ts from a trusted
 //                                 home only
 //   pr_comment: on | off          whether OpenQodex may comment on pull
-//                                 requests from this machine (on)
+//                                 requests or merge requests from this
+//                                 machine (on)
+//   gitlab_hosts: [<host>]        self-hosted GitLab host names (such as
+//                                 gitlab.example.com) that openqodex comment
+//                                 may post to through glab
 //
 // reviewer, reviewer_web, reviewer_model and reviewer_effort were read up to
 // 0.23.0; each project's .openqodex/config.yaml chooses its reviewer now.
@@ -30,7 +34,7 @@ import { isScalar, parseDocument, type Document } from "yaml";
 import { CONFIG_KEYS, nearestName, type Config } from "@openqodex/core";
 import { readText } from "./agents/files.js";
 
-export const USER_KEYS = ["update", "reviewer", "reviewer_web", "reviewer_model", "reviewer_effort", "skip_version", "openqodex_telemetry", "providers", "allow_reviewers", "pr_comment"] as const;
+export const USER_KEYS = ["update", "reviewer", "reviewer_web", "reviewer_model", "reviewer_effort", "skip_version", "openqodex_telemetry", "providers", "allow_reviewers", "pr_comment", "gitlab_hosts"] as const;
 export type UserKey = (typeof USER_KEYS)[number];
 
 // Top-level keys that belong in the project config (.openqodex/config.yaml),
@@ -139,6 +143,59 @@ export function prCommentEnabled(project: Pick<Config, "prComment">, user: UserC
   if (machine === "off") return { enabled: false, reason: `pr_comment: off in ${user.path}` };
   if (machine === "invalid") return { enabled: false, reason: `pr_comment in ${user.path} is neither on nor off` };
   return { enabled: true, reason: null };
+}
+
+const SAFE_GITLAB_HOST = /^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?(?::(\d{1,5}))?$/;
+
+export function parseGitLabHosts(value: unknown): { hosts: string[]; invalid: string[] } {
+  if (value === undefined || value === null) return { hosts: [], invalid: [] };
+  if (!Array.isArray(value)) return { hosts: [], invalid: [String(value)] };
+  const hosts: string[] = [];
+  const seen = new Set<string>();
+  const invalid: string[] = [];
+  for (const item of value) {
+    if (typeof item !== "string") {
+      invalid.push(String(item));
+      continue;
+    }
+    const normalized = item.trim().toLowerCase();
+    const match = SAFE_GITLAB_HOST.exec(normalized);
+    if (normalized === "" || match === null || normalized.includes("..")) {
+      invalid.push(item);
+      continue;
+    }
+    const portStr = match[1];
+    if (portStr !== undefined) {
+      const port = Number(portStr);
+      if (!Number.isInteger(port) || port < 1 || port > 65535) {
+        invalid.push(item);
+        continue;
+      }
+    }
+    const hostOnly = portStr !== undefined ? normalized.slice(0, -(portStr.length + 1)) : normalized;
+    if (hostOnly === "github.com") {
+      invalid.push(item);
+      continue;
+    }
+    if (!seen.has(normalized)) {
+      seen.add(normalized);
+      hosts.push(normalized);
+    }
+  }
+  return { hosts, invalid };
+}
+
+export function invalidGitLabHostsWarning(config: UserConfig): string | null {
+  if (config.error !== null) return null;
+  const { invalid } = parseGitLabHosts(config.values.gitlab_hosts);
+  if (invalid.length === 0) return null;
+  return `gitlab_hosts in ${config.path} must be a list of host names such as gitlab.example.com.`;
+}
+
+export function allowedGitLabHosts(user: UserConfig): Set<string> {
+  if (user.error !== null) return new Set();
+  const parsed = parseGitLabHosts(user.values.gitlab_hosts);
+  return new Set(parsed.hosts);
 }
 
 // Makes the document a mapping, so keys can be set: a file of comments

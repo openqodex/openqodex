@@ -471,7 +471,8 @@ Provider settings are read only from a home no repository can write. When `OPENQ
 The machine config in your home folder holds personal settings for this machine. `OPENQODEX_HOME` moves it with the rest of `~/.openqodex/`.
 
 - `update`: `on` or `off`. The default is `on`. `off` stops the daily version check. `openqodex update --off` and `--on` write it.
-- `pr_comment`: `on` or `off`. The default is `on`. `off` stops pull request comments for this machine. It needs version 0.30.0 or newer; an older version pauses updates until you remove it.
+- `pr_comment`: `on` or `off`. The default is `on`. `off` stops pull request and merge request comments for this machine. It needs version 0.30.0 or newer; an older version pauses updates until you remove it.
+- `gitlab_hosts`: a list of self-hosted GitLab host names (such as `gitlab.example.com` or `gitlab.internal.corp:8443`) that `openqodex comment` may post to through `glab`. Default: none. `gitlab.com` needs no entry. This key stays in the machine config so a repository cannot steer `glab` to another host.
 - `openqodex_telemetry`: `1` (`true`, `on`) or `0` (`false`, `off`). The default is `1`. `0` stops anonymous usage data for every repository on this machine.
 - `providers`: the keyed providers this machine may review with, each with its address and key variable name. Default: none. See Keyed providers above.
 - `allow_reviewers`: a list of reviewers this machine turns on. No reviewer needs it today. Old entries such as `[antigravity]` are still accepted with no warning. It is read only from a trusted home folder, and a project config carrying it stops every command.

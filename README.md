@@ -51,12 +51,13 @@ Looking for a hosted version? [Get the pricing here](https://openqodex.com/prici
 - The push gate warns by default. It blocks only when `.openqodex/config.yaml` sets `review.block_on_severity`.
 - It runs only in repositories you opt in. A repository opts in with `.openqodex/config.yaml`, which `openqodex init` writes there. Elsewhere your agents do not review before a push, and the push gate says nothing.
 - `openqodex recap` summarizes your local review history offline across work trees. History is kept 365 days, trimmed at the next review in that checkout.
-- After a push, `openqodex comment` and catch-up can post one public check comment on your `github.com` pull request. It posts under your account through `gh` and reads no token. The comment holds a short commit hash and, when clean across the whole pull request, any earlier issue count. It skips other hosts, forks, the default branch, CI, `--offline` and runs before the first-time notice. Set `review.pr_comment: off` in `.openqodex/config.yaml` or `pr_comment: off` in `~/.openqodex/config.yaml` to turn it off.
+- After a push, `openqodex comment` and catch-up can post one public check comment on your `github.com` pull request (through `gh`) or your `gitlab.com` or self-hosted GitLab merge request (through `glab`, with self-hosted hosts listed under `gitlab_hosts` in `~/.openqodex/config.yaml`). It posts under your account and reads no token. The comment holds a short commit hash and, when clean across the whole pull request or merge request, any earlier issue count. It skips other hosts, forks, the default branch, CI, `--offline` and runs before the first-time notice. Set `review.pr_comment: off` in `.openqodex/config.yaml` or `pr_comment: off` in `~/.openqodex/config.yaml` to turn it off.
 
-## What you get: pull request review in your own CI
+## What you get: pull request and merge request review in your own CI
 
-- `~/.openqodex/bin/openqodex review '#42'` reviews a GitHub pull request from your laptop. A pull request link works too.
+- `~/.openqodex/bin/openqodex review '#42'` reviews a GitHub pull request and `~/.openqodex/bin/openqodex review '!42'` reviews a GitLab merge request from your laptop. Pull request and merge request links (including self-hosted GitLab) work too.
 - The GitHub Action reviews pull requests in your own workflow: `uses: openqodex/openqodex@v0`.
+- For GitLab CI and self-hosted GitLab, [GitLab CI](https://github.com/openqodex/openqodex/blob/main/docs/gitlab-ci.md) ships a hardened runner script (`scripts/gitlab-ci-review.sh`) and template (`.gitlab/openqodex.yml`) with GitLab Code Quality report output, optional MR comments, self-hosted LLM provider support and offline runner mode.
 - The Action tries the config's reviewer list in order, and the first reviewer that can start reviews. With no list, it is Claude Code.
 - Claude Code can start with `ANTHROPIC_API_KEY` set on the step.
 - On a self-hosted runner, a logged-in Claude Code or Codex can review with no key. The Action page names the settings each needs.
