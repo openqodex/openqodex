@@ -12,9 +12,36 @@ export const BIN = join(dirname(fileURLToPath(import.meta.url)), "..", "dist", "
 
 export type Sandbox = { root: string; home: string; oqHome: string; repo: string };
 
+const STRIP_GIT_ENV = new Set(["GIT_CONFIG", "GIT_CONFIG_GLOBAL", "XDG_CONFIG_HOME"]);
+const INHERITED_GIT_CONFIG = /^GIT_CONFIG_(PARAMETERS|COUNT|KEY_\d+|VALUE_\d+)$/;
+let isolatedGitHome: string | null = null;
+function sandboxGitHome(): string {
+  if (isolatedGitHome !== null && existsSync(isolatedGitHome)) return isolatedGitHome;
+  const dir = realpathSync(tempDir("oq-git-home-"));
+  writeFileSync(
+    join(dir, ".gitconfig"),
+    "[user]\n\tname = Test\n\temail = test@example.com\n[commit]\n\tgpgsign = false\n",
+  );
+  isolatedGitHome = dir;
+  return dir;
+}
+
+function stripGitEnv(envMap: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  for (const key of Object.keys(envMap)) {
+    const upper = key.toUpperCase();
+    if (STRIP_GIT_ENV.has(upper) || INHERITED_GIT_CONFIG.test(upper)) delete envMap[key];
+  }
+  return envMap;
+}
+
+export function gitEnv(extra: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
+  const base = stripGitEnv({ ...homeEnv(sandboxGitHome()) });
+  return { ...base, GIT_CONFIG_NOSYSTEM: "1", GIT_OPTIONAL_LOCKS: "0", ...extra };
+}
+
 // GIT_OPTIONAL_LOCKS=0 so git status never rewrites the index between snapshots.
 export function git(cwd: string, ...args: string[]): string {
-  const r = spawnSync("git", args, { cwd, encoding: "utf8", env: { ...process.env, GIT_OPTIONAL_LOCKS: "0" } });
+  const r = spawnSync("git", args, { cwd, encoding: "utf8", env: gitEnv() });
   if (r.status !== 0) throw new Error(`git ${args.join(" ")} failed: ${r.stderr}`);
   return r.stdout;
 }
@@ -72,7 +99,7 @@ export function agentFreePath(): string {
 export function env(s: Sandbox, extra: Record<string, string> = {}): NodeJS.ProcessEnv {
   // No update worker from a test run through the launcher: it would reach
   // the registry and leave update.json behind. self-update.test.ts turns it on.
-  const e: NodeJS.ProcessEnv = { ...homeEnv(s.home), OPENQODEX_HOME: s.oqHome, OPENQODEX_AUTO_UPDATE: "0", PATH: agentFreePath() };
+  const e: NodeJS.ProcessEnv = stripGitEnv({ ...homeEnv(s.home), OPENQODEX_HOME: s.oqHome, OPENQODEX_AUTO_UPDATE: "0", GIT_CONFIG_NOSYSTEM: "1", PATH: agentFreePath() });
   delete e.OPENQODEX_SKIP;
   for (const key of AGENT_ENV) delete e[key];
   return { ...e, ...extra };
