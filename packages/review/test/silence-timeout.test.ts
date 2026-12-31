@@ -37,7 +37,7 @@
 //     after firing on silence.
 import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_CONFIG } from "@openqodex/core";
 import type { FindAnswer, ReviewUnit, VerifyAnswer, VerifyBatch } from "@openqodex/core";
 import { agyCheck, antigravityDriver } from "../src/agents/antigravity.js";
@@ -59,6 +59,15 @@ const SILENCE_MS = 3_000;
 const STREAM_CHUNKS = SILENCE_MS / 100 + 2;
 
 const openSessions: ReviewerSession[] = [];
+
+// Stub host-agent environment variables before each test to avoid test flakiness
+// when run in a host-agent shell (CODEX_THREAD_ID, CLAUDECODE, CURSOR_AGENT)
+beforeEach(() => {
+  vi.stubEnv("CODEX_THREAD_ID", "");
+  vi.stubEnv("CLAUDECODE", "");
+  vi.stubEnv("CURSOR_AGENT", "");
+});
+
 afterEach(async () => {
   vi.useRealTimers();
   for (const s of openSessions.splice(0)) await s.close();
