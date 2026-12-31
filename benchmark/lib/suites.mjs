@@ -731,6 +731,27 @@ export function selectCases({ suite, split = "dev", subset = null, refs = null, 
       const access = { at: new Date().toISOString(), suite, caseCount: cases.length, caseIds: cases.map((c) => c.id), purpose: "release-run", ...(purpose !== null ? { runPurpose: purpose } : {}), runId, release, by, ...pinned };
       try {
         mkdirSync(dirname(accessLog), { recursive: true });
+        // Check for conflicting heldout-access lines for the same runId before appending
+        if (runId !== null && existsSync(accessLog)) {
+          const lines = readFileSync(accessLog, "utf8").split("\n").filter(Boolean);
+          for (const line of lines) {
+            try {
+              const prev = JSON.parse(line);
+              if (prev.runId === runId) {
+                const fields = ["suite", "release", "build", "integrity", "harness"];
+                for (const f of fields) {
+                  const prevVal = prev[f];
+                  const currVal = access[f];
+                  if (prevVal !== undefined && currVal !== undefined && prevVal !== currVal) {
+                    throw new Error(`runId ${runId} already has a release-run line with ${f}=${JSON.stringify(prevVal)}, but this run would write ${f}=${JSON.stringify(currVal)}`);
+                  }
+                }
+              }
+            } catch (e) {
+              if (e.message.startsWith('runId ')) throw e;
+            }
+          }
+        }
         appendFileSync(accessLog, `${JSON.stringify(access)}\n`);
       } catch (error) { throw new Error(`the held-out access log cannot be written (${error.message.split("\n")[0]}), so no truth is read`); }
     }
