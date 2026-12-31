@@ -69,6 +69,7 @@ describe("ci-scope classification", () => {
       "package.json",
       "pnpm-lock.yaml",
       "packages/core/src/trust.ts",
+      "packages/scanners/src/custom/index.ts",
       "packages/cli/src/commands/trust.ts",
     ]) {
       const r = classifyEntries([{ oldMode: "100644", newMode: "100644", status: "M", path: p }]);
@@ -127,13 +128,22 @@ describe("ci-scope classification", () => {
     expect(classifyGitRange(dir, { base, head: sh(dir, "rev-parse", "HEAD") }).full).toBe(true);
   });
 
-  it("keeps ordinary small internal package changes on the fast tier (failure 5)", () => {
+  it("keeps ordinary small internal package changes on the fast tier even when main moved ahead with risky edits (failure 5)", () => {
     const { dir, base } = makeRepo();
     sh(dir, "checkout", "-q", "-b", "t-ordinary", base);
     writeFileSync(join(dir, "packages/cli/src/a.ts"), "export const a = 2;\n");
     sh(dir, "add", "packages/cli/src/a.ts");
     sh(dir, "commit", "-qm", "ordinary edit");
-    const r = classifyGitRange(dir, { base, head: sh(dir, "rev-parse", "HEAD"), external: false });
+    const prHead = sh(dir, "rev-parse", "HEAD");
+
+    // Advance main with a risky file (package.json) after the branch point.
+    sh(dir, "checkout", "-q", "main");
+    writeFileSync(join(dir, "package.json"), '{"name":"x"}\n');
+    sh(dir, "add", "package.json");
+    sh(dir, "commit", "-qm", "main risky edit");
+    const newerMain = sh(dir, "rev-parse", "HEAD");
+
+    const r = classifyGitRange(dir, { base: newerMain, head: prHead, external: false });
     expect(r.full).toBe(false);
   });
 

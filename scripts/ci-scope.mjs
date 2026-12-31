@@ -41,6 +41,7 @@ const RISKY_PATTERNS = [
   /^scripts\/lock-[^/]+$/,
   /^scripts\/release[^/]*$/,
   /^packages\/core\/src\/trust[^/]*$/,
+  /^packages\/scanners\/src\/custom\//,
   /^packages\/cli\/src\/commands\/trust[^/]*$/,
 ];
 
@@ -156,7 +157,15 @@ export function classifyGitRange(root, { base, head, external = false }) {
   if (verify(base).status !== 0 || verify(head).status !== 0) {
     return { full: true, reason: `cannot resolve base (${base}) or head (${head}); failing closed to full tier` };
   }
-  const diff = spawnSync("git", ["--no-optional-locks", "diff", "--raw", "-z", "--no-renames", base, head], {
+  const mergeBaseRes = spawnSync("git", ["--no-optional-locks", "merge-base", base, head], {
+    cwd: root,
+    encoding: "utf8",
+  });
+  if (mergeBaseRes.status !== 0 || !mergeBaseRes.stdout.trim()) {
+    return { full: true, reason: `cannot compute merge-base of ${base} and ${head}; failing closed to full tier` };
+  }
+  const mergeBase = mergeBaseRes.stdout.trim();
+  const diff = spawnSync("git", ["--no-optional-locks", "diff", "--raw", "-z", "--no-renames", mergeBase, head], {
     cwd: root,
     encoding: "utf8",
     maxBuffer: 32 * 1024 * 1024,

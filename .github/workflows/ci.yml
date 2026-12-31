@@ -92,7 +92,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.pull_request.base.sha }}
-          fetch-depth: 1
+          fetch-depth: 0
           persist-credentials: false
       - id: classify
         env:
@@ -107,7 +107,7 @@ jobs:
             echo "reason=base missing scripts/ci-scope.mjs" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          git fetch --quiet --no-tags --depth=1 origin "$PR_HEAD"
+          git fetch --quiet --no-tags origin "$PR_HEAD"
           node scripts/ci-scope.mjs --base "$PR_BASE" --head "$PR_HEAD" --external "$IS_EXTERNAL" --github-output "$GITHUB_OUTPUT"
 
   gate:
