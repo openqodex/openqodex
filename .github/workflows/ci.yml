@@ -15,12 +15,15 @@ name: CI
 #   that fails, runs the gate.
 # - The full gate (the Linux gate with the required-scanners check, the
 #   growth tests and the end-to-end tests, the macOS gate and the
-#   scanner-only benchmark) runs in four cases:
+#   scanner-only benchmark) runs in six cases:
 #   the nightly run on main and its button (.github/workflows/nightly.yml);
 #   the release, on the commit it publishes (.github/workflows/release.yml);
 #   the "Version packages" pull request (the branch changeset-release/main);
-#   a pull request with the label full-ci. The first two call this workflow
-#   with the input full set to true.
+#   a pull request with the label full-ci;
+#   a large or risky pull request (CI, gates, lockfiles, scanner pins, trust
+#   rules, or 20+ changed code/test files, decided by scripts/ci-scope.mjs);
+#   an external pull request that changes shipped code or assets.
+#   The first two call this workflow with the input full set to true.
 # - The cost: a break that only the full gate catches lands on main and shows
 #   in the nightly run, which opens an issue. The release refuses to publish
 #   a commit whose own full gate did not pass.
@@ -71,11 +74,47 @@ jobs:
           echo "The merge queue's passed runs on $GITHUB_SHA: $found, so tested=$tested"
           echo "tested=$tested" >> "$GITHUB_OUTPUT"
 
+  # On a pull request, inspect the diff using the base branch's scripts/ci-scope.mjs
+  # (never executing pull-request code) to decide whether large/risky paths or an
+  # external code change require the full tier automatically. Fails closed to full=true
+  # if the script is missing, errors or this job fails.
+  scope:
+    name: Pull request full-gate scope
+    if: ${{ github.event_name == 'pull_request' && inputs.full != true }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      full: ${{ steps.classify.outputs.full }}
+      reason: ${{ steps.classify.outputs.reason }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - id: classify
+        env:
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          IS_EXTERNAL: ${{ github.event.pull_request.head.repo.full_name != github.repository }}
+        run: |
+          set -euo pipefail
+          if [ ! -f scripts/ci-scope.mjs ]; then
+            echo "ci-scope: scripts/ci-scope.mjs missing on base; failing closed to full=true"
+            echo "full=true" >> "$GITHUB_OUTPUT"
+            echo "reason=base missing scripts/ci-scope.mjs" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          git fetch --quiet --no-tags origin "$PR_HEAD"
+          node scripts/ci-scope.mjs --base "$PR_BASE" --head "$PR_HEAD" --external "$IS_EXTERNAL" --github-output "$GITHUB_OUTPUT"
+
   gate:
     name: Gate (ubuntu-latest)
-    needs: queue-tested
+    needs: [queue-tested, scope]
     # Runs on every event but a push the merge queue tested; !cancelled()
-    # keeps it running when queue-tested is skipped or failed.
+    # keeps it running when queue-tested or scope is skipped or failed.
     if: ${{ !cancelled() && needs.queue-tested.outputs.tested != 'true' }}
     runs-on: ubuntu-latest
     steps:
@@ -85,12 +124,14 @@ jobs:
       - uses: ./.github/actions/gate
         with:
           # The full gate's condition. The two jobs below carry the same
-          # expression: a job's if cannot read a shared value.
-          full: ${{ inputs.full == true || (github.event_name == 'pull_request' && (contains(github.event.pull_request.labels.*.name, 'full-ci') || (github.head_ref == 'changeset-release/main' && github.event.pull_request.head.repo.full_name == github.repository))) }}
+          # expression (guarded by !cancelled() so a failed scope job fails
+          # closed to running full instead of skipping a required check).
+          full: ${{ inputs.full == true || (github.event_name == 'pull_request' && (contains(github.event.pull_request.labels.*.name, 'full-ci') || (github.head_ref == 'changeset-release/main' && github.event.pull_request.head.repo.full_name == github.repository) || needs.scope.outputs.full != 'false')) }}
 
   gate-macos:
     name: Gate (macos-latest)
-    if: ${{ inputs.full == true || (github.event_name == 'pull_request' && (contains(github.event.pull_request.labels.*.name, 'full-ci') || (github.head_ref == 'changeset-release/main' && github.event.pull_request.head.repo.full_name == github.repository))) }}
+    needs: [scope]
+    if: ${{ !cancelled() && (inputs.full == true || (github.event_name == 'pull_request' && (contains(github.event.pull_request.labels.*.name, 'full-ci') || (github.head_ref == 'changeset-release/main' && github.event.pull_request.head.repo.full_name == github.repository) || needs.scope.outputs.full != 'false'))) }}
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -107,7 +148,8 @@ jobs:
   # scripts/gate.sh does not run it: it needs Ruby and Go.
   bench-scan:
     name: Scanner-only benchmark
-    if: ${{ inputs.full == true || (github.event_name == 'pull_request' && (contains(github.event.pull_request.labels.*.name, 'full-ci') || (github.head_ref == 'changeset-release/main' && github.event.pull_request.head.repo.full_name == github.repository))) }}
+    needs: [scope]
+    if: ${{ !cancelled() && (inputs.full == true || (github.event_name == 'pull_request' && (contains(github.event.pull_request.labels.*.name, 'full-ci') || (github.head_ref == 'changeset-release/main' && github.event.pull_request.head.repo.full_name == github.repository) || needs.scope.outputs.full != 'false'))) }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:

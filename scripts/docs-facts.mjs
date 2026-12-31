@@ -305,22 +305,26 @@ const full = expression(jobs.gate?.steps?.find((s) => s.uses === "./.github/acti
 const label = /contains\(github\.event\.pull_request\.labels\.\*\.name, '([^']+)'\)/.exec(full ?? "")?.[1];
 const releaseBranch = /github\.head_ref == '([^']+)'/.exec(full ?? "")?.[1];
 const pushBranches = ci.on?.push?.branches ?? [];
-const shape = `inputs.full == true || (github.event_name == 'pull_request' && (contains(github.event.pull_request.labels.*.name, '${label}') || (github.head_ref == '${releaseBranch}' && github.event.pull_request.head.repo.full_name == github.repository)))`;
+const shape = `inputs.full == true || (github.event_name == 'pull_request' && (contains(github.event.pull_request.labels.*.name, '${label}') || (github.head_ref == '${releaseBranch}' && github.event.pull_request.head.repo.full_name == github.repository) || needs.scope.outputs.full != 'false'))`;
+const fullJobCondition = `!cancelled() && (${shape})`;
 const events = Object.keys(ci.on ?? {}).sort().join(", ");
 if (full === null) fail(CI, "the Gate job's action step has no full condition");
-else if (full !== shape) fail(CI, "the full condition is not the input full, the label or the release branch; update AGENTS.md and this check");
+else if (full !== shape) fail(CI, "the full condition is not the input full, the label, the release branch or the fail-closed scope output; update AGENTS.md and this check");
 if (events !== "merge_group, pull_request, push, workflow_call") fail(CI, `runs on ${events}; AGENTS.md describes merge_group, pull_request, push and workflow_call`);
 const input = ci.on?.workflow_call?.inputs?.full;
 if (input?.type !== "boolean" || input?.default !== false) fail(CI, "the input full is not a boolean that defaults to false");
 if (pushBranches.join(", ") !== "main") fail(CI, `a push to ${pushBranches.join(", ")} runs it; AGENTS.md says a push to main`);
 // The Linux gate runs on every event but a push whose commit the merge
-// queue tested; the lookup runs only on such a push; the other two jobs run
-// only under the full condition, and macOS runs the action's full default.
+// queue tested; the lookup runs only on such a push; the scope job runs
+// only on a pull request without input full; the other two jobs run only
+// under the fail-closed full condition, and macOS runs the action's full default.
 const LOOKUP = "queue-tested";
+const SCOPE = "scope";
 if (expression(jobs[LOOKUP]?.if) !== "github.event_name == 'push' && inputs.full != true") fail(CI, "the merge queue lookup runs on more than a fast push to main");
+if (expression(jobs[SCOPE]?.if) !== "github.event_name == 'pull_request' && inputs.full != true") fail(CI, "the pull request scope job runs on more than a fast pull request");
 if (expression(jobs.gate?.if) !== `!cancelled() && needs.${LOOKUP}.outputs.tested != 'true'`) fail(CI, "the Linux gate's condition is not: every run but a push the merge queue tested");
 for (const [id, job] of Object.entries(jobs)) {
-  if (id !== "gate" && id !== LOOKUP && expression(job.if) !== full) fail(CI, `${job.name ?? id} runs under a condition other than the full condition; AGENTS.md says only under it`);
+  if (id !== "gate" && id !== LOOKUP && id !== SCOPE && expression(job.if) !== fullJobCondition) fail(CI, `${job.name ?? id} runs under a condition other than the fail-closed full condition; AGENTS.md says only under it`);
 }
 const macStep = jobs["gate-macos"]?.steps?.find((s) => s.uses === "./.github/actions/gate");
 if (macStep?.with?.full !== undefined || action.inputs?.full?.default !== "true") fail(CI, "the macOS gate does not run the full gate by default");
@@ -338,16 +342,16 @@ const required = [
   `In CI, an ordinary pull request, its merge queue run and each push to \`${pushBranches[0]}\` get the fast tier, on Linux only.`,
   "CI's fast tier runs every unit test, not only the changed packages', and the golden run, and leaves out the required-scanners check, the growth tests and the end-to-end tests.",
   `A push to \`${pushBranches[0]}\` whose commit passed the merge queue skips the gate: the queue ran it on that same commit.`,
-  `CI runs the real-programs tier in four cases: the nightly run on \`main\` at ${nightlyTime} and its Run workflow button (\`${NIGHTLY}\`); the release, on the commit it publishes (\`${RELEASE}\`); the "Version packages" pull request (the branch \`${releaseBranch}\`); a pull request with the label \`${label}\`.`,
-  "The macOS gate and the scanner-only benchmark run only in those four cases.",
+  `CI runs the real-programs tier in six cases: the nightly run on \`main\` at ${nightlyTime} and its Run workflow button (\`${NIGHTLY}\`); the release, on the commit it publishes (\`${RELEASE}\`); the "Version packages" pull request (the branch \`${releaseBranch}\`); a pull request with the label \`${label}\`; a large or risky pull request touching CI, gates, lockfiles, scanner pins or trust rules (\`scripts/ci-scope.mjs\`); an external pull request changing shipped code or assets.`,
+  "The macOS gate and the scanner-only benchmark run only in those six cases.",
 ];
 const agentsText = read(AGENTS);
 const flat = (text) => text.replace(/\s*\n\s*(?:- )?/g, " ");
 for (const sentence of required) if (!flat(agentsText).includes(sentence)) fail(AGENTS, `must say "${sentence}" (from ${CI}, ${NIGHTLY} and ${RELEASE})`);
 // The required check names: each named check is a job, and every job but
-// the merge queue lookup, which runs on a push only, is named.
+// the push-only queue lookup and the PR-only scope helper is named.
 const names = Object.entries(jobs)
-  .filter(([id]) => id !== LOOKUP)
+  .filter(([id]) => id !== LOOKUP && id !== SCOPE)
   .map(([, j]) => j.name);
 const checks = /The (\w+) required checks are ([^.]+)\./.exec(flat(agentsText));
 if (checks === null) fail(AGENTS, "never names the required checks");
@@ -365,6 +369,8 @@ const CASES = [
   ["the release", /\brelease\b/],
   [`the branch ${releaseBranch}`, new RegExp((releaseBranch ?? "changeset-release/main").replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))],
   [`the label ${label}`, new RegExp(String.raw`\b${label}\b`)],
+  ["large or risky pull requests", /\blarge or risky\b/],
+  ["external pull requests", /\bexternal pull request\b/],
 ];
 for (const rel of [AGENTS, CONTRIBUTING]) {
   const sentences = flat(read(rel)).replace(/`/g, "").split(/(?<=[.:])\s+(?=[A-Z#])/);
