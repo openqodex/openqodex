@@ -1,0 +1,168 @@
+// Issue 652: a mount prefix another file exports as its default, or as a
+// member of module.exports, was taken for middleware, so the route was listed
+// without its prefix and with no unknown. Ways it could fail, written before
+// the code: the prefix is dropped for `export default`, for a member of
+// `module.exports = { n }` read with a destructured require, or for
+// `module.exports` itself; the named export stops working; a prefix the graph
+// cannot read (computed, or not a path) lists the bare route as certain, or
+// keeps the text of the string.
+import { afterAll, describe, expect, it } from "vitest";
+import { buildGraph } from "../src/index.js";
+import type { Registration } from "../src/index.js";
+import { commitAll, makeRepo } from "./helpers.js";
+import { removeTempDirs } from "../../../tests/temp-dirs.mjs";
+
+afterAll(removeTempDirs);
+
+const PKG = JSON.stringify({ name: "app", private: true, dependencies: { express: "^4.21.2" } });
+const esRouter = `import { Router } from "express";\nexport const router = Router();\nrouter.get("/a", (_req, res) => res.end());\n`;
+const cjsRouter = `const { Router } = require("express");\nconst router = Router();\nrouter.get("/a", (_req, res) => res.end());\nmodule.exports = { router };\n`;
+const esApp = (read: string) => `import express from "express";\n${read}\nimport { router } from "./r";\nconst app = express();\napp.use(prefix, router);\n`;
+const cjsApp = (read: string) => `const express = require("express");\n${read}\nconst { router } = require("./r");\nconst app = express();\napp.use(prefix, router);\n`;
+
+const es = (config: string, read: string) => ({ "package.json": PKG, "config.ts": config, "r.ts": esRouter, "app.ts": esApp(read) });
+const cjs = (config: string, read: string) => ({ "package.json": PKG, "config.js": config, "r.js": cjsRouter, "app.js": cjsApp(read) });
+
+async function read(files: Record<string, string>) {
+  const root = makeRepo(files);
+  commitAll(root);
+  const graph = await buildGraph({ repoRoot: root, store: null });
+  return {
+    patterns: (graph.frameworks?.entities ?? [])
+      .filter((e): e is Registration => e.kind === "registration" && e.plugin === "express")
+      .map((r) => r.pattern),
+    gaps: (graph.frameworks?.unknowns ?? []).filter((u) => u.plugin === "express"),
+    text: JSON.stringify(graph.frameworks ?? null),
+  };
+}
+
+describe("a mount prefix exported by another file (issue 652)", () => {
+  const followed: [string, Record<string, string>][] = [
+    ["export default of a path", es(`export default "/z";\n`, `import prefix from "./config";`)],
+    ["a member of module.exports read with a destructured require", cjs(`module.exports = { prefix: "/z" };\n`, `const { prefix } = require("./config");`)],
+    ["module.exports of a path", cjs(`module.exports = "/z";\n`, `const prefix = require("./config");`)],
+    ["control: a named export of a path", es(`export const prefix = "/z";\n`, `import { prefix } from "./config";`)],
+  ];
+  it.each(followed)("puts the route under the prefix: %s", async (_name, files) => {
+    const a = await read(files);
+    expect(a.patterns).toEqual(["/z/a"]);
+    expect(a.gaps).toEqual([]);
+  });
+
+  const unreadable: [string, Record<string, string>][] = [
+    ["export default of a computed string", es("export default `/${process.env.TENANT}`;\n", `import prefix from "./config";`)],
+    ["export default of a string that is not a path", es(`export default "hunter2-open-sesame";\n`, `import prefix from "./config";`)],
+    ["a computed member of module.exports", cjs("module.exports = { prefix: `/${process.env.TENANT}` };\n", `const { prefix } = require("./config");`)],
+    ["a computed module.exports", cjs("module.exports = `/${process.env.TENANT}`;\n", `const prefix = require("./config");`)],
+  ];
+  it.each(unreadable)("says the mount path is not known: %s", async (_name, files) => {
+    const a = await read(files);
+    expect(a.patterns).toEqual([null]);
+    expect(a.gaps.map((g) => g.cause)).toContain("dynamic");
+    expect(a.text).not.toContain("hunter2-open-sesame");
+  });
+
+  // Review of pull request 654: a spread may overwrite a member inside a
+  // parenthesized object too, and a destructured `default` is a property of
+  // module.exports, not module.exports itself.
+  const overwritten = (given: string) => `const other = { prefix: "/w" };\nmodule.exports = ${given};\n`;
+  const prefixRead = `const { prefix } = require("./config");`;
+  const defaultRead = `const { default: prefix } = require("./config");`;
+
+  const notCertain: [string, Record<string, string>][] = [
+    ["control: a spread after the member", cjs(overwritten(`{ prefix: "/z", ...other }`), prefixRead)],
+    ["a spread after the member, in a parenthesized object", cjs(overwritten(`({ prefix: "/z", ...other })`), prefixRead)],
+  ];
+  it.each(notCertain)("does not list an overwritten prefix as certain: %s", async (_name, files) => {
+    const a = await read(files);
+    expect(a.patterns).not.toContain("/z/a");
+    expect(a.gaps.map((g) => g.cause)).toContain("dynamic");
+  });
+
+  const byDefault: [string, Record<string, string>][] = [
+    ["a property named default of module.exports", cjs(`module.exports = { default: "/z" };\n`, defaultRead)],
+    ["control: module.exports.default written on its own", cjs(`module.exports.default = "/z";\n`, defaultRead)],
+  ];
+  it.each(byDefault)("puts the route under a destructured default: %s", async (_name, files) => {
+    const a = await read(files);
+    expect(a.patterns).toEqual(["/z/a"]);
+    expect(a.gaps).toEqual([]);
+  });
+
+  it("does not take module.exports itself for its default property", async () => {
+    const a = await read(cjs(`module.exports = "/z";\n`, defaultRead));
+    expect(a.patterns).not.toContain("/z/a");
+  });
+
+  // Second review of pull request 654: `module.exports.default = x` writes a
+  // property of the object `module.exports` holds, it does not replace it.
+  const bothWrites = `module.exports = {};
+module.exports.default = "/z";
+`;
+
+  it("puts the route under a default written after module.exports", async () => {
+    const a = await read(cjs(bothWrites, defaultRead));
+    expect(a.patterns).toEqual(["/z/a"]);
+    expect(a.gaps).toEqual([]);
+  });
+
+  const notRead: [string, string][] = [
+    ["module.exports.default written before module.exports is replaced", `module.exports.default = "/z";
+module.exports = {};
+`],
+    ["exports.default written after module.exports is replaced", `module.exports = {};
+exports.default = "/z";
+`],
+  ];
+  it.each(notRead)("does not read a default that module.exports does not hold: %s", async (_name, config) => {
+    const a = await read(cjs(config, defaultRead));
+    expect(a.patterns).not.toContain("/z/a");
+  });
+
+  const wholeObject: [string, string][] = [
+    ["module.exports.default", `module.exports.default = "/z";
+`],
+    ["exports.default", `exports.default = "/z";
+`],
+  ];
+  it.each(wholeObject)("does not take the exports object for its default property: %s", async (_name, config) => {
+    const a = await read(cjs(config, `const prefix = require("./config");`));
+    expect(a.patterns).not.toContain("/z/a");
+    expect(a.gaps.length).toBeGreaterThan(0);
+  });
+
+  // Third review of pull request 654: a write below `module.exports.default`
+  // is not the default, and an override that may not run proves no prefix.
+  it("does not take a write below module.exports.default for the default", async () => {
+    const config = `function mw(_req, _res, next) {
+  next();
+}
+module.exports = { default: mw };
+module.exports.default.sub = "/z";
+`;
+    const a = await read(cjs(config, defaultRead));
+    expect(a.patterns).not.toContain("/z/a");
+  });
+
+  const mayNotRun: [string, string][] = [
+    ["inside an if", `if (process.env.TENANT) module.exports.default = "/z";
+`],
+    ["inside a function", `function rename() {
+  module.exports.default = "/z";
+}
+if (process.env.TENANT) rename();
+`],
+  ];
+  it.each(mayNotRun)("lists neither prefix as certain when the override may not run: %s", async (_name, override) => {
+    const a = await read(cjs(`module.exports = { default: "/w" };\n${override}`, defaultRead));
+    expect(a.patterns).not.toContain("/z/a");
+    expect(a.patterns).not.toContain("/w/a");
+    expect(a.gaps.length).toBeGreaterThan(0);
+  });
+
+  it("control: puts the route under a default overwritten by the file itself", async () => {
+    const a = await read(cjs(`module.exports = { default: "/w" };\nmodule.exports.default = "/z";\n`, defaultRead));
+    expect(a.patterns).toEqual(["/z/a"]);
+    expect(a.gaps).toEqual([]);
+  });
+});
