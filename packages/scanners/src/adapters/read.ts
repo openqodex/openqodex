@@ -142,3 +142,38 @@ export function readRepoPrefixSync(realRepo: string, repoDir: string, rel: strin
     if (fd !== null) closeSync(fd);
   }
 }
+
+// Synchronous prefix + optional tail sample of a regular file inside `repoDir`
+// with no link anywhere on the way. When `size <= sampleBytes`, `tail` is null
+// and `prefix` holds the whole file; otherwise `tail` holds the final
+// `sampleBytes` bytes so heuristics never judge a large file from its header alone.
+export function readRepoSampleSync(
+  realRepo: string,
+  repoDir: string,
+  rel: string,
+  sampleBytes: number,
+): { prefix: Buffer; tail: Buffer | null; size: number } | null {
+  const normalized = path.normalize(rel);
+  if (path.isAbsolute(normalized) || normalized === ".." || normalized.startsWith(`..${path.sep}`)) return null;
+  if (!noLinkOnTheWay(repoDir, normalized)) return null;
+  const abs = path.join(repoDir, normalized);
+  let fd: number | null = null;
+  try {
+    if (!lstatSync(abs).isFile()) return null;
+    if (!realpathSync(abs).startsWith(realRepo + path.sep)) return null;
+    fd = openSync(abs, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    const stat = fstatSync(fd);
+    if (!stat.isFile()) return null;
+    const prefixBuf = Buffer.alloc(Math.min(stat.size, sampleBytes));
+    const prefixRead = readSync(fd, prefixBuf, 0, prefixBuf.length, 0);
+    const prefix = prefixBuf.subarray(0, prefixRead);
+    if (stat.size <= sampleBytes) return { prefix, tail: null, size: stat.size };
+    const tailBuf = Buffer.alloc(sampleBytes);
+    const tailRead = readSync(fd, tailBuf, 0, tailBuf.length, stat.size - sampleBytes);
+    return { prefix, tail: tailBuf.subarray(0, tailRead), size: stat.size };
+  } catch {
+    return null;
+  } finally {
+    if (fd !== null) closeSync(fd);
+  }
+}

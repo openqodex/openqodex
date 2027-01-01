@@ -929,7 +929,10 @@ export async function runReview(o: ReviewOptions): Promise<number> {
       if (seat.status === "boundary" || seat.status === "unavailable") return false;
       const r = seat.result;
       if (r.ended === "model-reviewed") return incompleteDetail({ evidence: r.evidence, calls: r.usage.calls, staged: r.causes }).retryable;
-      if (r.ended === "reviewed" && r.causes?.some((c) => !isRetryableCause(c.cause))) return false;
+      if (r.ended === "reviewed") {
+        if (r.causes?.some((c) => !isRetryableCause(c.cause))) return false;
+        return seat.status === "incomplete" ? true : undefined;
+      }
       return undefined;
     };
     const incompleteSeats = result.seats.filter((s) => s.status !== "complete");
@@ -940,7 +943,9 @@ export async function runReview(o: ReviewOptions): Promise<number> {
           ? false
           : incompleteSeats.length > 0 && incompleteSeats.every((s) => seatRetryable(s) === false)
             ? false
-            : undefined;
+            : incompleteSeats.some((s) => seatRetryable(s) === true)
+              ? true
+              : undefined;
     const redactedUsage = redactStored(result.usage, secrets);
     const written = writeOutputs(report, result.display, status, { "usage.json": `${JSON.stringify(redactedUsage, null, 2)}\n` }, result.change, result.whole, result.target, redactedUsage, sideBySideRetryable);
     if (!written.ok) return EXIT_TOOL_FAILED;

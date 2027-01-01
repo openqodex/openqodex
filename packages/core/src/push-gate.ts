@@ -245,12 +245,15 @@ export function gateReceipt(
 ): GateReceipt {
   const severities = countedSeverities(report);
   const missing = report.completion?.missing ?? [];
-  const firstMissing = /^\d+ changed (?:range was|ranges were) not examined$/.test(missing[0] ?? "") ? missing.slice(0, 2).join("; ") : missing[0] ?? null;
   const finished = report.seats?.filter((s) => s.status === "complete").length ?? 0;
   const asked = report.seats?.length ?? 0;
   const rp = config !== undefined ? receiptPolicy(report, config) : undefined;
   const reviewedEntries = opts?.change ? buildReviewedEntries(opts.change, report) : undefined;
   const retryable = kind === "incomplete" ? (opts?.retryable ?? isIncompleteRetryable(report)) : undefined;
+  const nonRetryableLine = retryable === false ? missing.find((line) => NON_RETRYABLE_MISSING.some((re) => re.test(line))) : undefined;
+  const firstMissing =
+    nonRetryableLine ??
+    (/^\d+ changed (?:range was|ranges were) not examined$/.test(missing[0] ?? "") ? missing.slice(0, 2).join("; ") : missing[0] ?? null);
   return {
     version: 1,
     change_id: report.change_id,

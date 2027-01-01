@@ -340,6 +340,11 @@ process.stdout.write(JSON.stringify({ results }));
       path.join(repo, "with-blob.js"),
       "const header = 'hello world';\n".repeat(60) + `const blob = "${"a".repeat(4500)}";\n` + "export function run(x) { return eval(x); }\n".repeat(50),
     );
+    // Normal 50 KB source file with one 13 KB inline string near the top must NOT be skipped
+    fs.writeFileSync(
+      path.join(repo, "large-with-top-blob.js"),
+      `const license = "MIT";\nconst svg = "${"x".repeat(13_000)}";\n` + "export function handle(req) {\n  return eval(req.body);\n}\n".repeat(600),
+    );
 
     const scratch = makeScratch();
     const logDir = tempDir("oq-semgrep-log-");
@@ -348,19 +353,20 @@ process.stdout.write(JSON.stringify({ results }));
 
     const result = await runSemgrep({
       repoDir: repo,
-      changedPaths: ["app.js", "bundle.min.js", "vendor.js", "tiny.js", "config.env", "with-blob.js"],
+      changedPaths: ["app.js", "bundle.min.js", "vendor.js", "tiny.js", "config.env", "with-blob.js", "large-with-top-blob.js"],
       tool,
       scratch,
     });
     expect(result.error).toBeNull();
+    expect(result.note).toBe("skipped 2 minified files");
     const calls = readCalls(logFile);
     expect(calls).toHaveLength(1);
     expect(calls[0]!.argv).not.toContain("--exclude-minified-files");
-    expect(calls[0]!.files).toEqual(["app.js", "tiny.js", "config.env", "with-blob.js"]);
+    expect(calls[0]!.files).toEqual(["app.js", "tiny.js", "config.env", "with-blob.js", "large-with-top-blob.js"]);
 
-    // When every target is minified, semgrep is not spawned at all.
+    // When every target is minified, semgrep is not spawned and reports a skip reason.
     const onlyMin = await runSemgrep({ repoDir: repo, changedPaths: ["bundle.min.js", "vendor.js"], tool, scratch });
-    expect(onlyMin).toEqual({ findings: [], error: null });
+    expect(onlyMin).toEqual({ findings: [], error: null, skipped: "skipped 2 minified files" });
     expect(readCalls(logFile)).toHaveLength(1);
   });
 

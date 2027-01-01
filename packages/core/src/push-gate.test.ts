@@ -341,6 +341,17 @@ describe("16. incomplete review retryability in receipts and push messages", () 
     }
   });
 
+  it("names the first non-retryable cause in receipt.missing when a retryable line came earlier", () => {
+    const receipt = incompleteWith({
+      missing: ["the reviewer timed out and was stopped", "budget refused before finder call 2"],
+    });
+    expect(receipt.retryable).toBe(false);
+    expect(receipt.missing).toBe("budget refused before finder call 2");
+    const d = checkPush({ currentChangeId: change.id, receipt, config: makeConfig({ blockOnSeverity: "critical" }) });
+    expect(d.message).toContain("budget refused before finder call 2");
+    expect(d.message).toContain("A rerun will not help until this is fixed.");
+  });
+
   it("keeps backwards compatibility for older incomplete receipts without a retryable field", () => {
     const legacyIncomplete = { ...incomplete() };
     delete legacyIncomplete.retryable;

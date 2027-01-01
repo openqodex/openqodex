@@ -30,7 +30,7 @@ import { execTool, runInChunks, isOffline, scanBudgetMs, stderrTail, throwIfFail
 import { safeFileArgs } from "../safe-args.js";
 import type { Scratch } from "../scratch.js";
 import type { Adapter } from "./index.js";
-import { readRepoPrefixSync } from "./read.js";
+import { readRepoSampleSync } from "./read.js";
 
 const SEMGREP_TIMEOUT_MS = 60_000;
 const SEMGREP_PER_FILE_TIMEOUT_MS = 100;
@@ -98,8 +98,11 @@ export async function runSemgrep(args: SemgrepRunArgs): Promise<AdapterResult> {
   if (skipped) return { findings: [], error: null, skipped };
   if (!args.tool) return { findings: [], error: "not installed" };
 
-  const targets = filterMinifiedTargets(args.repoDir, safeTargets);
-  if (targets.length === 0) return { findings: [], error: null };
+  const { kept: targets, skippedMinified } = filterMinifiedTargets(args.repoDir, safeTargets);
+  const minifiedNote = skippedMinified > 0 ? `skipped ${skippedMinified} minified ${skippedMinified === 1 ? "file" : "files"}` : undefined;
+  if (targets.length === 0) {
+    return { findings: [], error: null, ...(minifiedNote ? { skipped: minifiedNote } : {}) };
+  }
 
   const jobs = scannerJobs();
   const cliArgs = (files: string[], cachedPacks: string[] | null): string[] => [
@@ -183,23 +186,24 @@ export async function runSemgrep(args: SemgrepRunArgs): Promise<AdapterResult> {
       completed,
       { maxFilesPerChunk: SEMGREP_MAX_FILES_PER_CHUNK },
     );
-    return { findings, error: null, ...(rulesKnown ? { rules } : {}) };
+    return { findings, error: null, ...(rulesKnown ? { rules } : {}), ...(minifiedNote ? { note: minifiedNote } : {}) };
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
-    return { findings: completed, error: message, failed: true };
+    return { findings: completed, error: message, failed: true, ...(minifiedNote ? { note: minifiedNote } : {}) };
   } finally {
     await fs.rm(tmp, { recursive: true, force: true }).catch(() => undefined);
   }
 }
 
-// Language-agnostic minified content check on a file's prefix sample.
-// Files under MINIFIED_MIN_BYTES are never skipped (tiny files run in ms and
-// may hold compact configs or secrets). Dense multi-line files such as .env
+// Language-agnostic minified content check on a sample buffer and total file
+// size. Files under MINIFIED_MIN_BYTES are never skipped (tiny files run in ms
+// and may hold compact configs or secrets). Dense multi-line files such as .env
 // with short lines stay scanned because whitespace ratio alone only skips when
-// lines are also long. A single very long line dominating the sample handles
-// minified bundles preceded by a license header comment.
-export function isMinifiedContent(sample: Buffer): boolean {
-  if (sample.length < MINIFIED_MIN_BYTES) return false;
+// lines are also long. Comparing maxLine against totalSize (never just the
+// prefix length) ensures one long string literal near the top of a larger
+// source file cannot skip the whole file.
+export function isMinifiedContent(sample: Buffer, totalSize: number = sample.length): boolean {
+  if (sample.length < MINIFIED_MIN_BYTES || totalSize < MINIFIED_MIN_BYTES) return false;
   let whitespace = 0;
   let newlines = 0;
   let currentLine = 0;
@@ -221,30 +225,66 @@ export function isMinifiedContent(sample: Buffer): boolean {
   const avgLineBytes = sample.length / (newlines + 1);
   if (avgLineBytes > MINIFIED_AVG_LINE_BYTES) return true;
   if (wsRatio < MINIFIED_MAX_WS_RATIO && avgLineBytes > MINIFIED_DENSE_AVG_LINE_BYTES) return true;
-  if (maxLine >= MINIFIED_LONG_LINE_BYTES && maxLine >= sample.length * MINIFIED_LONG_LINE_SHARE) return true;
+  if (maxLine >= MINIFIED_LONG_LINE_BYTES && maxLine >= totalSize * MINIFIED_LONG_LINE_SHARE) return true;
   return false;
 }
 
-function filterMinifiedTargets(repoDir: string, targets: string[]): string[] {
+function trailingLineBytes(sample: Buffer): number {
+  const lastNl = sample.lastIndexOf(0x0a);
+  return lastNl === -1 ? sample.length : sample.length - lastNl - 1;
+}
+
+function isMinifiedSample(prefix: Buffer, tail: Buffer | null, totalSize: number): boolean {
+  if (totalSize < MINIFIED_MIN_BYTES) return false;
+  if (tail === null) return isMinifiedContent(prefix, totalSize);
+  // For files larger than MINIFIED_SAMPLE_BYTES, require the tail to look
+  // minified too, so a single large inline blob near the top of ordinary
+  // source code never causes the file to be skipped.
+  if (!isMinifiedContent(tail, totalSize)) return false;
+  return isMinifiedContent(prefix, totalSize) || trailingLineBytes(prefix) >= MINIFIED_LONG_LINE_BYTES;
+}
+
+export function isMinifiedText(text: string, totalSize?: number): boolean {
+  const buf = Buffer.from(text, "utf8");
+  const size = totalSize ?? buf.length;
+  if (size < MINIFIED_MIN_BYTES) return false;
+  if (buf.length <= MINIFIED_SAMPLE_BYTES) return isMinifiedSample(buf, null, size);
+  return isMinifiedSample(buf.subarray(0, MINIFIED_SAMPLE_BYTES), buf.subarray(buf.length - MINIFIED_SAMPLE_BYTES), size);
+}
+
+function filterMinifiedTargets(repoDir: string, targets: string[]): { kept: string[]; skippedMinified: number } {
   let realRepo: string;
   try {
     realRepo = realpathSync(repoDir);
   } catch {
-    return targets;
+    return { kept: targets, skippedMinified: 0 };
   }
-  return targets.filter((rel) => {
+  const kept: string[] = [];
+  let skippedMinified = 0;
+  for (const rel of targets) {
     const normalized = path.normalize(rel);
-    if (path.isAbsolute(normalized) || normalized === ".." || normalized.startsWith(`..${path.sep}`)) return true;
+    if (path.isAbsolute(normalized) || normalized === ".." || normalized.startsWith(`..${path.sep}`)) {
+      kept.push(rel);
+      continue;
+    }
     try {
       const stat = lstatSync(path.join(repoDir, normalized));
-      if (!stat.isFile() || stat.size < MINIFIED_MIN_BYTES) return true;
+      if (!stat.isFile() || stat.size < MINIFIED_MIN_BYTES) {
+        kept.push(rel);
+        continue;
+      }
     } catch {
-      return true;
+      kept.push(rel);
+      continue;
     }
-    const prefix = readRepoPrefixSync(realRepo, repoDir, rel, MINIFIED_SAMPLE_BYTES);
-    if (prefix === null) return true;
-    return !isMinifiedContent(prefix);
-  });
+    const sample = readRepoSampleSync(realRepo, repoDir, rel, MINIFIED_SAMPLE_BYTES);
+    if (sample === null || !isMinifiedSample(sample.prefix, sample.tail, sample.size)) {
+      kept.push(rel);
+    } else {
+      skippedMinified++;
+    }
+  }
+  return { kept, skippedMinified };
 }
 
 // Moves validated rule pack files into tmp/packs so later chunks can pass them

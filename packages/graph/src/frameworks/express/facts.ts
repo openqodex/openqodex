@@ -222,20 +222,27 @@ export function reader(root: Node): FactReader<ExpressFact> {
       const id = name ? identifierName(name.text) : null;
       if (id !== null) declare(scope, [id]);
     } else if (type === "catch_clause") {
+      const own = node.startPosition.row + 1;
+      if (!scopes.has(own)) scopes.set(own, { parent: scope, names: new Set(), all: false });
       const names: string[] = [];
       patternNames(node.childForFieldName("parameter"), names);
-      declare(scope, names);
-      if (scope === 0) {
-        for (const name of names) out.push({ kind: "value", ...pos(node), name, value: { t: "other", ...pos(node) }, scope: 0, top: false, exported: false, decl: "let" });
-      }
+      declare(own, names);
     } else if (type === "for_in_statement") {
-      if (node.children.some((c) => c.type === "var" || c.type === "let" || c.type === "const")) {
-        const names: string[] = [];
-        patternNames(node.childForFieldName("left"), names);
+      const own = node.startPosition.row + 1;
+      if (!scopes.has(own)) scopes.set(own, { parent: scope, names: new Set(), all: false });
+      const isVar = node.children.some((c) => c.type === "var");
+      const isLexical = node.children.some((c) => c.type === "let" || c.type === "const");
+      const names: string[] = [];
+      patternNames(node.childForFieldName("left"), names);
+      if (isLexical) {
+        declare(own, names);
+      } else if (isVar) {
         declare(scope, names);
         if (scope === 0) {
-          for (const name of names) out.push({ kind: "value", ...pos(node), name, value: { t: "other", ...pos(node) }, scope: 0, top: false, exported: false, decl: "let" });
+          for (const name of names) out.push({ kind: "value", ...pos(node), name, value: { t: "other", ...pos(node) }, scope: 0, top: false, exported: false, decl: "var" });
         }
+      } else {
+        for (const name of names) out.push({ kind: "value", ...pos(node), name, value: { t: "other", ...pos(node) }, scope, top: false, exported: false, decl: "assign" });
       }
     }
     switch (type) {
@@ -354,6 +361,7 @@ export function reader(root: Node): FactReader<ExpressFact> {
     },
     TYPES,
     KEEP,
+    new Set(["catch_clause", "for_in_statement"]),
   );
   const finish = (): ExpressFact[] => {
     if (broken > 0) out.push({ kind: "syntax-error", line: firstBroken, column: 1, regions: broken });

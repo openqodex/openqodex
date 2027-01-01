@@ -568,7 +568,7 @@ function run(index: PluginIndex<ExpressFact>): Analysis {
     }
     if (at !== 0) return null;
     const bound = exportedBinding(file, name);
-    if (!bound) return null;
+    if (!bound || bound.dynamic) return null;
     const text = topConstText(bound.file, bound.name);
     return text?.t === "str" ? text.v : null;
   };
@@ -640,7 +640,7 @@ function run(index: PluginIndex<ExpressFact>): Analysis {
   // whose every write, here or in the module it is imported from, is one of
   // those. Anything else, a parameter, a member of an object or of a
   // required module, a value of a type the facts do not hold, is not.
-  type Binding = { file: string; at: number; name: string };
+  type Binding = { file: string; at: number; name: string; dynamic?: true };
   const NOT = -1;
   // A name no binding of the file holds: the global of that name. A
   // module-level destructuring (`const { String } = helpers`) writes no
@@ -674,6 +674,8 @@ function run(index: PluginIndex<ExpressFact>): Analysis {
         const writes = writesOf(target.file, lf.defaultExport, 0);
         if (cjs !== "competing" && cjs !== "replaced" && (!cjs || cjs.onModule) && writes.length > 0 && writes.every((w) => w.decl === "const")) {
           found = { file: target.file, at: 0, name: lf.defaultExport };
+        } else if (writes.some((w) => w.value.t === "str" || w.value.t === "dyn")) {
+          found = { file: target.file, at: 0, name: lf.defaultExport, dynamic: true };
         }
       } else {
         // `export const X = ...`, or `const Y = ...; export { Y as X }`.
@@ -685,6 +687,7 @@ function run(index: PluginIndex<ExpressFact>): Analysis {
           const writes = writesOf(target.file, local, 0);
           const ok = cjs === null || (cjs !== "competing" && cjs !== "replaced" && cjs.onModule === true && writes.every((w) => w.decl === "const"));
           if (ok && writes.length > 0) found = { file: target.file, at: 0, name: local };
+          else if (writes.some((w) => w.value.t === "str" || w.value.t === "dyn")) found = { file: target.file, at: 0, name: local, dynamic: true };
         }
       }
     }
@@ -703,7 +706,8 @@ function run(index: PluginIndex<ExpressFact>): Analysis {
     if (requiredText(file, name, at)) return 0;
     if (writesOf(file, name, at).length > 0) return { file, at, name };
     if (at !== 0) return NOT;
-    return exportedBinding(file, name) ?? NOT;
+    const bound = exportedBinding(file, name);
+    return !bound ? NOT : bound.dynamic ? 0 : bound;
   };
   // How many names a binding is from a string (1 when every write is
   // one), or NOT: a write that is no string, more than MAX_STRING_WRITES

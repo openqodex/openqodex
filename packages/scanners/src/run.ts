@@ -57,7 +57,7 @@ import { readRepoFile, repoFileOrReason, scannerInputs } from "./adapters/read.j
 import type { Adapter } from "./adapters/index.js";
 import { dropFixtureFindings, overlapsCoverage } from "./filter.js";
 import { laptopScratch, scratchAt, type Scratch } from "./scratch.js";
-import { SEMGREP_MAX_TARGET_BYTES } from "./adapters/semgrep.js";
+import { isMinifiedText, SEMGREP_MAX_TARGET_BYTES } from "./adapters/semgrep.js";
 import {
   baseAdvisoryKey,
   consolidateOsvFindings,
@@ -647,10 +647,10 @@ async function suppressionFindings(args: {
       // Gone, not a regular file in the repo, or over the size cap.
       continue;
     }
-    // semgrep skips a file over its own limit, as the adapter runs it. The
-    // limit is on the file's bytes, which invalid UTF-8 makes shorter than
-    // its decoded text.
-    if (size > SEMGREP_MAX_TARGET_BYTES) scanners = scanners.filter((s) => s !== "semgrep");
+    // semgrep skips files over its size limit and minified bundles, as the
+    // adapter runs it. The limit is on the file's bytes, which invalid UTF-8
+    // makes shorter than its decoded text.
+    if (size > SEMGREP_MAX_TARGET_BYTES || isMinifiedText(text, size)) scanners = scanners.filter((s) => s !== "semgrep");
     for (const hit of findMarkers(text, scanners)) {
       if (!added.has(hit.line)) continue;
       out.push({

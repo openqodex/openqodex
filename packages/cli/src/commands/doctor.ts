@@ -275,6 +275,10 @@ function text(r: Report, configFile?: string | null): string {
   for (const w of r.settings.warnings) lines.push(`  ${w}`);
   lines.push("", "Updates", ...r.update.map((l) => `  ${l}`));
   lines.push("", `telemetry   ${r.telemetry.on ? "on" : `off (${r.telemetry.why})`}`);
+  if (r.change !== undefined) {
+    const summary = r.change === null ? "could not be measured" : `${r.change.files} ${r.change.files === 1 ? "file" : "files"}`;
+    lines.push(`change      ${summary}`);
+  }
   if (r.required) {
     const ready = r.required.tools.filter((t) => t.ok).length;
     lines.push("", "Required scanners", r.required.ok ? `  all ${ready} ready, each tool reported its check case` : `  ${ready} ready, ${r.required.missing.length} missing (listed on stderr)`);
@@ -345,9 +349,8 @@ export async function run(args: string[]): Promise<number> {
             scope: base !== undefined ? { base } : {},
             exclude: loaded.config.exclude,
             defaultBase: loaded.config.defaultBase,
-            idOnly: true,
           });
-          change = { files: (inspected.entries ?? []).filter((e) => !e.excluded).length };
+          change = { files: inspected.files.length };
         } catch {
           change = null;
         }

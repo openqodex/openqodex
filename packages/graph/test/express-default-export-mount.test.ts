@@ -266,7 +266,7 @@ if (process.env.TENANT) rename();
   // Issue 451 remaining Express edge cases: ESM importing from CJS with
   // conditional or mutable bindings, and top-level for-of / catch shadowing
   // process or String.
-  it("does not read a conditional CJS module.exports as a certain default prefix from ESM", async () => {
+  it("treats a conditional CJS module.exports string as a dynamic default prefix from ESM", async () => {
     const a = await read({
       "package.json": PKG,
       "config.js": `const x = "/z";\nif (process.env.T) module.exports = x;\n`,
@@ -274,6 +274,8 @@ if (process.env.TENANT) rename();
       "app.ts": esApp(`import prefix from "./config";`),
     });
     expect(a.patterns).not.toContain("/z/a");
+    expect(a.patterns).not.toContain("/a");
+    expect(a.gaps.map((g) => g.cause)).toContain("dynamic");
   });
 
   const esmMutableOrConditionalCjs: [string, string][] = [
@@ -281,15 +283,55 @@ if (process.env.TENANT) rename();
     ["uninitialized let exported by CJS object and assigned later", `let prefix;\nmodule.exports = { prefix };\nprefix = "/z";\n`],
     ["conditional CJS object export of const", `const prefix = "/z";\nif (process.env.T) module.exports = { prefix };\n`],
   ];
-  it.each(esmMutableOrConditionalCjs)("does not treat a mutable or conditional CJS named export imported in ESM as a string prefix: %s", async (_name, config) => {
+  it.each(esmMutableOrConditionalCjs)("treats a mutable or conditional CJS named string export imported in ESM as a dynamic mount prefix: %s", async (_name, config) => {
     const a = await read({
       "package.json": PKG,
       "config.js": config,
       "r.ts": esRouter,
       "app.ts": esApp(`import { prefix } from "./config";`),
     });
-    expect(a.patterns).toEqual(["/a"]);
+    expect(a.patterns).not.toContain("/z/a");
+    expect(a.patterns).not.toContain("/a");
+    expect(a.gaps.map((g) => g.cause)).toContain("dynamic");
+  });
+
+  it("keeps an outer module const prefix when a block-scoped for-of loop reuses the same name", async () => {
+    const a = await read({
+      "package.json": PKG,
+      "r.ts": esRouter,
+      "app.ts": [
+        `import express from "express";`,
+        `import { router } from "./r";`,
+        `const app = express();`,
+        `const prefix = "/api";`,
+        `for (const prefix of ["/other"]) {`,
+        `  void prefix;`,
+        `}`,
+        `app.use(prefix, router);`,
+        "",
+      ].join("\n"),
+    });
+    expect(a.patterns).toEqual(["/api/a"]);
     expect(a.gaps.filter((g) => g.affects.includes("mounts"))).toEqual([]);
+  });
+
+  it("records a write when a for-of loop assigns an existing variable without a declaration keyword", async () => {
+    const a = await read({
+      "package.json": PKG,
+      "r.ts": esRouter,
+      "app.ts": [
+        `import express from "express";`,
+        `import { router } from "./r";`,
+        `const app = express();`,
+        `let prefix = "/a";`,
+        `for (prefix of ["/b", "/c"]) {`,
+        `  app.use(prefix, router);`,
+        `}`,
+        "",
+      ].join("\n"),
+    });
+    expect(a.patterns).not.toContain("/a/a");
+    expect(a.gaps.map((g) => g.cause)).toContain("dynamic");
   });
 
   it("does not treat top-level for-of binding of process as global process.env", async () => {
