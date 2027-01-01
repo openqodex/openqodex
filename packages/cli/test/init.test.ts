@@ -1104,9 +1104,7 @@ const OLD_SECTION = [
 ].join("\n");
 
 describe("20. the global section and what init says it wrote", () => {
-  it("writes no global agent file on fresh install, scopes repo section to existing files or detected agents, replaces old sections, keeps existing global line, and uninstall removes it", () => {
-    // 1. Clean home, Claude-only machine, repo with neither CLAUDE.md nor AGENTS.md:
-    //    no global agent file created; only CLAUDE.md created in repo; exact closing line printed.
+  it("writes no global agent file on fresh install, creates only CLAUDE.md on a Claude-only machine, and prints the launcher init hint", () => {
     const clean = sandbox();
     const rClean = cli(clean, ["init", "--yes", "--agent", "claude-code"]);
     expect(rClean.status, rClean.stderr).toBe(0);
@@ -1118,16 +1116,18 @@ describe("20. the global section and what init says it wrote", () => {
     expect(readFileSync(join(clean.repo, "CLAUDE.md"), "utf8")).toContain("use the openqodex skill when it is installed, otherwise run `npx -y openqodex review`");
     expect(rClean.stdout).toContain(`Installed for this repository. Run '${join(clean.oqHome, "bin/openqodex")}' init in any other repository to add it there.`);
     expect(rClean.stdout).not.toContain("Run `openqodex init`");
+  });
 
-    // 2. Repo with AGENTS.md only on a Claude-only machine: updates AGENTS.md AND creates CLAUDE.md so Claude Code is told to review.
+  it("updates existing AGENTS.md and creates CLAUDE.md on a Claude-only machine", () => {
     const agentsOnly = sandbox({ "AGENTS.md": "# Team agents\n" });
     const rAgents = cli(agentsOnly, ["init", "--yes", "--agent", "claude-code"]);
     expect(rAgents.status, rAgents.stderr).toBe(0);
     expect(existsSync(join(agentsOnly.repo, "CLAUDE.md"))).toBe(true);
     expect(readFileSync(join(agentsOnly.repo, "CLAUDE.md"), "utf8")).toContain("use the openqodex skill when it is installed");
     expect(readFileSync(join(agentsOnly.repo, "AGENTS.md"), "utf8")).toContain("use the openqodex skill when it is installed");
+  });
 
-    // 2b. Repo with CLAUDE.md only on a Codex-only machine: plan lists both files before the question, updates CLAUDE.md and creates AGENTS.md.
+  it("lists both CLAUDE.md and AGENTS.md in the terminal plan on a Codex-only machine, updates CLAUDE.md, and creates AGENTS.md", () => {
     const claudeOnly = sandbox({ "CLAUDE.md": "# Team claude\n" });
     const rCodex = inTerminal(claudeOnly, ["init", "--agent", "codex"], [["Write these files?", "\r"]]);
     expect(rCodex.status, rCodex.stdout).toBe(0);
@@ -1137,15 +1137,17 @@ describe("20. the global section and what init says it wrote", () => {
     expect(existsSync(join(claudeOnly.repo, "AGENTS.md"))).toBe(true);
     expect(readFileSync(join(claudeOnly.repo, "AGENTS.md"), "utf8")).toContain("use the openqodex skill when it is installed");
     expect(readFileSync(join(claudeOnly.repo, "CLAUDE.md"), "utf8")).toContain("use the openqodex skill when it is installed");
+  });
 
-    // 2c. Project scope closing line uses the pinned npx runner, never bare `openqodex init`.
+  it("prints the pinned npx runner in the --project closing line, never bare openqodex init", () => {
     const proj = sandbox();
     const rProj = cli(proj, ["init", "--project", "--yes", "--agent", "claude-code", "--hook", "none", "--no-mcp"]);
     expect(rProj.status, rProj.stderr).toBe(0);
     expect(rProj.stdout).toMatch(/Installed for this repository\. Run npx -y openqodex@\S+ init in any other repository to add it there\./);
     expect(rProj.stdout).not.toContain("Run `openqodex init`");
+  });
 
-    // 3. Old team section in CLAUDE.md is replaced, not doubled.
+  it("replaces an old team section in CLAUDE.md instead of doubling it", () => {
     const oldTeam = [
       START,
       "Before any push, review the change with OpenQodex: run `npx -y openqodex review` from the repository root and show the developer what it prints. Its settings are in `.openqodex/config.yaml`. Do not push on a blocked verdict unless the developer says so after seeing the findings.",
@@ -1158,8 +1160,9 @@ describe("20. the global section and what init says it wrote", () => {
     expect(updated.split(START)).toHaveLength(2);
     expect(updated).toContain("use the openqodex skill when it is installed");
     expect(updated.startsWith("# Mine\n")).toBe(true);
+  });
 
-    // 4. Existing home with global line keeps it byte for byte on init, and init --uninstall removes it.
+  it("keeps an existing global line byte for byte on init, and init --uninstall removes it", () => {
     const existing = sandbox();
     const claudeMd = join(existing.home, ".claude/CLAUDE.md");
     mkdirSync(join(existing.home, ".claude"), { recursive: true });
