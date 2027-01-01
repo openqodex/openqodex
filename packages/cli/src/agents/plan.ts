@@ -225,13 +225,28 @@ export function planInstall(t: Target, ctx: Ctx): Action {
       };
       if (before === null) return { ...base, verb: "create", note: t.label, apply: write };
       if (before === t.content) return { ...base, verb: "skip", note: `${t.label} already present` };
-      if (ownedFile(record, t.path, before)) return { ...base, verb: "update", note: t.label, apply: write };
+      // User-scope init leaves a project-scope rule in the repository alone,
+      // whether recorded on this machine or committed by a teammate.
+      const rec = record.files.find((f) => f.path === t.path);
+      if (ctx.scope === "user" && t.inRepo) {
+        if (rec !== undefined && sameFile(rec, t) && sha256(before) === rec.sha256) {
+          return { ...base, verb: "update", note: t.label, apply: write };
+        }
+        if (
+          (rec !== undefined && !sameFile(rec, t) && sha256(before) === rec.sha256) ||
+          (t.skillRunner === undefined && isShippedInstructionFile(before, "project"))
+        ) {
+          return { ...base, verb: "keep", note: `${t.label}: a project-scope rule is already there; left as it is` };
+        }
+      } else if (ownedFile(record, t.path, before)) {
+        return { ...base, verb: "update", note: t.label, apply: write };
+      }
       // A skill as some version shipped it (npx skills add copies it as it
       // is) is ours: left in place it would never update. An edited one is not.
       if (t.skillRunner !== undefined && isShippedSkill(before, t.skillRunner)) {
         return { ...base, verb: "replace", note: `${t.label}, in place of a copy of the shipped skill, which never updates`, apply: write };
       }
-      const recorded = record.files.some((f) => f.path === t.path);
+      const recorded = rec !== undefined;
       return {
         ...base,
         verb: "keep",

@@ -1,7 +1,7 @@
 // What `init` writes for each agent, in which scope. The paths and their
 // sources are listed in templates/README.md; this file follows it exactly.
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { lstatSync, readFileSync } from "node:fs";
 import { join, sep } from "node:path";
 import { assetPath } from "../assets.js";
 import { AGENT_NAMES, type AgentId } from "./detect.js";
@@ -303,6 +303,14 @@ export function legacyGlobalSectionTarget(agent: AgentId, home: string): Target 
   }
 }
 
+function isRegularFile(path: string): boolean {
+  try {
+    return lstatSync(path).isFile();
+  } catch {
+    return false;
+  }
+}
+
 export function targetsFor(args: {
   agent: AgentId;
   scope: Scope;
@@ -427,6 +435,9 @@ export function targetsFor(args: {
       // Per-repository rule folder so a fresh install writes no machine-wide rule file.
       const rule = user ? userRule("cline/openqodex-user.md", runner) : fill(template("cline", "openqodex.md"), version);
       if (repoRoot === null) skipped.push("Cline rule: run openqodex init inside a git repository to add it there");
+      else if (isRegularFile(join(repoRoot, ".clinerules"))) {
+        skipped.push("Cline rule: skipped because .clinerules in this repository is a file, not a folder");
+      }
       // A user-scope rule calls the launcher, so the launcher stays while it is installed.
       else targets.push(fileTarget(agent, "Cline rule", join(repoRoot, ".clinerules", "openqodex.md"), rule, true, user));
       // https://docs.cline.bot/mcp/configuring-mcp-servers names the CLI's

@@ -250,6 +250,17 @@ export function removeEmptyRepoFolders(guard: Guard, dir: string, repoRoot: stri
   }
 }
 
+function isTrackedSync(repoRoot: string, path: string): boolean {
+  return (
+    spawnSync("git", ["ls-files", "--error-unmatch", "--", relative(repoRoot, path)], {
+      cwd: repoRoot,
+      env: safeGitEnv(),
+      stdio: "ignore",
+      timeout: 15_000,
+    }).status === 0
+  );
+}
+
 // Keeps a user-scope rule file in the repository out of commits without
 // writing inside `.git`: creates a self-ignoring `.gitignore` beside the
 // rule file when none exists, or appends the anchored rule filename to an
@@ -266,6 +277,9 @@ export function planRuleGitignore(
   const pattern = `/${name}`;
   const ignoreFile = join(dir, ".gitignore");
   guard.check(ignoreFile);
+  if (isTrackedSync(repoRoot, rulePath)) {
+    return { verb: "skip", path: ignoreFile, note: `${name} is tracked by git` };
+  }
   const text = readText(ignoreFile);
   const match = gitIgnoreMatch(repoRoot, rulePath);
 
@@ -298,6 +312,11 @@ export function planRuleGitignore(
   }
 
   if (text !== null) {
+    const all = lines(text);
+    const at = all.lastIndexOf(pattern);
+    if (at !== -1 && !all.slice(at + 1).some((l) => l.trimStart().startsWith("!"))) {
+      return { verb: "skip", path: ignoreFile, note: `${name} already in .gitignore` };
+    }
     const next = text === "" ? `${pattern}\n` : `${text}${text.endsWith("\n") ? "" : "\n"}${pattern}\n`;
     const mine = { file: ignoreFile, line: pattern, repo: repoRoot };
     return {
@@ -345,8 +364,43 @@ export function planRuleGitignoreRemoval(rulePath: string, repoRoot: string, rec
       return null;
     }
     if (sha256(before) !== rec.sha256) {
-      forget();
-      return { verb: "keep", path: ignoreFile, note: `${name} .gitignore was edited after install; left in place` };
+      const all = lines(before);
+      let removed = false;
+      for (const own of ["/.gitignore", pattern]) {
+        const at = all.indexOf(own);
+        if (at !== -1) {
+          all.splice(at, 1);
+          removed = true;
+        }
+      }
+      if (!removed) {
+        forget();
+        return { verb: "keep", path: ignoreFile, note: `${name} .gitignore was edited after install; left in place` };
+      }
+      const next = all.join("\n");
+      if (next.trim() === "") {
+        return {
+          verb: "remove",
+          path: ignoreFile,
+          note: `remove .gitignore for ${name}`,
+          guard: { path: ignoreFile, before },
+          apply: () => {
+            guard.remove(ignoreFile);
+            forget();
+            removeEmptyRepoFolders(guard, dir, repoRoot);
+          },
+        };
+      }
+      return {
+        verb: "update",
+        path: ignoreFile,
+        note: `remove ${pattern} from edited .gitignore`,
+        guard: { path: ignoreFile, before },
+        apply: () => {
+          guard.write(ignoreFile, next, { keepMode: true });
+          forget();
+        },
+      };
     }
     return {
       verb: "remove",
