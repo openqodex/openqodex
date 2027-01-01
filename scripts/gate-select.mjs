@@ -17,8 +17,19 @@ import { spawnSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { isRepoDocPath } from "./ci-scope.mjs";
 
 const BENCHMARK_TESTS = "benchmark/test";
+// Unit tests that read documentation files outside packages/.
+export const DOC_TESTS = [
+  "benchmark/test/labels.test.mjs",
+  "packages/cli/test/instruction-sections.test.ts",
+  "packages/cli/test/telemetry.test.ts",
+  "packages/cli/test/update-notices.test.ts",
+  "packages/core/test/config-docs.test.ts",
+  "packages/scanners/test/scanner-page-versions.test.ts",
+  "tests/docs-index.test.ts",
+];
 // A test file of one package naming another package's folder: ../../cli/.
 const UP_TWO = /\.\.\/\.\.\/([\w-]+)\//g;
 
@@ -58,10 +69,22 @@ function listFiles(dir) {
 export function select(paths, map) {
   if (paths.length === 0) return { all: true, reason: "no changed path was found" };
   const changed = new Set();
+  const docs = [];
   for (const p of paths) {
+    if (isRepoDocPath(p)) {
+      docs.push(p);
+      continue;
+    }
     const m = /^packages\/([^/]+)\/./.exec(p);
     if (m === null || !(m[1] in map)) return { all: true, reason: `${p} is outside the packages` };
     changed.add(m[1]);
+  }
+  if (changed.size === 0) {
+    return {
+      all: false,
+      filters: [...DOC_TESTS].sort(),
+      reason: `documentation only: ${docs.join(", ")}`,
+    };
   }
   // Every package whose code the change reaches, through the dependents.
   const reached = new Set(changed);
@@ -72,12 +95,20 @@ export function select(paths, map) {
     }
   }
   if (reached.size === Object.keys(map).length) return { all: true, reason: `the change to ${[...changed].sort().join(", ")} reaches every package` };
-  const filters = new Set([...reached].map((d) => `packages/${d}`));
-  for (const d of reached) for (const r of map[d].readBy) filters.add(r);
+  const pkgFilters = new Set([...reached].map((d) => `packages/${d}`));
+  const readerSet = new Set();
+  for (const d of reached) for (const r of map[d].readBy) if (!pkgFilters.has(r)) readerSet.add(r);
+  const filters = new Set([...pkgFilters, ...readerSet]);
+  if (docs.length > 0) for (const t of DOC_TESTS) filters.add(t);
   const sorted = [...filters].sort();
   const via = [...reached].filter((d) => !changed.has(d)).sort();
-  const readers = sorted.filter((f) => ![...reached].some((d) => f === `packages/${d}`));
-  const reason = [`changed: ${[...changed].sort().join(", ")}`, via.length > 0 ? `their dependents: ${via.join(", ")}` : null, readers.length > 0 ? `tests that read them: ${readers.join(", ")}` : null].filter(Boolean).join("; ");
+  const readers = [...readerSet].sort();
+  const reason = [
+    `changed: ${[...changed].sort().join(", ")}`,
+    via.length > 0 ? `their dependents: ${via.join(", ")}` : null,
+    readers.length > 0 ? `tests that read them: ${readers.join(", ")}` : null,
+    docs.length > 0 ? `docs: ${docs.join(", ")}` : null,
+  ].filter(Boolean).join("; ");
   return { all: false, filters: sorted, reason };
 }
 

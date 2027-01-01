@@ -51,7 +51,7 @@ Yes, when it is compatible: it writes SARIF or one JSON document. You or your ag
 
 ## Does it change my repository?
 
-The review writes only inside `.openqodex/`. Its `.gitignore` keeps the reports out of git, so the first run adds only `config.yaml`, `custom-instructions.md` and that `.gitignore` to `git status`; they are meant to be committed. The built-in scanners run with fixes switched off, and their caches live outside the repository. A custom scanner you approved does whatever its own command does. `init` in user scope adds the rule files it writes in the repository to `.git/info/exclude`.
+The review writes only inside `.openqodex/`. Its `.gitignore` keeps the reports out of git, so the first run adds only `config.yaml`, `custom-instructions.md` and that `.gitignore` to `git status`; they are meant to be committed. The built-in scanners run with fixes switched off, and their caches live outside the repository. A custom scanner you approved does whatever its own command does. `init` in user scope keeps the Cursor and Cline rules it writes in the repository out of git with a local `.gitignore` beside each one.
 
 ## Where are the reports?
 

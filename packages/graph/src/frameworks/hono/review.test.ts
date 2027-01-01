@@ -263,6 +263,53 @@ const files: Record<string, string> = {
     'spread.openapi(createRoute({ method: "get", path: "/first", tags: ["x"], path: "/last" }), health);',
   ].join("\n"),
   "src/spread-base.ts": 'export const base = { method: "post", path: "/base" } as const;\nexport const key = "path";\n',
+  // A parameter typed by a type parameter of an enclosing class or function,
+  // nearest first (issue 653).
+  "src/enclosing-type-params.ts": [
+    'import type { Hono } from "hono";',
+    'import type { Client } from "./types";',
+    'import { health } from "./handlers";',
+    "export class A<T extends Hono> {",
+    '  reg(r: T) { r.get("/in-class", health); }',
+    '  field = (r: T) => { r.get("/in-field", health); };',
+    '  sub<U extends T>(r: U) { r.get("/chained", health); }',
+    '  shadowOther<T extends Client>(r: T) { r.get("/shadow-other", health); }',
+    '  shadowPlain<T>(r: T) { r.get("/shadow-plain", health); }',
+    "}",
+    "export abstract class Abs<T extends Hono> {",
+    '  reg(r: T) { r.get("/in-abstract", health); }',
+    "}",
+    "export const Expr = class<T extends Hono> {",
+    '  reg(r: T) { r.get("/in-expr", health); }',
+    "};",
+    "export function outer<T extends Hono>() {",
+    '  return (r: T) => { r.get("/in-nested", health); };',
+    "}",
+    "export class OuterChain<T extends Hono, U extends T> {",
+    '  sub<T extends Client>(r: U) { r.get("/outer-chain", health); }',
+    "}",
+    'export function f<T extends Hono>(r: T) { r.get("/in-function", health); }',
+  ].join("\n"),
+  // A type parameter list longer than MAX_ITEMS must stop the search instead
+  // of falling back to an outer type parameter of the same name.
+  "src/truncated-type-params.ts": [
+    'import type { Hono } from "hono";',
+    'import type { Client } from "./types";',
+    'import { health } from "./handlers";',
+    "export class C<T extends Hono> {",
+    `  m<${Array.from({ length: 24 }, (_, i) => `A${i + 1}`).join(", ")}, T extends Client>(r: T) { r.get("/truncated", health); }`,
+    "}",
+  ].join("\n"),
+  // An unconstrained type parameter shadows a file-level import of the same
+  // name and must never resolve to it.
+  "src/shadowed-import-type-param.ts": [
+    'import type { Hono as T } from "hono";',
+    'import { health } from "./handlers";',
+    "export class C<T, U extends T> {",
+    '  m(r: U) { r.get("/shadowed-chain", health); }',
+    '  direct(r: T) { r.get("/shadowed-direct", health); }',
+    "}",
+  ].join("\n"),
 };
 
 let root: string;
@@ -437,5 +484,26 @@ describe("the Hono plugin on a createRoute object that spreads another (issue 36
   it("lists a route only when nothing after its method and path may overwrite them, and names every other as unknown", () => {
     expect(regs("src/spread.ts").map((r) => `${r.site.line} ${r.methods.join(",")} ${r.pattern}`)).toEqual(["5 GET /after", "10 GET /last"]);
     expect(gaps("src/spread.ts").filter((u) => u.cause === "dynamic" && u.affects.includes("handles")).map((u) => u.site?.line)).toEqual([6, 7, 8, 9]);
+  });
+});
+
+describe("the Hono plugin on a parameter typed by an enclosing type parameter (issue 653)", () => {
+  const listed = (file: string) => regs(file).map((r) => `${r.methods.join(",")} ${r.pattern} ${r.app ?? "unmounted"}`).sort();
+
+  it("never drops a route on a parameter typed by a type parameter of an enclosing class or function, and respects nearest-first shadowing", () => {
+    expect(listed("src/enclosing-type-params.ts")).toEqual(
+      ["/chained", "/in-abstract", "/in-class", "/in-expr", "/in-field", "/in-function", "/in-nested", "/outer-chain"].map((p) => `GET ${p} unmounted`).sort(),
+    );
+    // The caller decides where each lands, so each Hono route is an unknown,
+    // while the shadowed methods stay quiet.
+    expect(gaps("src/enclosing-type-params.ts").map((u) => u.site?.line)).toEqual([5, 6, 7, 12, 15, 18, 21, 23]);
+  });
+
+  it("stops searching when a nearer type parameter list is truncated instead of reading an outer constraint", () => {
+    expect(regs("src/truncated-type-params.ts")).toEqual([]);
+  });
+
+  it("never resolves an unconstrained type parameter to a shadowed file-level import", () => {
+    expect(regs("src/shadowed-import-type-param.ts")).toEqual([]);
   });
 });
