@@ -165,4 +165,40 @@ if (process.env.TENANT) rename();
     expect(a.patterns).toEqual(["/z/a"]);
     expect(a.gaps).toEqual([]);
   });
+
+  // Conditional CommonJS writes of a prefix (not a top-level statement) must
+  // never give a certain prefix.
+  const conditionalWrite: [string, Record<string, string>][] = [
+    ["if around module.exports.default", cjs(`if (process.env.T) module.exports.default = "/z";\n`, defaultRead)],
+    ["if around module.exports.prefix", cjs(`if (process.env.T) module.exports.prefix = "/z";\n`, prefixRead)],
+    ["if around exports.prefix", cjs(`if (process.env.T) exports.prefix = "/z";\n`, prefixRead)],
+    ["if around module.exports", cjs(`if (process.env.T) module.exports = "/z";\n`, `const prefix = require("./config");`)],
+    ["if around module.exports object", cjs(`if (process.env.T) module.exports = { prefix: "/z" };\n`, prefixRead)],
+    ["function around module.exports.prefix", cjs(`function set() {\n  module.exports.prefix = "/z";\n}\nif (process.env.T) set();\n`, prefixRead)],
+    ["loop around module.exports.prefix", cjs(`for (let i = 0; i < 1; i++) module.exports.prefix = "/z";\n`, prefixRead)],
+    ["try around module.exports.prefix", cjs(`try {\n  module.exports.prefix = "/z";\n} catch {}\n`, prefixRead)],
+    ["short-circuit around module.exports.prefix", cjs(`process.env.T && (module.exports.prefix = "/z");\n`, prefixRead)],
+  ];
+  it.each(conditionalWrite)("does not give a certain prefix when the CommonJS write may not run: %s", async (_name, files) => {
+    const a = await read(files);
+    expect(a.patterns).not.toContain("/z/a");
+    expect(a.gaps.map((g) => g.cause)).toContain("dynamic");
+  });
+
+  const accessorOrMethod: [string, Record<string, string>][] = [
+    ["accessor named default", cjs(`module.exports = { get default() { return "/w"; }, set default(_v) {} };\nmodule.exports.default = "/z";\n`, defaultRead)],
+    ["method named default", cjs(`module.exports = { default() { return "/w"; } };\nmodule.exports.default = "/z";\n`, defaultRead)],
+    ["accessor named prefix", cjs(`module.exports = { get prefix() { return "/w"; }, set prefix(_v) {} };\nmodule.exports.prefix = "/z";\n`, prefixRead)],
+  ];
+  it.each(accessorOrMethod)("does not give a certain prefix when the object holds an accessor or method of that name: %s", async (_name, files) => {
+    const a = await read(files);
+    expect(a.patterns).not.toContain("/z/a");
+    expect(a.gaps.map((g) => g.cause)).toContain("dynamic");
+  });
+
+  it("keeps a named prefix when module.exports.default is written after the object", async () => {
+    const a = await read(cjs(`module.exports = { prefix: "/z" };\nmodule.exports.default = function () {};\n`, prefixRead));
+    expect(a.patterns).toEqual(["/z/a"]);
+    expect(a.gaps).toEqual([]);
+  });
 });

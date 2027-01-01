@@ -598,6 +598,7 @@ function typeNames(ann: Node, owners: readonly Node[]): string[][] | null {
     const name = typeName(n);
     if (!name) return null;
     const bound = name.length === 1 ? constraintOf(owners, top, name[0] as string) : null;
+    if (bound === "unknown") return null;
     if (bound) work.push(bound);
     else out.unshift(name);
   }
@@ -606,15 +607,19 @@ function typeNames(ann: Node, owners: readonly Node[]): string[][] | null {
 
 // The constraint of a type parameter, looked for in the enclosing functions
 // and classes from `top` outward, nearest first, among each list's first
-// MAX_ITEMS, sibling by sibling. A nearer type parameter with no constraint
-// shadows an outer one of the same name.
-function constraintOf(owners: readonly Node[], top: number, name: string): { node: Node; top: number } | null {
-  for (let at = top, depth = 0; at >= 0 && depth < MAX_SCOPE_CHAIN; at--, depth++) {
+// MAX_ITEMS, sibling by sibling. Returns "unknown" when a nearer type
+// parameter has no constraint (shadowing outer scopes and file-level names)
+// or when a nearer list is truncated past MAX_ITEMS or MAX_SCOPE_CHAIN.
+function constraintOf(owners: readonly Node[], top: number, name: string): { node: Node; top: number } | "unknown" | null {
+  for (let at = top, depth = 0; at >= 0; at--, depth++) {
+    if (depth >= MAX_SCOPE_CHAIN) return "unknown";
     let p = (owners[at] as Node).firstNamedChild;
-    for (let i = 0; p && i < MAX_ITEMS; i++, p = p.nextNamedSibling) {
-      if (p.childForFieldName("name")?.text === name) {
+    for (let i = 0; p; i++, p = p.nextNamedSibling) {
+      if (i >= MAX_ITEMS) return "unknown";
+      const id = p.childForFieldName("name");
+      if (id && identifierName(id.text) === name) {
         const bound = p.childForFieldName("constraint")?.firstNamedChild ?? null;
-        return bound ? { node: bound, top: at } : null;
+        return bound ? { node: bound, top: at } : "unknown";
       }
     }
   }

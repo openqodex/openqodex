@@ -290,6 +290,26 @@ const files: Record<string, string> = {
     "}",
     'export function f<T extends Hono>(r: T) { r.get("/in-function", health); }',
   ].join("\n"),
+  // A type parameter list longer than MAX_ITEMS must stop the search instead
+  // of falling back to an outer type parameter of the same name.
+  "src/truncated-type-params.ts": [
+    'import type { Hono } from "hono";',
+    'import type { Client } from "./types";',
+    'import { health } from "./handlers";',
+    "export class C<T extends Hono> {",
+    `  m<${Array.from({ length: 24 }, (_, i) => `A${i + 1}`).join(", ")}, T extends Client>(r: T) { r.get("/truncated", health); }`,
+    "}",
+  ].join("\n"),
+  // An unconstrained type parameter shadows a file-level import of the same
+  // name and must never resolve to it.
+  "src/shadowed-import-type-param.ts": [
+    'import type { Hono as T } from "hono";',
+    'import { health } from "./handlers";',
+    "export class C<T, U extends T> {",
+    '  m(r: U) { r.get("/shadowed-chain", health); }',
+    '  direct(r: T) { r.get("/shadowed-direct", health); }',
+    "}",
+  ].join("\n"),
 };
 
 let root: string;
@@ -477,5 +497,13 @@ describe("the Hono plugin on a parameter typed by an enclosing type parameter (i
     // The caller decides where each lands, so each Hono route is an unknown,
     // while the shadowed methods stay quiet.
     expect(gaps("src/enclosing-type-params.ts").map((u) => u.site?.line)).toEqual([5, 6, 7, 12, 15, 18, 21, 23]);
+  });
+
+  it("stops searching when a nearer type parameter list is truncated instead of reading an outer constraint", () => {
+    expect(regs("src/truncated-type-params.ts")).toEqual([]);
+  });
+
+  it("never resolves an unconstrained type parameter to a shadowed file-level import", () => {
+    expect(regs("src/shadowed-import-type-param.ts")).toEqual([]);
   });
 });
