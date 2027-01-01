@@ -729,29 +729,43 @@ export function selectCases({ suite, split = "dev", subset = null, refs = null, 
     if (gate) {
       const pinned = gate.comparison ? { comparisonHash: gate.comparison.hash, build: gate.buildLabel } : { build: `npm ${gate.package.name}@${gate.package.version}`, integrity: gate.package.integrity, harness };
       const access = { at: new Date().toISOString(), suite, caseCount: cases.length, caseIds: cases.map((c) => c.id), purpose: "release-run", ...(purpose !== null ? { runPurpose: purpose } : {}), runId, release, by, ...pinned };
-      try {
-        mkdirSync(dirname(accessLog), { recursive: true });
-        // Check for conflicting heldout-access lines for the same runId before appending
-        if (runId !== null && existsSync(accessLog)) {
-          const lines = readFileSync(accessLog, "utf8").split("\n").filter(Boolean);
-          for (const line of lines) {
-            try {
-              const prev = JSON.parse(line);
-              if (prev.runId === runId) {
-                const fields = ["suite", "release", "build", "integrity", "harness"];
-                for (const f of fields) {
-                  const prevVal = prev[f];
-                  const currVal = access[f];
-                  if (prevVal !== undefined && currVal !== undefined && prevVal !== currVal) {
-                    throw new Error(`runId ${runId} already has a release-run line with ${f}=${JSON.stringify(prevVal)}, but this run would write ${f}=${JSON.stringify(currVal)}`);
-                  }
-                }
-              }
-            } catch (e) {
-              if (e.message.startsWith('runId ')) throw e;
+      if (typeof runId === "string" && runId !== "" && existsSync(accessLog)) {
+        let text;
+        try {
+          text = readFileSync(accessLog, "utf8");
+        } catch (error) {
+          throw new Error(`the held-out access log cannot be read (${error.message.split("\n")[0]}), so no truth is read`);
+        }
+        const fields = ["suite", "release", "build", "comparisonHash", "integrity", "harness"];
+        for (const raw of text.split("\n")) {
+          if (!raw.trim()) continue;
+          let prev;
+          try {
+            prev = JSON.parse(raw);
+          } catch {
+            continue;
+          }
+          if (!prev || typeof prev !== "object" || prev.runId !== runId || prev.purpose !== "release-run") continue;
+          const differ = [];
+          for (const f of fields) {
+            if (prev[f] !== access[f]) {
+              const was = prev[f] === undefined ? "absent" : JSON.stringify(prev[f]);
+              const now = access[f] === undefined ? "absent" : JSON.stringify(access[f]);
+              differ.push(`${f} (${was} vs ${now})`);
             }
           }
+          const sameCases = Array.isArray(prev.caseIds) && prev.caseIds.length === access.caseIds.length && prev.caseIds.every((id, i) => id === access.caseIds[i]);
+          if (!sameCases) {
+            const was = Array.isArray(prev.caseIds) ? `${prev.caseIds.length} cases` : "absent";
+            differ.push(`caseIds (${was} vs ${access.caseIds.length} cases)`);
+          }
+          if (differ.length > 0) {
+            throw new Error(`refused: run ${runId} already has a conflicting release-run line in ${accessLog} (${differ.join(", ")}); use a new run id`);
+          }
         }
+      }
+      try {
+        mkdirSync(dirname(accessLog), { recursive: true });
         appendFileSync(accessLog, `${JSON.stringify(access)}\n`);
       } catch (error) { throw new Error(`the held-out access log cannot be written (${error.message.split("\n")[0]}), so no truth is read`); }
     }

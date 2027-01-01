@@ -220,6 +220,9 @@ it("logs every admission in the repository's access log, and still admits unchan
   expect(selectCases(f.options)).toEqual(first);
   expect(existsSync(f.log), "an admission was logged in the bench cache").toBe(false);
   expect(readFileSync(f.trackedLog, "utf8").trim().split("\n").map((line) => JSON.parse(line).runId)).toEqual(["test-run", "next-run", "test-run"]);
+  // Changing the selected cases under the same runId on a local comparison build is refused without logging.
+  expect(() => selectCases({ ...f.options, refs: [first[0].id] })).toThrow(/caseIds.*new run id/i);
+  expect(readFileSync(f.trackedLog, "utf8").trim().split("\n")).toHaveLength(3);
 });
 it("passes admitted held-out permission through a real scanner-only release run, and leaves no temp folder behind", () => {
   const f = fixture({ runner: true });

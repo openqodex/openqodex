@@ -10,11 +10,15 @@
 // a model, replaced.
 // Failures guarded:
 // 1. The new not examined sentence loses the coverage halt class.
+// 2. A review cut off because the run itself was stopped (SIGTERM, Ctrl-C)
+//    counts as done on --resume instead of running again with its spend still
+//    counted, or a review that failed/timed out on its own is rerun (issue 417).
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
+import { runBudget } from "../lib/budget.mjs";
 import { reasonClass } from "../lib/halts.mjs";
 import { git } from "../lib/cases.mjs";
 import { redactRowReasons, saveSampleRow, jobState, attemptDir, codexModelFrom, executeRun, failureOf, lockRun, LOCK_FILE, planJobs, provenanceProblems, resumeProblems, runManifest, sampleRecord, claudeModels, claudeRunModels, takeOverStale, treeState } from "../lib/runner.mjs";
@@ -488,6 +492,87 @@ describe("retry state on disk", () => {
       save(status, failure);
       expect(jobState(out, model)).toMatchObject({ done: true, retryPending: false, retriesUsed: 0 });
     }
+  });
+
+  it("reruns an attempt cut off because the run itself was stopped, keeps its spend counted, and leaves own failures or completions done (issue 417)", async () => {
+    const { out, jobs, manifest, copies } = runInputs();
+    const budget1 = runBudget({ dir: out, caps: { maxUsd: 1 }, path: "laptop" });
+    let stop = null;
+    await executeRun({
+      out,
+      manifest,
+      jobs,
+      copies,
+      budget: budget1,
+      stopReason: () => stop,
+      runJob: async (j, attempt) => {
+        stop = "stopped by SIGTERM";
+        const dir = attemptDir(out, j, attempt);
+        mkdirSync(dir, { recursive: true });
+        writeFileSync(join(dir, "sample.json"), JSON.stringify(sampleRecord({
+          usageRecord: { calls: [] },
+          job: j,
+          attempt,
+          result: { code: null, signal: "SIGTERM", wallMs: 5000 },
+          report: null,
+          who: null,
+          startedAt: "t",
+          failure: { cause: `stopped by the run: ${stop}` },
+          stopped: stop,
+        })));
+        budget1.recordReview({ jobId: j.jobId, usd: 0.2, tokens: 100, wallMs: 5000 });
+      },
+    });
+
+    // Attempt 1 was cut off by SIGTERM: it is not done, and attempt 2 is next.
+    expect(jobState(out, jobs[0])).toMatchObject({ started: true, saved: true, done: false, retryPending: false, next: 2, retriesUsed: 0 });
+
+    // Resuming reruns the cut-off review in attempt 2 while keeping attempt 1's spend counted.
+    const budget2 = runBudget({ dir: out, caps: { maxUsd: 1 }, path: "laptop" });
+    const ran = [];
+    const resumed = await executeRun({
+      out,
+      manifest: null,
+      resume: true,
+      jobs,
+      copies,
+      budget: budget2,
+      runJob: async (j, attempt) => {
+        ran.push([j.jobId, attempt]);
+        saveAttempt(out, j, attempt, hitReport);
+        budget2.recordReview({ jobId: j.jobId, usd: 0.3, tokens: 200, wallMs: 1000 });
+      },
+    });
+    expect(ran).toEqual([[jobs[0].jobId, 2]]);
+    expect(resumed.ended.spentUsd).toBeCloseTo(0.5, 6);
+    expect(jobState(out, jobs[0])).toMatchObject({ done: true, next: 3 });
+
+    // A review that completed before the halt stays done even when `stopped` is set.
+    const doneDir = tempDir("oq-stopped-complete-");
+    const saveSample = (base, j, n, rec) => {
+      const d = attemptDir(base, j, n);
+      mkdirSync(d, { recursive: true });
+      writeFileSync(join(d, "sample.json"), JSON.stringify(rec));
+    };
+    saveSample(doneDir, job, 1, { status: "complete", stopped: "stopped by SIGTERM", failure: null });
+    expect(jobState(doneDir, job)).toMatchObject({ done: true, next: 2 });
+
+    // Reviews that failed or timed out on their own (stopped is null) stay done.
+    for (const own of [
+      { status: "failed", stopped: null, failure: "the reviewer timed out and was stopped" },
+      { status: "incomplete", stopped: null, failure: "1 changed range was not examined" },
+      { status: "failed", stopped: null, failure: "no report.json (exit 2): boom" },
+    ]) {
+      const ownDir = tempDir("oq-own-failure-");
+      saveSample(ownDir, job, 1, own);
+      expect(jobState(ownDir, job), own.failure).toMatchObject({ done: true, retryPending: false, next: 2 });
+    }
+
+    // A model review cut off by the run does not spend its transport/rate-limit retry allowance.
+    const modelDir = tempDir("oq-model-stopped-");
+    const modelJob = { ...job, reviewer: "model:test", config: "model-test-graph-on" };
+    saveSample(modelDir, modelJob, 1, { status: "incomplete", stopped: "stopped by SIGTERM", failure: "the model call failed: ECONNRESET", reviewer: "model:test" });
+    expect(jobState(modelDir, modelJob)).toMatchObject({ done: false, retryPending: false, retriesUsed: 0, next: 2 });
   });
 });
 

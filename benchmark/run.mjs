@@ -324,7 +324,7 @@ import { controlCaseData, controlEnv, controlSample, probeControl } from "./lib/
 import { materialiseOnly } from "./lib/materialise-only.mjs";
 import { npmRegistryAnswer, npmRelease, npmReleaseRecord, PACKAGE_NAME, parsePackageSpec, preparePackage, REGISTRY } from "./lib/package.mjs";
 import { laptopMetered, probeReviewer, BLOCKED } from "./lib/reviewers.mjs";
-import { attemptDir, attemptIntentFile, bundleHash, CLAUDE_MODEL_FROM, claudeRunModels, executeRun, failureOf, jobState, laptopInvocation, planJobs, preflightRefusals, provenanceProblems, resumeProblems, runManifest, saveSampleRow, sampleRecord, savedSampleRows, scannerPreflight, scanSampleRecord } from "./lib/runner.mjs";
+import { attemptDir, attemptIntentFile, bundleHash, CLAUDE_MODEL_FROM, claudeRunModels, executeRun, failureOf, jobState, laptopInvocation, planJobs, preflightRefusals, provenanceProblems, resumeProblems, runManifest, saveSampleRow, sampleRecord, savedSampleRows, scannerPreflight, scanSampleRecord, stoppedByRun } from "./lib/runner.mjs";
 import { SCAN_CONFIG, SCAN_RULES_VERSION } from "./lib/scan-score.mjs";
 import { createModelReviewer, isModelReviewer, makeWorkRoot, recordServed, resolveModelReviewer, SCRIPTED, serverAttempt } from "./lib/server-review.mjs";
 import { DEFAULT_SCRIPT } from "./lib/scripted-model.mjs";
@@ -1589,8 +1589,11 @@ async function main() {
     for (let n = k - 1; n >= 1; n--) {
       const sample = join(attemptDir(out, job, n), "sample.json");
       if (existsSync(sample)) {
-        first = JSON.parse(readFileSync(sample, "utf8"));
-        savedAt = statSync(sample).mtimeMs;
+        const prev = JSON.parse(readFileSync(sample, "utf8"));
+        if (!stoppedByRun(prev)) {
+          first = prev;
+          savedAt = statSync(sample).mtimeMs;
+        }
         break;
       }
     }

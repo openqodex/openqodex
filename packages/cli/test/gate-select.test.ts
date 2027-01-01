@@ -11,12 +11,16 @@
 //  4. An empty change, or one that reaches every package, runs a subset.
 //  5. A renamed file counts only under its new name, or a staged, unstaged or
 //     untracked file is missed; a missing origin/main is read as no change.
+//  6. A docs-only change skips a unit test that reads the repository's real
+//     docs, or treats scripts, workflows, lockfiles, root config or .changeset
+//     files as docs-only.
 import { spawnSync } from "node:child_process";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, describe, expect, it } from "vitest";
-import { changedPaths, dependencyMap, select } from "../../../scripts/gate-select.mjs";
+import { isRepoDocPath } from "../../../scripts/ci-scope.mjs";
+import { changedPaths, dependencyMap, DOC_TESTS, select } from "../../../scripts/gate-select.mjs";
 import { removeTempDirs, tempDir } from "../../../tests/temp-dirs.mjs";
 
 afterAll(removeTempDirs);
@@ -44,7 +48,18 @@ describe("the packages a change selects", () => {
   });
 
   it("a path outside the packages, or in no package, runs every test and says which path (failure 3)", () => {
-    for (const p of ["package.json", "pnpm-lock.yaml", "tests/temp-dirs.mjs", "benchmark/run.mjs", "packages/README.md", "packages/gone/src/a.ts"]) {
+    for (const p of [
+      "package.json",
+      "vitest.config.ts",
+      "pnpm-lock.yaml",
+      "scripts/gate-select.mjs",
+      ".github/workflows/ci.yml",
+      ".changeset/note.md",
+      "tests/temp-dirs.mjs",
+      "benchmark/run.mjs",
+      "packages/README.md",
+      "packages/gone/src/a.ts",
+    ]) {
       const r = select(["packages/top/src/a.ts", p], map);
       expect(r.all, p).toBe(true);
       expect(r.reason).toContain(p);
@@ -69,31 +84,94 @@ describe("the packages a change selects", () => {
     expect(select(["packages/cli/src/bin.ts"], real)).toMatchObject({ all: false, filters: ["benchmark/test", "packages/cli", "packages/core", "packages/review"] });
   });
 
-  it("documentation-only changes outside packages/ run only the doc unit tests", () => {
-    for (const p of ["README.md", "AGENTS.md", "docs/cli.md", "docs/llms.txt"]) {
+  it("documentation-only changes outside packages/ run only the doc unit tests (failure 6)", () => {
+    const expected = [
+      "benchmark/test/labels.test.mjs",
+      "packages/cli/test/instruction-sections.test.ts",
+      "packages/cli/test/telemetry.test.ts",
+      "packages/core/test/config-docs.test.ts",
+      "packages/scanners/test/scanner-page-versions.test.ts",
+      "tests/docs-index.test.ts",
+    ];
+    for (const p of ["README.md", "AGENTS.md", "CONTRIBUTING.md", "SECURITY.md", "CHANGELOG.md", "CODE_OF_CONDUCT.md", "docs/cli.md", "docs/llms.txt"]) {
       const r = select([p], map);
-      expect(r, p).toMatchObject({
-        all: false,
-        filters: [
-          "packages/cli/test/instruction-sections.test.ts",
-          "packages/core/test/config-docs.test.ts",
-          "packages/scanners/test/scanner-page-versions.test.ts",
-          "tests/docs-index.test.ts",
-        ],
-      });
+      expect(r, p).toMatchObject({ all: false, filters: expected });
       expect(r.reason).toContain("documentation only");
     }
     expect(select(["AGENTS.md", "docs/config.md"], map).all).toBe(false);
     expect(select(["packages/top/src/a.ts", "README.md"], map)).toMatchObject({
       all: false,
-      filters: [
-        "packages/cli/test/instruction-sections.test.ts",
-        "packages/core/test/config-docs.test.ts",
-        "packages/scanners/test/scanner-page-versions.test.ts",
-        "packages/top",
-        "tests/docs-index.test.ts",
-      ],
+      filters: [...expected, "packages/top"].sort(),
     });
+  });
+
+  it("DOC_TESTS lists every unit test that reads the repository's real docs (failure 6)", () => {
+    for (const rel of DOC_TESTS) {
+      expect(existsSync(join(root, rel)), `DOC_TESTS names missing file ${rel}`).toBe(true);
+    }
+    // Unit test files that reference repo doc paths through the repo root without
+    // testing the repository's own documentation content. Keep short and explicit.
+    const allowList = new Set<string>();
+    const unitTests: string[] = [];
+    const walk = (relDir: string) => {
+      const abs = join(root, relDir);
+      if (!existsSync(abs)) return;
+      for (const e of readdirSync(abs, { withFileTypes: true })) {
+        if (e.name === "node_modules" || e.name === "fixtures" || e.name === "dist") continue;
+        const rel = `${relDir}/${e.name}`;
+        if (e.isDirectory()) {
+          if (rel === "tests/e2e") continue;
+          walk(rel);
+        } else if (/\.test\.(ts|mjs)$/.test(e.name) && !e.name.endsWith(".subprocess.test.ts")) {
+          unitTests.push(rel);
+        }
+      }
+    };
+    for (const dir of ["packages", "tests", "benchmark/test"]) walk(dir);
+
+    const readers: string[] = [];
+    for (const rel of unitTests.sort()) {
+      const txt = readFileSync(join(root, rel), "utf8");
+      const decls = [...txt.matchAll(/(?:const|let)\s+(\w+)\s*=\s*([^;\n]+)/g)].map((m) => ({ name: m[1]!, rhs: m[2]! }));
+      const rootVars = new Set<string>();
+      if (/\bimport\b[^;\n]*\brepoRoot\b/.test(txt)) rootVars.add("repoRoot");
+      for (const d of decls) {
+        if (/import\.meta\.(?:url|dirname)/.test(d.rhs) && !/tempDir|mkdtempSync/.test(d.rhs)) rootVars.add(d.name);
+      }
+      for (let grew = true; grew; ) {
+        grew = false;
+        for (const d of decls) {
+          if (rootVars.has(d.name) || /tempDir|mkdtempSync|readFileSync|writeFileSync/.test(d.rhs)) continue;
+          if ([...rootVars].some((v) => new RegExp(`\\b(?:dirname|resolve|join|fileURLToPath|new\\s+URL)\\([^;\\n]*\\b${v}\\b`).test(d.rhs))) {
+            rootVars.add(d.name);
+            grew = true;
+          }
+        }
+      }
+      const rootFns = new Set<string>();
+      for (const v of rootVars) {
+        for (const m of txt.matchAll(new RegExp(`(?:const|let)\\s+(\\w+)\\s*=\\s*\\([^)]*\\)\\s*=>[^;\\n]*\\b${v}\\b`, "g"))) rootFns.add(m[1]!);
+      }
+      let readsRepoDoc = false;
+      const checkSegments = (parts: string[]) => {
+        const stripped = parts.join("/").replace(/^(?:\.\.\/)+/, "");
+        if (isRepoDocPath(stripped) || stripped === "docs") readsRepoDoc = true;
+      };
+      for (const m of txt.matchAll(/new\s+URL\(\s*["']([^"']+)["']\s*,\s*import\.meta\.url\s*\)/g)) checkSegments([m[1]!]);
+      for (const v of rootVars) {
+        for (const m of txt.matchAll(new RegExp(`(?:join|resolve)\\(\\s*${v}\\s*,([^)]+)\\)`, "g"))) {
+          const lits = [...m[1]!.matchAll(/["']([^"']+)["']/g)].map((x) => x[1]!);
+          if (lits.length > 0) checkSegments(lits);
+        }
+        for (const m of txt.matchAll(new RegExp(`new\\s+URL\\(\\s*["']([^"']+)["']\\s*,\\s*${v}\\s*\\)`, "g"))) checkSegments([m[1]!]);
+      }
+      for (const fn of rootFns) {
+        for (const m of txt.matchAll(new RegExp(`\\b${fn}\\(\\s*["']([^"']+)["']`, "g"))) checkSegments([m[1]!]);
+      }
+      if (readsRepoDoc && !allowList.has(rel)) readers.push(rel);
+    }
+    const missing = readers.filter((f) => !DOC_TESTS.includes(f));
+    expect(missing, "unit tests reading real repository docs are missing from DOC_TESTS in scripts/gate-select.mjs").toEqual([]);
   });
 });
 
