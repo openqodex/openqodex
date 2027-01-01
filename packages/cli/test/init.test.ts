@@ -684,6 +684,33 @@ describe("init, files the developer owns or edited", () => {
     expect(existsSync(join(dev.repo, ".cursor/rules/.gitignore"))).toBe(false);
   });
 
+  it("skips only the Cline rule when .clinerules is a file and still installs and uninstalls the rest in both scopes", () => {
+    const u = sandbox();
+    const uFile = join(u.repo, ".clinerules");
+    writeFileSync(uFile, "team single-file rules\n");
+    const uInstall = cli(u, ["init", "--yes", "--no-repo", "--agent", "cline"]);
+    expect(uInstall.status, uInstall.stderr).toBe(0);
+    expect(uInstall.stdout).toContain(".clinerules");
+    expect(existsSync(join(u.home, ".cline/skills/openqodex/SKILL.md"))).toBe(true);
+    expect(readFileSync(uFile, "utf8")).toBe("team single-file rules\n");
+    const uRemove = cli(u, ["init", "--uninstall", "--yes", "--agent", "cline"]);
+    expect(uRemove.status, uRemove.stderr).toBe(0);
+    expect(existsSync(join(u.home, ".cline/skills/openqodex/SKILL.md"))).toBe(false);
+    expect(readFileSync(uFile, "utf8")).toBe("team single-file rules\n");
+
+    const p = sandbox();
+    const pFile = join(p.repo, ".clinerules");
+    writeFileSync(pFile, "team single-file rules\n");
+    const pInstall = cli(p, ["init", "--yes", "--project", "--hook", "none", "--agent", "cline"]);
+    expect(pInstall.status, pInstall.stderr).toBe(0);
+    expect(existsSync(join(p.repo, ".cline/skills/openqodex/SKILL.md"))).toBe(true);
+    expect(readFileSync(pFile, "utf8")).toBe("team single-file rules\n");
+    const pRemove = cli(p, ["init", "--uninstall", "--yes", "--project", "--agent", "cline"]);
+    expect(pRemove.status, pRemove.stderr).toBe(0);
+    expect(existsSync(join(p.repo, ".cline/skills/openqodex/SKILL.md"))).toBe(false);
+    expect(readFileSync(pFile, "utf8")).toBe("team single-file rules\n");
+  });
+
   it("leaves a legacy global Cline rule untouched on init and removes it on uninstall", () => {
     const s = sandbox();
     expect(cli(s, ["init", "--yes", "--no-repo", "--agent", "cline"]).status).toBe(0);
