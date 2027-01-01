@@ -85,7 +85,7 @@ Both are meant to be committed, so the whole team shares them. An existing `cust
 
 The default is user scope. `init` installs machine-wide pieces (launcher, skill, code graph server, push gate) into your home folder. Each piece stays silent in repositories without a project config. Run `openqodex init` inside each repository you want to opt in. A rule file it puts inside a repository is kept out of commits by a local `.gitignore` beside it, without writing inside `.git`, so it does not show in `git status`. The two repo folder files and the team section above are the exception: they are meant to be committed.
 
-`--project` writes the files into the repository instead, for a team to commit. Run it inside a git repository. If a user-scope `init` ran there first, `--project` removes the ignore rule it wrote for the Cursor or Cline rule, so the team can commit the file.
+`--project` writes the files into the repository instead, for a team to commit. Run it inside a git repository. If a user-scope `init` ran there first, `--project` removes the ignore rule it wrote for the Cursor or Cline rule, so the team can commit the file. A user-scope `init` leaves a project-scope Cursor or Cline rule that is already in the repository as it is.
 
 In either scope, `init` decides each write from where the path really lands, never from its spelling. It walks the path as the system does, one name at a time, links followed and `.` and `..` taken after them. It refuses the file, with one line, when a link on the way lies in the repository's work tree, whatever the scope (an agent folder you set inside the repository with `CLAUDE_CONFIG_DIR` or `CODEX_HOME` included), or when the path lands outside every folder `init` writes: the repository, its git folders, your home folder, the agents' own folders and `~/.openqodex`, each folder known by its identity on disk (device and inode), so neither case nor Unicode spelling changes the answer. A link outside the repository is yours and is followed, such as a dotfiles link of `~/.claude/settings.json` into a folder in your home. `init` writes through the folder it checked: a temp file created only if nothing is there, written, synced, renamed, and then checked to be the file it wrote in the folder it checked. Its own files in `~/.openqodex` (its record, the launcher, the runtime copies) are written and removed the same way, and a removal never follows a link.
 
@@ -176,7 +176,7 @@ OpenQodex writes no Cursor hook. The rule asks Cursor to review, but nothing sto
 | Rule | `.clinerules/openqodex.md` in the repository, ignored by `.clinerules/.gitignore` (legacy `~/Documents/Cline/Rules/openqodex.md` removed by `--uninstall`) | `.clinerules/openqodex.md` |
 | Code graph MCP server | merged into `~/.cline/data/settings/cline_mcp_settings.json` when `~/.cline/data` is there | none |
 
-OpenQodex writes no Cline hook. The rule carries the instruction section and asks Cline to review before any `git push`.
+When `.clinerules` in the repository is a file and not a folder, `init` skips the rule, says so, and installs the rest. OpenQodex writes no Cline hook. The rule carries the instruction section and asks Cline to review before any `git push`.
 
 ## Goose
 
