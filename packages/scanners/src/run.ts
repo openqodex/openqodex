@@ -655,7 +655,7 @@ async function suppressionFindings(args: {
     }
     // semgrep skips files over its size limit and minified bundles, as the
     // adapter runs it. Both checks inspect raw bytes on disk, not decoded text.
-    if (size > SEMGREP_MAX_TARGET_BYTES || (realRepo !== null && isMinifiedFile(realRepo, args.repoDir, filePath))) scanners = scanners.filter((s) => s !== "semgrep");
+    if (size > SEMGREP_MAX_TARGET_BYTES || (realRepo !== null && (await isMinifiedFile(realRepo, args.repoDir, filePath)))) scanners = scanners.filter((s) => s !== "semgrep");
     for (const hit of findMarkers(text, scanners)) {
       if (!added.has(hit.line)) continue;
       out.push({

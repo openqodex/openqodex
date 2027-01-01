@@ -143,38 +143,58 @@ export function readRepoPrefixSync(realRepo: string, repoDir: string, rel: strin
   }
 }
 
-// Streams up to `maxBytes` of a regular file inside `repoDir` (with no link
-// anywhere on the way) in fixed-size raw byte chunks. Returning `false` from
-// `onChunk` stops reading immediately. Returns `{ read, size }` when the file
-// was opened safely, or `null` if it could not be read or exceeded `maxBytes`.
-export function scanRepoFileChunksSync(
+async function noLinkOnTheWayAsync(repoDir: string, rel: string): Promise<boolean> {
+  const parts = path.normalize(rel).split(path.sep).slice(0, -1);
+  let at = repoDir;
+  for (const part of parts) {
+    at = path.join(at, part);
+    try {
+      const stat = await fs.lstat(at);
+      if (stat.isSymbolicLink() || !stat.isDirectory()) return false;
+    } catch {
+      return false;
+    }
+  }
+  return true;
+}
+
+// Asynchronously streams up to `maxBytes` of a regular file inside `repoDir`
+// (with no link anywhere on the way) in fixed-size raw byte chunks. Returning
+// `false` from `onChunk` stops reading immediately. Returns `null` if the file
+// cannot be opened safely, exceeds `maxBytes`, shrinks before `stat.size`
+// bytes are read, or `deadlineAt` is reached.
+export async function scanRepoFileChunks(
   realRepo: string,
   repoDir: string,
   rel: string,
   maxBytes: number,
   chunkSize: number,
   onChunk: (chunk: Buffer) => boolean | void,
-): { read: number; size: number; stopped: boolean } | null {
+  deadlineAt?: number,
+): Promise<{ read: number; size: number; stopped: boolean } | null> {
+  if (deadlineAt !== undefined && Date.now() >= deadlineAt) return null;
   const normalized = path.normalize(rel);
   if (path.isAbsolute(normalized) || normalized === ".." || normalized.startsWith(`..${path.sep}`)) return null;
-  if (!noLinkOnTheWay(repoDir, normalized)) return null;
+  if (!(await noLinkOnTheWayAsync(repoDir, normalized))) return null;
   const abs = path.join(repoDir, normalized);
-  let fd: number | null = null;
+  let handle: fs.FileHandle | null = null;
   try {
-    if (!lstatSync(abs).isFile()) return null;
-    if (!realpathSync(abs).startsWith(realRepo + path.sep)) return null;
-    fd = openSync(abs, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-    const stat = fstatSync(fd);
+    if (!(await fs.lstat(abs)).isFile()) return null;
+    if (!(await fs.realpath(abs)).startsWith(realRepo + path.sep)) return null;
+    if (deadlineAt !== undefined && Date.now() >= deadlineAt) return null;
+    handle = await fs.open(abs, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    const stat = await handle.stat();
     if (!stat.isFile() || stat.size > maxBytes) return null;
     const buf = Buffer.allocUnsafe(Math.min(stat.size, chunkSize));
     let offset = 0;
     let stopped = false;
     while (offset < stat.size) {
+      if (deadlineAt !== undefined && Date.now() >= deadlineAt) return null;
       const want = Math.min(buf.length, stat.size - offset);
-      const n = readSync(fd, buf, 0, want, offset);
-      if (n <= 0) break;
-      offset += n;
-      if (onChunk(buf.subarray(0, n)) === false) {
+      const { bytesRead } = await handle.read(buf, 0, want, offset);
+      if (bytesRead <= 0) return null;
+      offset += bytesRead;
+      if (onChunk(buf.subarray(0, bytesRead)) === false) {
         stopped = true;
         break;
       }
@@ -183,6 +203,6 @@ export function scanRepoFileChunksSync(
   } catch {
     return null;
   } finally {
-    if (fd !== null) closeSync(fd);
+    if (handle !== null) await handle.close().catch(() => undefined);
   }
 }

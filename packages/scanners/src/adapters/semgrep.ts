@@ -20,7 +20,6 @@
 // sister framework's family is the only one that finds some bugs.
 
 import { createHash } from "node:crypto";
-import { lstatSync, realpathSync } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { parse as parseYaml } from "yaml";
@@ -30,7 +29,7 @@ import { execTool, runInChunks, isOffline, scanBudgetMs, stderrTail, throwIfFail
 import { safeFileArgs } from "../safe-args.js";
 import type { Scratch } from "../scratch.js";
 import type { Adapter } from "./index.js";
-import { scanRepoFileChunksSync } from "./read.js";
+import { scanRepoFileChunks } from "./read.js";
 
 const SEMGREP_TIMEOUT_MS = 60_000;
 const SEMGREP_PER_FILE_TIMEOUT_MS = 100;
@@ -63,7 +62,7 @@ const MINIFIED_MAX_WS_RATIO = 0.07;
 const MINIFIED_AVG_LINE_BYTES = 500;
 const MINIFIED_DENSE_AVG_LINE_BYTES = 200;
 const MINIFIED_ORDINARY_LINE_MAX_BYTES = 200;
-const MINIFIED_MAX_ORDINARY_CODE_LINES = 10;
+const MINIFIED_MAX_ORDINARY_CODE_LINES = 3;
 const MINIFIED_MAX_HIGH_BYTE_RATIO = 0.25;
 
 const RULE_PACKS = ["p/default", "p/security-audit", "p/secrets"];
@@ -101,10 +100,20 @@ export async function runSemgrep(args: SemgrepRunArgs): Promise<AdapterResult> {
   if (skipped) return { findings: [], error: null, skipped };
   if (!args.tool) return { findings: [], error: "not installed" };
 
-  const { kept: targets, skippedMinified } = filterMinifiedTargets(args.repoDir, safeTargets);
+  const started = Date.now();
+  const initialScaled = semgrepBudgetMs(safeTargets.length);
+  const totalBudgetMs = args.timeoutMs !== undefined ? Math.min(initialScaled, Math.max(1, args.timeoutMs)) : initialScaled;
+  const deadlineAt = started + totalBudgetMs;
+
+  const { kept: targets, skippedMinified } = await filterMinifiedTargets(args.repoDir, safeTargets, deadlineAt);
   const minifiedNote = skippedMinified > 0 ? `skipped ${skippedMinified} minified ${skippedMinified === 1 ? "file" : "files"}` : undefined;
   if (targets.length === 0) {
     return { findings: [], error: null, ...(minifiedNote ? { skipped: minifiedNote } : {}) };
+  }
+  const remainingBeforeRun = deadlineAt - Date.now();
+  if (remainingBeforeRun <= 0) {
+    const msg = `timed out after ${Math.round(totalBudgetMs / 1000)} s`;
+    return { findings: [], error: minifiedNote ? `${msg}; ${minifiedNote}` : msg, failed: true };
   }
 
   const jobs = scannerJobs();
@@ -149,7 +158,13 @@ export async function runSemgrep(args: SemgrepRunArgs): Promise<AdapterResult> {
   // those local files instead of hitting semgrep.dev again.
   const tool = args.tool;
   const scaled = semgrepBudgetMs(targets.length);
-  const timeoutMs = args.timeoutMs !== undefined ? Math.min(scaled, Math.max(1, args.timeoutMs)) : scaled;
+  const remainingMs = deadlineAt - Date.now();
+  if (remainingMs <= 0) {
+    await fs.rm(tmp, { recursive: true, force: true }).catch(() => undefined);
+    const msg = `timed out after ${Math.round(totalBudgetMs / 1000)} s`;
+    return { findings: [], error: minifiedNote ? `${msg}; ${minifiedNote}` : msg, failed: true };
+  }
+  const timeoutMs = Math.min(scaled, remainingMs);
   const rules: RulePack[] = [];
   const seen = new Set<string>();
   const completed: StaticFinding[] = [];
@@ -290,32 +305,50 @@ export function isMinifiedContent(sample: Buffer): boolean {
   return detector.isMinified();
 }
 
-export function isMinifiedFile(realRepo: string, repoDir: string, rel: string): boolean {
+export async function isMinifiedFile(realRepo: string, repoDir: string, rel: string, deadlineAt?: number): Promise<boolean> {
+  if (deadlineAt !== undefined && Date.now() >= deadlineAt) return false;
   const normalized = path.normalize(rel);
   if (path.isAbsolute(normalized) || normalized === ".." || normalized.startsWith(`..${path.sep}`)) return false;
   try {
-    const stat = lstatSync(path.join(repoDir, normalized));
+    const stat = await fs.lstat(path.join(repoDir, normalized));
     if (!stat.isFile() || stat.size < MINIFIED_MIN_BYTES || stat.size > SEMGREP_MAX_TARGET_BYTES) return false;
   } catch {
     return false;
   }
   const detector = createMinifiedDetector();
-  const scanned = scanRepoFileChunksSync(realRepo, repoDir, rel, SEMGREP_MAX_TARGET_BYTES, MINIFIED_CHUNK_BYTES, (chunk) => detector.feed(chunk));
+  const scanned = await scanRepoFileChunks(
+    realRepo,
+    repoDir,
+    rel,
+    SEMGREP_MAX_TARGET_BYTES,
+    MINIFIED_CHUNK_BYTES,
+    (chunk) => detector.feed(chunk),
+    deadlineAt,
+  );
   if (scanned === null || scanned.stopped) return false;
   return detector.isMinified();
 }
 
-function filterMinifiedTargets(repoDir: string, targets: string[]): { kept: string[]; skippedMinified: number } {
+async function filterMinifiedTargets(
+  repoDir: string,
+  targets: string[],
+  deadlineAt: number,
+): Promise<{ kept: string[]; skippedMinified: number }> {
   let realRepo: string;
   try {
-    realRepo = realpathSync(repoDir);
+    realRepo = await fs.realpath(repoDir);
   } catch {
     return { kept: targets, skippedMinified: 0 };
   }
   const kept: string[] = [];
   let skippedMinified = 0;
-  for (const rel of targets) {
-    if (isMinifiedFile(realRepo, repoDir, rel)) skippedMinified++;
+  for (let i = 0; i < targets.length; i++) {
+    if (Date.now() >= deadlineAt) {
+      for (let j = i; j < targets.length; j++) kept.push(targets[j]!);
+      break;
+    }
+    const rel = targets[i]!;
+    if (await isMinifiedFile(realRepo, repoDir, rel, deadlineAt)) skippedMinified++;
     else kept.push(rel);
   }
   return { kept, skippedMinified };

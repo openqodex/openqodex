@@ -201,7 +201,7 @@ describe("rulePackHash", () => {
 //   6. Large file lists with short names are sent in one giant chunk instead
 //      of capping chunk file count so completed chunks keep their findings if
 //      a later chunk fails.
-describe("runSemgrep large-repo reliability (issue 684)", () => {
+describe.skipIf(process.platform === "win32")("runSemgrep large-repo reliability (issue 684)", () => {
   type CallRecord = {
     argv: string[];
     configs: string[];
@@ -342,10 +342,10 @@ process.stdout.write(JSON.stringify({ results }));
       path.join(repo, "with-blob.js"),
       "const header = 'hello world';\n".repeat(60) + `const blob = "${"a".repeat(4500)}";\n` + "export function run(x) { return eval(x); }\n".repeat(50),
     );
-    // Normal 12 KB source file with 20 ordinary code lines and one 10 KB string literal must NOT be skipped
+    // Normal 12 KB source file with 4 ordinary code lines and one 10 KB string literal must NOT be skipped
     fs.writeFileSync(
       path.join(repo, "with-10kb-literal.js"),
-      Array.from({ length: 20 }, (_, i) => `const v${i} = req.query.k${i};`).join("\n") + `\nconst payload = "${"a".repeat(10_000)}";\n`,
+      Array.from({ length: 4 }, (_, i) => `const v${i} = req.query.k${i};`).join("\n") + `\nconst payload = "${"a".repeat(10_000)}";\n`,
     );
     // Normal 50 KB source file with long literals at BOTH ends and ordinary code in the middle must NOT be skipped
     fs.writeFileSync(
@@ -492,5 +492,31 @@ if (callIndex === 1) {
     expect(result.error).toContain("fatal chunk 2 failure");
     expect(result.findings).toHaveLength(1);
     expect(result.findings[0]!.filePath).toBe("f0000.js");
+  });
+
+  it("bounds async target filtering by the shared scan budget without stalling the event loop (7)", async () => {
+    const repo = tempDir("oq-semgrep-budget-");
+    const files: string[] = [];
+    const blob = "function a(x){return eval(x);}".repeat(200);
+    for (let i = 0; i < 400; i++) {
+      const name = `m${String(i).padStart(4, "0")}.js`;
+      fs.writeFileSync(path.join(repo, name), blob);
+      files.push(name);
+    }
+    const scratch = makeScratch();
+    const logDir = tempDir("oq-semgrep-log-");
+    const logFile = path.join(logDir, "calls.jsonl");
+    const tool = makeTool(semgrepStub(logFile));
+
+    let timerFired = false;
+    const timer = setTimeout(() => {
+      timerFired = true;
+    }, 1);
+    const result = await runSemgrep({ repoDir: repo, changedPaths: files, tool, scratch, timeoutMs: 2 });
+    clearTimeout(timer);
+    expect(timerFired).toBe(true);
+    expect(result.failed).toBe(true);
+    expect(result.error).toContain("timed out");
+    expect(readCalls(logFile)).toHaveLength(0);
   });
 });

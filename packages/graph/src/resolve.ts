@@ -1776,7 +1776,7 @@ export function createWorld(input: ResolveInput): World {
       if (!def) return false;
       const declared = declaredOn(def, t);
       // A callback argument only comes from an overload that declares one.
-      if (t.callback) return declared?.result !== undefined;
+      if (t.callback) return t.on ? Boolean(declared?.result) : declared?.result !== undefined;
       // A void or primitive result cannot be the receiver of a chained call,
       // so dropping that overload is sound; an unreadable result stays so it
       // leaves the chain unresolved.
