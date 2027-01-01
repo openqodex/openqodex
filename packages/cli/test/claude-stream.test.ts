@@ -665,35 +665,55 @@ describe("CLAUDE_CODE_OAUTH_TOKEN allowlist and error/trace redaction (T4, C1)",
     expect(smallEnv().CLAUDE_CODE_OAUTH_TOKEN).toBeUndefined();
   });
 
-  it("redacts CLAUDE_CODE_OAUTH_TOKEN and ANTHROPIC_API_KEY from saved reviewer errors and traces", async () => {
+  it("redacts CLAUDE_CODE_OAUTH_TOKEN, ANTHROPIC_API_KEY and ANTHROPIC_AUTH_TOKEN from saved errors and non-path call fields without breaking path coverage (item 5)", async () => {
     const fakeOauth = "sk-ant-oat01-fake-oauth-leak-987654";
-    const fakeApiKey = "sk-ant-api03-fake-apikey-leak-987654";
+    const fakeApiKey = "src";
+    const fakeAuth = "sk-ant-auth-fake-token-987654";
     vi.stubEnv("CLAUDE_CODE_OAUTH_TOKEN", fakeOauth);
     vi.stubEnv("ANTHROPIC_API_KEY", fakeApiKey);
+    vi.stubEnv("ANTHROPIC_AUTH_TOKEN", fakeAuth);
 
     const errEvents = [
       JSON.stringify({ type: "system", subtype: "init", session_id: "s-redact", tools: ["Read", "Grep", "Glob"], mcp_servers: [] }),
       JSON.stringify({
         type: "assistant",
-        message: { content: [{ type: "tool_use", id: "toolu_1", name: "Read", input: { file_path: `/tmp/${fakeOauth}/${fakeApiKey}` } }] },
+        message: {
+          content: [
+            { type: "tool_use", id: "toolu_1", name: "Read", input: { file_path: "src/app.ts" } },
+            { type: "tool_use", id: "toolu_2", name: "Grep", input: { pattern: `${fakeOauth} ${fakeAuth}`, path: "src/app.ts" } },
+          ],
+        },
+      }),
+      JSON.stringify({
+        type: "user",
+        message: { content: [{ type: "tool_result", tool_use_id: "toolu_1", is_error: false, content: "ok" }] },
+        tool_use_result: { file: { filePath: "src/app.ts", startLine: 1, numLines: 3, content: "a\nb\nc\n" } },
       }),
       JSON.stringify({
         type: "result",
         subtype: "error",
         is_error: true,
         num_turns: 1,
-        result: `Auth error with ${fakeOauth} and ${fakeApiKey}`,
+        result: `Auth error with ${fakeOauth} and ${fakeAuth}`,
       }),
       "",
     ].join("\n");
 
-    const { turn } = await runOnce(standIn(JSON.stringify(errEvents)));
+    const { turn, snapshotDir } = await runOnce(standIn(JSON.stringify(errEvents)));
+    mkdirSync(join(snapshotDir, "src"), { recursive: true });
+    writeFileSync(join(snapshotDir, "src", "app.ts"), "a\nb\nc\n");
     expect(turn.failure).toBeTruthy();
     expect(turn.failure).not.toContain(fakeOauth);
-    expect(turn.failure).not.toContain(fakeApiKey);
+    expect(turn.failure).not.toContain(fakeAuth);
     expect(turn.failure).toContain("[redacted]");
+
+    // Short placeholder ANTHROPIC_API_KEY ("src") must not corrupt path classification/coverage.
+    const readEntry = classify(snapshotDir, turn.calls[0]!, turn.own);
+    expect(readEntry).toMatchObject({ tool: "Read", path: "src/app.ts", inside: true, range: [1, 3], ok: true });
+
+    // Non-path strings (Grep.pattern, WebFetch.url, WebFetch.prompt) are redacted.
     const serializedCalls = JSON.stringify(turn.calls);
     expect(serializedCalls).not.toContain(fakeOauth);
-    expect(serializedCalls).not.toContain(fakeApiKey);
+    expect(serializedCalls).not.toContain(fakeAuth);
   });
 });

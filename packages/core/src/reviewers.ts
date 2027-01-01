@@ -229,7 +229,7 @@ export function cloudHost(env: NodeJS.ProcessEnv = process.env, specs: readonly 
 // record, never by the model.
 export function switchedLine(
   switched: { from: readonly ReviewerEntry[]; to: string; reasons: readonly string[] },
-  state: "complete" | "incomplete" | "starting" = "complete",
+  state: "complete" | "incomplete" | "starting" | "ready" = "complete",
   specs: readonly ReviewerSpec[] = REVIEWER_SPECS,
 ): string {
   const rawLabels = switched.from.map((e) => (e.tool !== undefined ? reviewerLabel(e.tool, specs) : e.provider));
@@ -247,6 +247,7 @@ export function switchedLine(
   const prefix = `${assigned} ${plural ? "were" : "was"} assigned to review this project, but ${plural ? "they are" : "it is"} unavailable here.`;
   if (state === "incomplete") return `${prefix} ${toLabel} was started instead, and its review is incomplete.${reason}`;
   if (state === "starting") return `${prefix} ${toLabel} is reviewing the change instead.${reason}`;
+  if (state === "ready") return `${prefix} ${toLabel} will review the change instead.${reason}`;
   return `${prefix} ${toLabel} reviewed the change instead.${reason}`;
 }
 

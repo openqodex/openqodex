@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { chmodSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterAll, afterEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeEach, describe, expect, it } from "vitest";
 import { parseSemgrepJson, readRulePack, rulePackHash, runSemgrep } from "./semgrep.js";
 import { scratchAt } from "../scratch.js";
 import type { Scratch } from "../scratch.js";
@@ -176,6 +176,9 @@ describe("rulePackHash", () => {
 
 describe("runSemgrep environment and rule-download failure diagnosis", () => {
   const savedEnv = { ...process.env };
+  beforeEach(() => {
+    delete process.env.OPENQODEX_OFFLINE;
+  });
   afterEach(() => {
     for (const k of Object.keys(process.env)) if (!(k in savedEnv)) delete process.env[k];
     Object.assign(process.env, savedEnv);
@@ -202,18 +205,33 @@ describe("runSemgrep environment and rule-download failure diagnosis", () => {
   const PKG_RESOURCES_WARN =
     "/Users/dev/.openqodex/tools/semgrep/1.94.0/lib/python3.11/site-packages/semgrep/commands/scan.py:42: UserWarning: pkg_resources is deprecated as an API. See https://setuptools.pypa.io/en/latest/pkg_resources.html. The pkg_resources package is slated for removal as early as 2025-11-30. Refrain from using this package or pin to Setuptools<81.\n  import pkg_resources\n";
 
-  it("reports semgrep.dev when semgrep exits 2 silently with no rule files", async () => {
+  it("reports semgrep.dev with exit N prefix when semgrep exits 2 silently with no rule files", async () => {
     const tool = standIn("process.exit(2);");
     const res = await runSemgrep({ repoDir: makeRepo(), changedPaths: ["app.js"], tool, scratch: makeScratch() });
     expect(res.failed).toBe(true);
-    expect(res.error).toBe("semgrep did not get its rules from semgrep.dev. Allow that host in this environment's network settings, or check its certificate settings.");
+    expect(res.error).toBe("semgrep exit 2: semgrep did not get its rules from semgrep.dev. Allow that host in this environment's network settings, or check its certificate settings.");
   });
 
   it("ignores the setuptools pkg_resources warning when deciding whether stderr is silent", async () => {
     const tool = standIn(`process.stderr.write(${JSON.stringify(PKG_RESOURCES_WARN)}); process.exit(2);`);
     const res = await runSemgrep({ repoDir: makeRepo(), changedPaths: ["app.js"], tool, scratch: makeScratch() });
     expect(res.failed).toBe(true);
-    expect(res.error).toBe("semgrep did not get its rules from semgrep.dev. Allow that host in this environment's network settings, or check its certificate settings.");
+    expect(res.error).toBe("semgrep exit 2: semgrep did not get its rules from semgrep.dev. Allow that host in this environment's network settings, or check its certificate settings.");
+  });
+
+  it("does not treat unreadable rule files as missing rule files when all three entries exist (item 7)", async () => {
+    const tool = standIn([
+      "const fs = require('node:fs');",
+      "const path = require('node:path');",
+      "fs.writeFileSync(path.join(process.env.TMPDIR, 'semgrep-0.rules'), '{\"rules\":[]}');",
+      "fs.writeFileSync(path.join(process.env.TMPDIR, 'semgrep-1.rules'), '{\"rules\":[]}');",
+      "fs.mkdirSync(path.join(process.env.TMPDIR, 'semgrep-2.rules'));",
+      "process.exit(2);",
+    ].join("\n"));
+    const res = await runSemgrep({ repoDir: makeRepo(), changedPaths: ["app.js"], tool, scratch: makeScratch() });
+    expect(res.failed).toBe(true);
+    expect(res.error).toMatch(/^semgrep exit 2:/);
+    expect(res.error).not.toContain("semgrep.dev");
   });
 
   it("keeps real stderr when semgrep exits 2 with an error message", async () => {

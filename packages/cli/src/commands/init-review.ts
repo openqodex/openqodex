@@ -37,12 +37,13 @@ export function firstReviewLine(ended: FirstReview, why?: string): void {
   out(`First review: ${ended}${why !== undefined ? ` (${why})` : ""}.`);
 }
 
-function formatReviewerStart(ready: ReadyReviewer, also: readonly ReadyReviewer[] | undefined, configLabel: string): string {
+function formatReviewerStart(ready: ReadyReviewer, also: readonly ReadyReviewer[] | undefined, configLabel: string, switched = false): string {
   const one = (r: ReadyReviewer): string => {
     const details = [...(r.model !== undefined ? [r.model] : []), ...(r.effort !== undefined ? [`effort ${r.effort}`] : [])];
     return details.length > 0 ? `${r.name} (${details.join(", ")})` : r.name;
   };
   const all = [ready, ...(also ?? [])];
+  if (switched) return `${all.length > 1 ? "Reviewers" : "Reviewer"}: ${all.map(one).join(", ")}`;
   return `${all.length > 1 ? "Reviewers" : "Reviewer"}: ${all.map(one).join(", ")} from ${configLabel}`;
 }
 
@@ -110,7 +111,7 @@ async function firstReview(o: Parameters<typeof reviewAfterInit>[0]): Promise<{ 
     const configLabel = loaded.path !== null ? relative(resolve(o.repoRoot), resolve(loaded.path)) : "built-in defaults";
     const review = async (extra: Partial<ReviewOptions>): Promise<{ ended: FirstReview; why?: string }> => {
       const readiness = await reviewerReadiness(o.repoRoot, o.drivers ?? machineDrivers());
-      if (readiness.ready !== null) out(formatReviewerStart(readiness.ready, readiness.also, configLabel));
+      if (readiness.ready !== null) out(formatReviewerStart(readiness.ready, readiness.also, configLabel, readiness.switched !== undefined));
       const end: ReviewEnd = { ended: "nothing", installing: [] };
       await runReview({ flags: global, scope: {}, noGraph: false, timeoutMs: CHANGE_TIMEOUT_SECONDS * 1000, drivers: o.drivers, end, installBudgetMs, fromInit: true, ...extra });
       if (end.installing.length > 0) out(`Still downloading: ${end.installing.join(", ")}. The next review includes them once they finish.`);

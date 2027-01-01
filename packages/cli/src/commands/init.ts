@@ -1107,7 +1107,7 @@ async function reviewerCheck(s: Setup): Promise<{ ok: boolean; wholeRepo: boolea
     return { ok: false, wholeRepo: false };
   }
   if (found.ready !== null) {
-    if (found.switched !== undefined) out(switchedLine(found.switched, "starting"));
+    if (found.switched !== undefined) out(switchedLine(found.switched, "ready"));
     // Side by side, one line for each seat that can start.
     for (const r of [found.ready, ...(found.also ?? [])]) {
       // It may send no key, and an entry above it may serve instead.

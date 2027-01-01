@@ -157,10 +157,12 @@ export async function runSemgrep(args: SemgrepRunArgs): Promise<AdapterResult> {
 // be told apart (not one file per pack, two written at the same instant),
 // or one cannot be read or is not a rule pack.
 async function consumedPacks(tmp: string, seen: Set<string>): Promise<{ count: number; packs: RulePack[] | null }> {
+  let count = 0;
   try {
     const names = (await fs.readdir(tmp)).filter((n) => n.startsWith("semgrep-") && n.endsWith(".rules") && !seen.has(n));
     for (const n of names) seen.add(n);
-    if (names.length !== RULE_PACKS.length) return { count: names.length, packs: null };
+    count = names.length;
+    if (names.length !== RULE_PACKS.length) return { count, packs: null };
     const files = await Promise.all(
       names.map(async (name) => {
         const file = path.join(tmp, name);
@@ -169,11 +171,11 @@ async function consumedPacks(tmp: string, seen: Set<string>): Promise<{ count: n
       }),
     );
     files.sort((a, b) => (a.written < b.written ? -1 : a.written > b.written ? 1 : 0));
-    if (files.some((f, i) => i > 0 && f.written === files[i - 1]!.written)) return { count: names.length, packs: null };
-    if (files.some((f) => f.sha256 === null)) return { count: names.length, packs: null };
-    return { count: names.length, packs: files.map((f, i) => ({ pack: RULE_PACKS[i]!, sha256: f.sha256!, bytes: f.bytes })) };
+    if (files.some((f, i) => i > 0 && f.written === files[i - 1]!.written)) return { count, packs: null };
+    if (files.some((f) => f.sha256 === null)) return { count, packs: null };
+    return { count, packs: files.map((f, i) => ({ pack: RULE_PACKS[i]!, sha256: f.sha256!, bytes: f.bytes })) };
   } catch {
-    return { count: 0, packs: null };
+    return { count, packs: null };
   }
 }
 
@@ -293,7 +295,7 @@ async function execSemgrep(tool: ResolvedTool, cliArgs: string[], cwd: string, t
   // error. We want stdout for both 0 and 1; only treat 2+ as a
   // real failure.
   if (result.exitCode !== null && result.exitCode >= 2) {
-    if (missingRulesSilently) throw new Error(SEMGREP_RULES_HOST_MSG);
+    if (missingRulesSilently) throw new Error(`semgrep exit ${result.exitCode}: ${SEMGREP_RULES_HOST_MSG}`);
     throw new Error(`semgrep exit ${result.exitCode}: ${stderrTail(result)}`);
   }
   return { stdout: result.stdout, packs };

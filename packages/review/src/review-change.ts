@@ -1648,7 +1648,7 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
           ? modelCoverage({ change, briefSent: true, obligations: stagedRun.obligations, briefCarried: stagedRun.briefCarried, digestCarried: stagedRun.digestCarried, toolLog: coverageModelLog.map(modelToolEntry), delivered: stagedRun.delivered, lineCount })
           : readCoverage({ change, obligations: stagedRun.obligations, briefCarried: stagedRun.briefCarried, digestCarried: stagedRun.digestCarried, trace: coverageTrace, lineCount, delivered: stagedRun.delivered });
         const notes = [...(stagedRun.report.notes ?? []), ...(ctx.runNotes ? runNotes() : [])];
-        const switched = ctx.switched ? redactStored(ctx.switched, p.secrets) : undefined;
+        const switched = ctx.switched && stagedRun.sessions.length > 0 ? redactStored(ctx.switched, p.secrets) : undefined;
         const report = redactStored({ ...stagedRun.report, impact, ...(notes.length ? { notes } : {}), ...(switched ? { switched } : {}), timings: clock.timings(), ...(mode.record ? { review_mode: mode.record } : {}), ...singleSent() }, p.secrets);
         const stagedBreached = breached || stagedRun.causes.some((c) => c.cause === "boundary_breach");
         const primaryCrossed = stagedBreached ||
@@ -1916,7 +1916,7 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
         return { ended: "model-reviewed", neighbourhood: neighbourhoodStatus(neighbourhood), causes: [], progress: { paths: change.files.map((f) => f.path), unfinished: null }, report, evidence, submission: talk.report ? talk.submission : (talk.checked?.submission ?? talk.submission), change: full, scan, secrets: p.secrets, usage: { calls, totals: usageTotals(calls) }, rounds, ...(second ? { second } : {}), ...(context ? { context: context.manifest } : {}), ...keyedResult(ctx, keyed) };
       }
 
-      const switched = ctx.switched ? redactStored(ctx.switched, p.secrets) : undefined;
+      const switched = ctx.switched && session !== null ? redactStored(ctx.switched, p.secrets) : undefined;
       const reviewer: ReviewerRecord | null = session === null ? null : {
         // The entry that served, which is not the first one tried after a fallback.
         driver: agent!.driver.name,

@@ -296,7 +296,7 @@ function fallbackCommand(o: ReviewOptions): string {
 // or side-by-side set does not name it. Preserves every flag the developer
 // gave that `review --reviewer` accepts, including --reviewer-web off and
 // --committed.
-function offerCommand(o: ReviewOptions, host: string): string {
+function offerCommand(o: ReviewOptions, host: string, repoRoot: string): string {
   const runner = launcherStarted() ? launcherRunner(launcherPath(openqodexHomeDir())) : directRunner();
   const base = o.base ?? o.scope.base;
   const scope = o.all
@@ -317,7 +317,7 @@ function offerCommand(o: ReviewOptions, host: string): string {
     ...(o.web !== undefined ? ["--reviewer-web", o.web ? "on" : "off"] : []),
     ...(o.timeoutMs !== defaultTimeoutMs ? ["--timeout", String(Math.max(1, Math.round(o.timeoutMs / 1000)))] : []),
     ...(o.blockOn !== undefined ? ["--block-on-severity", o.blockOn] : []),
-    ...(o.instructions !== undefined ? ["--instructions", shQuote(resolve(o.instructions))] : []),
+    ...(o.instructions !== undefined ? ["--instructions", shQuote(resolve(repoRoot, o.instructions))] : []),
     ...(o.instructionsRef !== undefined ? ["--instructions-ref", shQuote(o.instructionsRef)] : []),
     ...(o.reportDir !== undefined ? ["--report-dir", shQuote(resolve(o.reportDir))] : []),
     ...(o.intentFile !== undefined ? ["--intent-file", shQuote(resolve(o.intentFile))] : []),
@@ -326,7 +326,7 @@ function offerCommand(o: ReviewOptions, host: string): string {
     ...(o.fresh ? ["--fresh"] : []),
     ...(o.reuse ? ["--reuse"] : []),
     ...(f.cwd !== process.cwd() ? ["--cwd", shQuote(f.cwd)] : []),
-    ...(f.config !== undefined ? ["--config", shQuote(resolve(f.config))] : []),
+    ...(f.config !== undefined ? ["--config", shQuote(resolve(repoRoot, f.config))] : []),
     ...(f.format !== "terminal" ? ["--format", f.format] : []),
     ...(f.output !== undefined ? ["--output", shQuote(resolve(f.output))] : []),
     ...(f.quiet ? ["--quiet"] : []),
@@ -1034,11 +1034,16 @@ export async function runReview(o: ReviewOptions): Promise<number> {
           const detected = await hostDriver.detect(repoRoot).catch(() => ({ ok: false as const }));
           if (detected.ok) {
             const label = reviewerLabel(host);
-            const command = redact(offerCommand(o, host));
-            const note =
-              config.blockOnSeverity !== null && seatSet === null
-                ? "That review does not count for the push check. The `review --agent` route below counts for the push check."
-                : "That review does not count for the push check.";
+            const command = redact(offerCommand(o, host, repoRoot));
+            const agentCountsForPush =
+              config.blockOnSeverity !== null &&
+              seatSet === null &&
+              !o.all &&
+              o.target === undefined &&
+              !o.scope.committed;
+            const note = agentCountsForPush
+              ? "That review does not count for the push check. The `review --agent` route below counts for the push check."
+              : "That review does not count for the push check.";
             offer = { label, command, note };
             offerLine = `${label} is ready here, but this project's reviewer list does not name it. To have a separate ${label} review this change once, run \`${command}\`. ${note}`;
           }

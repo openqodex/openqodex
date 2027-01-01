@@ -105,7 +105,7 @@ export function reviewerLines(r: Reviewers, configFile?: string | null): string[
   else {
     lines.push("", "Reviewers  the project's list, tried top to bottom");
     r.entries.forEach((e, i) => lines.push(`  ${i + 1}. ${entryLabel(e)}: ${e.line}`));
-    if (r.switched !== undefined) lines.push(`  ${switchedLine(r.switched, "starting")}`);
+    if (r.switched !== undefined) lines.push(`  ${switchedLine(r.switched, "ready")}`);
   }
   lines.push(`  reviewer_web: ${r.web}`);
   const high = highEffortNote([...(r.side_by_side ?? []), ...(r.entries ?? [])], configFile);

@@ -101,6 +101,9 @@ describe("switchedLine (2)", () => {
     expect(switchedLine(SWITCHED, "starting")).toBe(
       "Codex was assigned to review this project, but it is unavailable here. Claude Code is reviewing the change instead. Reason: Codex (codex) is not on PATH; install Codex and log in.",
     );
+    expect(switchedLine(SWITCHED, "ready")).toBe(
+      "Codex was assigned to review this project, but it is unavailable here. Claude Code will review the change instead. Reason: Codex (codex) is not on PATH; install Codex and log in.",
+    );
 
     const multi: SwitchedReviewer = {
       from: [{ tool: "codex" }, { tool: "antigravity" }],

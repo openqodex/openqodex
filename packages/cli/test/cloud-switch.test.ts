@@ -26,17 +26,19 @@
 // 10. init's closing Next: line names plain review when no reviewer is ready
 //     inside a host agent.
 import { spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readFileSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { checkPush, loadConfig } from "@openqodex/core";
 import type { Report } from "@openqodex/core";
-import { DEPTH_ENV, claudeDriver, detectCodex, reviewerError } from "@openqodex/review";
+import { DEPTH_ENV, claudeDriver, detectCodex, reviewerError, runReviewCore } from "@openqodex/review";
 import type { ReviewerDriver, ReviewerSession, Turn } from "@openqodex/review";
 import { parseFlags } from "../src/flags.js";
+import { failureClass } from "../src/feedback.js";
 import { readHomeReceipt } from "../src/receipts.js";
-import { reviewerReadiness, runReview } from "../src/review-run.js";
+import { laptopParts, reviewerReadiness, runReview } from "../src/review-run.js";
 import { reviewerLines, reviewerRows } from "../src/commands/doctor.js";
+import { reviewAfterInit } from "../src/commands/init-review.js";
 import { run as runReviewCommand } from "../src/commands/review.js";
 import { CI_MARKERS } from "../src/telemetry/config.js";
 import { agentFreePath, cli, sandbox } from "./init-helpers.js";
@@ -352,7 +354,51 @@ describe("T0: cloud auto-switch", () => {
     const rows = await reviewerRows(cfg, drivers, repoDir);
     expect(rows.switched?.to).toBe("claude");
     const lines = reviewerLines(rows);
-    expect(lines.some((l) => l.includes("Codex was assigned") && l.includes("Claude Code"))).toBe(true);
+    expect(lines.some((l) => l.includes("Codex was assigned") && l.includes("Claude Code will review the change instead."))).toBe(true);
+    expect(lines.some((l) => l.includes("is reviewing the change instead."))).toBe(false);
+  });
+
+  it("init-review does not credit a switched cloud reviewer to the project's config file (item 1)", async () => {
+    vi.stubEnv("CLAUDECODE", "1");
+    vi.stubEnv("CLAUDE_CODE_REMOTE", "true");
+    const repoDir = repo("version: 1\nscanners:\n  disable: [semgrep, gitleaks]\nreview:\n  stages: false\n  reviewers:\n    - tool: codex\n      effort: medium\n");
+    const claude = fake("claude");
+    const codex = fake("codex", { available: false });
+    const ended = await reviewAfterInit({ repoRoot: repoDir, runner: "openqodex", drivers: [claude, codex], installWaitMs: 100 });
+    expect(ended).toBe("finished");
+    const startLine = out.split("\n").find((l) => l.startsWith("Reviewer:")) ?? "";
+    expect(startLine).toContain("claude");
+    expect(startLine).not.toContain("from .openqodex/config.yaml");
+  });
+
+  it("does not set switched on the record or report when no reviewer session started (item 6)", async () => {
+    vi.stubEnv("CLAUDECODE", "1");
+    vi.stubEnv("CLAUDE_CODE_REMOTE", "true");
+    const repoDir = repo("version: 1\nscanners:\n  disable: [semgrep, gitleaks]\nreview:\n  stages: false\n  reviewers:\n    - tool: codex\n      effort: medium\n");
+    const cfg = loadConfig(repoDir).config;
+    const claude = fake("claude");
+    const codex = fake("codex", { available: false });
+    const { global } = parseFlags(["--cwd", repoDir, "--no-color", "--no-install"], {});
+    const parts = laptopParts({ flags: global, scope: {}, noGraph: true, timeoutMs: 1, drivers: [claude, codex] }, repoDir, cfg);
+    const result = await runReviewCore(
+      {
+        repoRoot: repoDir,
+        config: cfg,
+        scope: {},
+        reviewer: cfg.reviewers!,
+        projectList: true,
+        timeoutMs: 1,
+        deadlineAt: 1,
+        web: false,
+      },
+      { ...parts, onEvent: () => {} },
+    );
+    expect(claude.starts).toBe(0);
+    expect(result.ended).toBe("reviewed");
+    if (result.ended === "reviewed") {
+      expect(result.completion.reviewer).toBeNull();
+      expect(result.report.switched).toBeUndefined();
+    }
   });
 });
 
@@ -385,12 +431,11 @@ describe("T3: laptop offer, unavailable ordering, --committed fallback, login te
     expect(fallbackAt).toBeGreaterThan(offerAt);
     expect(reasonsAt).toBeGreaterThan(fallbackAt);
 
-    // Block on severity note (Correction 12).
-    expect(err).toContain("does not count for the push check");
-    expect(err).toContain("review --agent");
-    // B3: --committed removed from fallback with note, kept in B1 offer.
+    // Item 3: --committed must not promise that review --agent counts for the push check.
     const offerLine = err.split("\n").find((l) => l.includes("Claude Code is ready here")) ?? "";
     const fallbackLine = err.split("\n").find((l) => l.includes("To review with the agent you are in instead")) ?? "";
+    expect(offerLine).toContain("does not count for the push check");
+    expect(offerLine).not.toContain("route below counts for the push check");
     expect(offerLine).toContain("--reviewer claude");
     expect(offerLine).toContain("--reviewer-web off");
     expect(offerLine).toContain("--committed");
@@ -424,6 +469,76 @@ describe("T3: laptop offer, unavailable ordering, --committed fallback, login te
     const fbCode = await runReviewCommand(fbArgs, [claude, codex]);
     expect(fbCode).toBe(0);
     expect(out).toContain("change_id");
+  });
+
+  it("resolves --config and --instructions in offerCommand against repoRoot, not process.cwd (item 2)", async () => {
+    vi.stubEnv("CLAUDECODE", "1");
+    const repoDir = repo(CODEX_ONLY);
+    const otherCwd = tempDir("oq-other-cwd-");
+    writeFileSync(join(repoDir, "custom.yaml"), CODEX_ONLY);
+    writeFileSync(join(repoDir, "extra.md"), "Check inputs.\n");
+    const prevCwd = process.cwd();
+    const claude = fake("claude");
+    const codex = fake("codex", { available: false });
+    try {
+      process.chdir(otherCwd);
+      const { global } = parseFlags(["--cwd", repoDir, "--config", "custom.yaml", "--no-color"], {});
+      const code = await runReview({
+        flags: global,
+        scope: {},
+        instructions: "extra.md",
+        noGraph: true,
+        only: "sqllint",
+        timeoutMs: 60_000,
+        drivers: [claude, codex],
+      });
+      expect(code).toBe(2);
+      const offerLine = err.split("\n").find((l) => l.includes("Claude Code is ready here")) ?? "";
+      const realRepo = realpathSync(repoDir);
+      expect(offerLine).toContain(`--config '${join(realRepo, "custom.yaml")}'`);
+      expect(offerLine).toContain(`--instructions '${join(realRepo, "extra.md")}'`);
+      expect(offerLine).not.toContain(otherCwd);
+    } finally {
+      process.chdir(prevCwd);
+    }
+  });
+
+  it("promises review --agent counts for the push check only for a plain blocking change (item 3)", async () => {
+    vi.stubEnv("CLAUDECODE", "1");
+    const claude = fake("claude");
+    const codex = fake("codex", { available: false });
+    const drivers = [claude, codex];
+
+    // Plain blocking change: promises review --agent counts for the push check.
+    const plainRepo = repo(CODEX_BLOCKING);
+    const { global: gPlain } = parseFlags(["--cwd", plainRepo, "--no-color"], {});
+    err = "";
+    expect(await runReview({ flags: gPlain, scope: {}, noGraph: true, only: "sqllint", timeoutMs: 60_000, drivers })).toBe(2);
+    expect(err.split("\n").find((l) => l.includes("Claude Code is ready here"))).toContain("The `review --agent` route below counts for the push check.");
+
+    // --all: does not promise review --agent counts for the push check.
+    err = "";
+    expect(await runReview({ flags: gPlain, scope: {}, all: true, noGraph: true, only: "sqllint", timeoutMs: 60_000, drivers })).toBe(2);
+    expect(err.split("\n").find((l) => l.includes("Claude Code is ready here"))).not.toContain("route below counts for the push check");
+
+    // Target branch: does not promise review --agent counts for the push check.
+    const targetRepo = repo(CODEX_BLOCKING, { committedChange: true });
+    const { global: gTarget } = parseFlags(["--cwd", targetRepo, "--no-color"], {});
+    err = "";
+    expect(await runReview({ flags: gTarget, scope: {}, target: "feat", base: "main", noGraph: true, only: "sqllint", timeoutMs: 60_000, drivers })).toBe(2);
+    expect(err.split("\n").find((l) => l.includes("Claude Code is ready here"))).not.toContain("route below counts for the push check");
+
+    // side_by_side with block_on_severity: does not promise review --agent counts for the push check.
+    const sbsRepo = repo("version: 1\nscanners:\n  disable: [semgrep, gitleaks]\nreview:\n  stages: false\n  block_on_severity: major\n  side_by_side:\n    - tool: codex\n    - tool: antigravity\n");
+    const { global: gSbs } = parseFlags(["--cwd", sbsRepo, "--no-color"], {});
+    err = "";
+    expect(await runReview({ flags: gSbs, scope: {}, noGraph: true, only: "sqllint", timeoutMs: 60_000, drivers: [claude, codex, fake("antigravity", { available: false })] })).toBe(2);
+    expect(err.split("\n").find((l) => l.includes("Claude Code is ready here"))).not.toContain("route below counts for the push check");
+  });
+
+  it("classifies semgrep exit 2 rule-download failure with feedback failureClass (item 8)", () => {
+    const msg = "semgrep exit 2: semgrep did not get its rules from semgrep.dev. Allow that host in this environment's network settings, or check its certificate settings.";
+    expect(failureClass(msg, "semgrep")).toBe("exited with code 2");
   });
 
   it("in a host with Claude logged out: no offer, fallback before reasons; in terminal (no host): reasons before fallback (7)", async () => {

@@ -241,12 +241,33 @@ export function claudeConfigDir(snapshotDir: string, env: NodeJS.ProcessEnv, pla
   return fromEnv(dir && !paths.isAbsolute(dir) ? `${snapshotDir}${paths.sep}${dir}` : dir, paths) ?? paths.join(home, ".claude");
 }
 
+// Path-bearing tool input fields read by classify() for boundary and coverage
+// checks; kept intact so a short placeholder key never alters path coverage.
+const PATH_INPUT_FIELDS = new Set(["file_path", "path", "notebook_path", "cwd", "directory", "glob"]);
+
+function redactCallNonPaths(call: ToolCall, tokenSecrets: string[]): ToolCall {
+  if (tokenSecrets.length === 0) return call;
+  if (call.input === null || typeof call.input !== "object" || Array.isArray(call.input)) {
+    return { ...call, input: redactStored(call.input, tokenSecrets) };
+  }
+  const input: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(call.input as Record<string, unknown>)) {
+    const isPath = PATH_INPUT_FIELDS.has(k) || (k === "pattern" && call.tool !== "Grep");
+    input[k] = isPath ? v : redactStored(v, tokenSecrets);
+  }
+  return { ...call, input };
+}
+
 // Without a model, Claude Code's model comes from ANTHROPIC_MODEL, which
 // reviewerEnv passes on, else from its own default.
 function start(opts: StartOptions): ReviewerSession {
   const allowed = opts.web ? [...REVIEWER_TOOLS, ...REVIEWER_WEB_TOOLS] : REVIEWER_TOOLS;
   const env = reviewerEnv();
-  const tokenSecrets = [envValue(env, "CLAUDE_CODE_OAUTH_TOKEN", process.platform), envValue(env, "ANTHROPIC_API_KEY", process.platform)].filter((v): v is string => typeof v === "string" && v.length > 0);
+  const tokenSecrets = [
+    envValue(env, "CLAUDE_CODE_OAUTH_TOKEN", process.platform),
+    envValue(env, "ANTHROPIC_API_KEY", process.platform),
+    envValue(env, "ANTHROPIC_AUTH_TOKEN", process.platform),
+  ].filter((v): v is string => typeof v === "string" && v.length > 0);
   const secrets = tokenSecrets.length > 0 ? [...(opts.secrets ?? []), ...tokenSecrets] : opts.secrets;
   const child = spawnGroup(opts.bin, claudeArgs(opts.web, opts.model ?? null, opts.effort ?? null), { cwd: opts.snapshotDir, env });
   const configDir = claudeConfigDir(opts.snapshotDir, env);
@@ -281,7 +302,7 @@ function start(opts: StartOptions): ReviewerSession {
     watchdog.disarm();
     const done = waiting;
     waiting = null;
-    const savedCalls = tokenSecrets.length > 0 ? redactStored(calls, tokenSecrets) : calls;
+    const savedCalls = tokenSecrets.length > 0 ? calls.map((call) => redactCallNonPaths(call, tokenSecrets)) : calls;
     const turn: Turn = { finalText, calls: savedCalls, usage, sessionId, failure: why, ...(models.length > 0 ? { models } : {}), own: sessionId === null ? null : { configDir, projects, sessionId, calls: callIds } };
     calls = [];
     traceChars = 0;
