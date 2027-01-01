@@ -277,11 +277,11 @@ function keyedSeat(name: string, model: string, repoRoot: string): ReturnType<No
 function fallbackCommand(o: ReviewOptions, repoRoot: string): string {
   const runner = launcherStarted() ? launcherRunner(launcherPath(openqodexHomeDir())) : directRunner();
   const base = o.base ?? o.scope.base;
-  // review --agent refuses --committed; omit it here and note that it also
-  // covers uncommitted edits.
+  // review --agent refuses --committed; omit it, add --tracked-only so
+  // untracked files stay out, and note that it also covers uncommitted edits.
   const scope = o.all
     ? ["--all"]
-    : [...(o.target !== undefined ? [shQuote(o.target)] : []), ...(base !== undefined ? ["--base", shQuote(base)] : []), ...(o.scope.uncommitted ? ["--uncommitted"] : []), ...(o.scope.trackedOnly ? ["--tracked-only"] : [])];
+    : [...(o.target !== undefined ? [shQuote(o.target)] : []), ...(base !== undefined ? ["--base", shQuote(base)] : []), ...(o.scope.uncommitted ? ["--uncommitted"] : []), ...(o.scope.trackedOnly || o.scope.committed ? ["--tracked-only"] : [])];
   const f = o.flags;
   const kept = [
     ...(f.cwd !== process.cwd() ? ["--cwd", shQuote(f.cwd)] : []),

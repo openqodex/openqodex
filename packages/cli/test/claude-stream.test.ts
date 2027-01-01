@@ -716,4 +716,21 @@ describe("CLAUDE_CODE_OAUTH_TOKEN allowlist and error/trace redaction (T4, C1)",
     expect(serializedCalls).not.toContain(fakeOauth);
     expect(serializedCalls).not.toContain(fakeAuth);
   });
+
+  it("redacts and caps subtype fallback on is_error when result is empty", async () => {
+    const fakeOauth = "sk-ant-oat01-fake-subtype-leak-987654";
+    vi.stubEnv("CLAUDE_CODE_OAUTH_TOKEN", fakeOauth);
+    const longSubtype = `error_with_${fakeOauth}_${"x".repeat(250)}`;
+    const errEvents = [
+      JSON.stringify({ type: "system", subtype: "init", session_id: "s-subtype", tools: ["Read", "Grep", "Glob"], mcp_servers: [] }),
+      JSON.stringify({ type: "result", subtype: longSubtype, is_error: true, num_turns: 1, result: "" }),
+      "",
+    ].join("\n");
+    const { turn } = await runOnce(standIn(JSON.stringify(errEvents)));
+    expect(turn.failure).toBeTruthy();
+    expect(turn.failure).not.toContain(fakeOauth);
+    expect(turn.failure).toContain("[redacted]");
+    const detail = /\((.*)\)$/.exec(turn.failure!)?.[1] ?? "";
+    expect(detail.length).toBeLessThanOrEqual(200);
+  });
 });

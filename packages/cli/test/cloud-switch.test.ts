@@ -507,6 +507,7 @@ describe("T3: laptop offer, unavailable ordering, --committed fallback, login te
     expect(offerLine).toContain("--base 'main'");
     expect(offerLine).toContain("--only 'sqllint'");
     expect(fallbackLine).not.toContain("--committed");
+    expect(fallbackLine).toContain("--tracked-only");
     expect(fallbackLine).toContain("It also covers your uncommitted edits.");
 
     // Verify the printed B1 command's flags parse and run cleanly via commands/review.ts.
@@ -534,6 +535,21 @@ describe("T3: laptop offer, unavailable ordering, --committed fallback, login te
     const fbCode = await runReviewCommand(fbArgs, [claude, codex]);
     expect(fbCode).toBe(0);
     expect(out).toContain("change_id");
+
+    // Combining --committed and --tracked-only must not print --tracked-only twice.
+    err = "";
+    const bothCode = await runReview({
+      flags: global,
+      scope: { committed: true, trackedOnly: true, base: "main" },
+      base: "main",
+      noGraph: true,
+      only: "sqllint",
+      timeoutMs: 60_000,
+      drivers: [claude, codex],
+    });
+    expect(bothCode).toBe(2);
+    const bothFallback = err.split("\n").find((l) => l.includes("To review with the agent you are in instead")) ?? "";
+    expect(bothFallback.match(/--tracked-only/g)).toHaveLength(1);
   });
 
   it("resolves --config and --instructions in offerCommand against repoRoot, not process.cwd (item 2)", async () => {
