@@ -29,11 +29,18 @@
 //  15. A file that passes the limit alone stops the files after it from being
 //      scanned, or is not named; or only the first of several is named.
 //  16. A crash after such a file hides that file's name, or the run goes on.
+//  17. When one file triggers a split crash and another passes the output
+//      limit, the last error message overwrites the earlier one so a file is
+//      named with the wrong reason.
+//  18. A non-split error arriving after mixed split errors drops or scrambles
+//      the earlier failed files and their own reasons.
+//  19. A broken tool that crashes with SplitChunkError on every file starts
+//      about 2n processes across a large chunk instead of bounding splits.
 
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ARG_BUDGET_BYTES, describeFailure, execTool, runInChunks, scanBudgetMs, scannerEnv, stderrTail, throwIfFailed } from "./exec.js";
+import { ARG_BUDGET_BYTES, describeFailure, execTool, OutputLimitError, runInChunks, scanBudgetMs, scannerEnv, SplitChunkError, stderrTail, throwIfFailed } from "./exec.js";
 import { semgrepBudgetMs } from "./adapters/semgrep.js";
 
 const NODE = process.execPath;
@@ -214,6 +221,65 @@ describe("runInChunks past the output limit (issue 649)", () => {
     expect(completed).toEqual(["400-a"]);
     expect(error).toMatch(/^tool was killed by SIGSEGV.*; tool printed more output than the limit allows for 2000-x$/s);
     expect(started.at(-1)).toContain("crash");
+  });
+
+  it("groups failed files by each file's own split reason when a crash and an output limit occur together (17)", async () => {
+    const completed: string[] = [];
+    const err = await runInChunks(
+      "tool",
+      ["panic-a.sql", "good-1.sql", "huge.sql", "panic-b.sql", "good-2.sql"],
+      60_000,
+      async (chunk) => {
+        if (chunk.includes("panic-a.sql") || chunk.includes("panic-b.sql")) {
+          throw new SplitChunkError("tool exit 101: parser panicked");
+        }
+        if (chunk.includes("huge.sql")) {
+          throw new OutputLimitError("tool printed more output than the limit allows");
+        }
+        return chunk;
+      },
+      completed,
+    ).then(() => null, (e: Error) => e);
+    expect(completed).toEqual(["good-1.sql", "good-2.sql"]);
+    expect(err).toBeInstanceOf(OutputLimitError);
+    expect(err?.message).toBe(
+      "tool exit 101: parser panicked for panic-a.sql, panic-b.sql; tool printed more output than the limit allows for huge.sql",
+    );
+  });
+
+  it("names earlier failed files with their own reasons when a non-split error arrives later (18)", async () => {
+    const completed: string[] = [];
+    const err = await runInChunks(
+      "tool",
+      ["panic-a.sql", "good-1.sql", "huge.sql", "fatal.sql", "good-2.sql"],
+      60_000,
+      async (chunk) => {
+        if (chunk.includes("panic-a.sql")) throw new SplitChunkError("tool exit 101: parser panicked");
+        if (chunk.includes("huge.sql")) throw new OutputLimitError("tool printed more output than the limit allows");
+        if (chunk.includes("fatal.sql")) throw new Error("tool was killed by SIGSEGV");
+        return chunk;
+      },
+      completed,
+    ).then(() => null, (e: Error) => e);
+    expect(completed).toEqual(["good-1.sql"]);
+    expect(err).not.toBeInstanceOf(SplitChunkError);
+    expect(err?.message).toBe(
+      "tool was killed by SIGSEGV; tool exit 101: parser panicked for panic-a.sql; tool printed more output than the limit allows for huge.sql",
+    );
+  });
+
+  it("bounds splitting when every file crashes with SplitChunkError while still isolating single bad files (19)", async () => {
+    const files = Array.from({ length: 64 }, (_, i) => `f${String(i).padStart(2, "0")}.sql`);
+    let calls = 0;
+    const err = await runInChunks("tool", files, 60_000, async () => {
+      calls += 1;
+      throw new SplitChunkError("tool exit 101: broken install");
+    }).then(() => null, (e: Error) => e);
+    expect(err).not.toBeNull();
+    // Unbounded splitting over 64 files starts 2*64 - 1 = 127 processes.
+    expect(calls).toBeLessThan(20);
+    expect(err?.message).toContain("tool exit 101: broken install for f00.sql, f01.sql, f02.sql, f03.sql");
+    expect(err?.message).toContain("60 remaining");
   });
 });
 
