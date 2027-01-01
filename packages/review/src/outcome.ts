@@ -34,6 +34,10 @@ const ORDER: readonly IncompleteCause[] = [
 // The causes a later run with the same inputs may get past.
 const RETRYABLE: ReadonlySet<IncompleteCause> = new Set(["deadline_timeout", "reviewer_failed", "answer_rejected", "candidates_not_disposed", "range_not_examined"]);
 
+export function isRetryableCause(cause: IncompleteCause): boolean {
+  return RETRYABLE.has(cause);
+}
+
 // The cause of one failure line a conversation or a session ended with.
 // The lines are the brain's own (model-loop.ts, conversation.ts,
 // stages.ts, units.ts); `timedOut` is the line a host gave for its cap.

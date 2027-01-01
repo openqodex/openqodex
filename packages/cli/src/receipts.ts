@@ -342,6 +342,7 @@ export function readHomeReceipt(home: string, repoRoot: string, changeId: string
     (value.mode === undefined || value.mode === "one-step" || value.mode === "staged") &&
     (value.policy_hash === undefined || typeof value.policy_hash === "string") &&
     (value.tool_version === undefined || typeof value.tool_version === "string") &&
+    (value.retryable === undefined || typeof value.retryable === "boolean") &&
     (value.reviewed_entries === undefined || (Array.isArray(value.reviewed_entries) && value.reviewed_entries.every(isReviewedEntry))) &&
     typeof value.base?.sha === "string" &&
     typeof value.base?.ref === "string";
