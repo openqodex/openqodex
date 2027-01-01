@@ -444,4 +444,24 @@ describe("a property typed by an interface that can be called", () => {
     const g = await graphOf(callable);
     expect(into(g, symbol(g, "src/types.ts", "save", "Store"))).toEqual([`${at(callable, "src/svc.ts", "// result")} certain`]);
   });
+
+  it("leaves a chained call unresolved when a same-named interface overload has an unreadable return type", async () => {
+    const files = {
+      "src/store.ts": [
+        "export class Store { save(): void {} }",
+        "export interface Lookup {",
+        "  find(key: string): Store;",
+        "  find<T>(id: number): T;",
+        "}",
+        "export function run(lookup: Lookup) {",
+        "  lookup.find(1).save(); // CHAIN",
+        "}",
+        "",
+      ].join("\n"),
+    };
+    const g = await graphOf(files);
+    const site = at(files, "src/store.ts", "// CHAIN");
+    expect(into(g, symbol(g, "src/store.ts", "save", "Store"))).toEqual([]);
+    expect(g.unknowns.some((u) => `${u.file}:${u.line}` === site && u.name === "save" && u.cause === "no-receiver-type")).toBe(true);
+  });
 });

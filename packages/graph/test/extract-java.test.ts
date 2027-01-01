@@ -93,15 +93,31 @@ describe("java facts", () => {
     expect(fields.c).toMatchObject({ name: "List", qualifier: null });
   });
 
-  it("a method records its owner, static, params and declared result, with void and primitives as null", async () => {
-    const f = await factsOf(["public class A {", "  public static Svc make(String s, int n) { return null; }", "  void run() {}", "  int count() { return 1; }", "  List<Item> items() { return null; }", "}"]);
+  it("a method records its owner, static, params and declared result, distinguishing void and primitives from unreadable results", async () => {
+    const f = await factsOf([
+      "public class A {",
+      "  public static Svc make(String s, int n) { return null; }",
+      "  void run() {}",
+      "  int count() { return 1; }",
+      "  List<Item> items() { return null; }",
+      "  <T> T generic() { return null; }",
+      "  int[] nums() { return null; }",
+      "  int trailing()[] { return null; }",
+      "  Outer<String>.Inner qualified() { return null; }",
+      "}",
+    ]);
     expect(def(f, "make")).toMatchObject({ kind: "method", owner: "A", static: true, exported: true, topLevel: false, params: ["s", "n"] });
     expect(def(f, "make").results).toMatchObject([{ name: "Svc", qualifier: null }]);
-    expect(def(f, "run").results).toEqual([null]);
+    expect(def(f, "run").results).toMatchObject([{ kind: "primitive", name: "void", qualifier: null }]);
     expect(def(f, "run").static).toBeFalsy();
     expect(def(f, "run").exported).toBe(false);
-    expect(def(f, "count").results).toEqual([null]);
+    expect(def(f, "count").results).toMatchObject([{ kind: "primitive", name: "int", qualifier: null }]);
     expect(def(f, "items").results).toMatchObject([{ name: "List", qualifier: null }]);
+    expect(def(f, "generic").results).toEqual([null]);
+    expect(def(f, "nums").results).toEqual([null]);
+    expect(def(f, "trailing").results).toEqual([null]);
+    expect(def(f, "qualified").results).toEqual([null]);
+    expect(isFileFacts(f)).toBe(true);
   });
 
   it("an interface method without a body is abstract and a default method is not", async () => {
