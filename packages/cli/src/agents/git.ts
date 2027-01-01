@@ -271,9 +271,8 @@ export function planRuleGitignore(
 
   if (match !== null) {
     if (match.negated) {
-      // Do not fight an explicit negation for this file, or any negation in
-      // `.git/info/exclude` (which overrides every `.gitignore`).
-      if (isExplicitNegation(match.pattern, name) || isExcludeFileSource(repoRoot, match.source, excludeFile)) {
+      // Do not fight an explicit negation for this file, whichever ignore file holds it.
+      if (isExplicitNegation(match.pattern, name)) {
         return { verb: "skip", path: ignoreFile, note: `${name} is unignored by ${match.pattern} in ${match.source}; left alone` };
       }
     } else {

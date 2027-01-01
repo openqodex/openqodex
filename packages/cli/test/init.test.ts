@@ -568,6 +568,20 @@ describe("init, files the developer owns or edited", () => {
     }
   });
 
+  it("writes the local rule .gitignore past a broad negation in .git/info/exclude, and still leaves an explicit negation there alone", () => {
+    const b = sandbox();
+    writeFileSync(join(b.repo, ".git/info/exclude"), "*.mdc\n!*.mdc\n");
+    expect(cli(b, ["init", "--yes", "--no-repo", "--agent", "cursor"]).status).toBe(0);
+    expect(readFileSync(join(b.repo, ".cursor/rules/.gitignore"), "utf8")).toBe("/.gitignore\n/openqodex.mdc\n");
+    expect(status(b)).not.toContain(".cursor/rules/openqodex.mdc");
+
+    const e = sandbox();
+    writeFileSync(join(e.repo, ".git/info/exclude"), "*.mdc\n!openqodex.mdc\n");
+    expect(cli(e, ["init", "--yes", "--no-repo", "--agent", "cursor"]).status).toBe(0);
+    expect(existsSync(join(e.repo, ".cursor/rules/.gitignore"))).toBe(false);
+    expect(status(e)).toContain("?? .cursor/rules/openqodex.mdc\n");
+  });
+
   it("clears the stale whole-file .gitignore record when reinstall appends to a developer-replaced .gitignore, so uninstall removes the appended line", () => {
     const s = sandbox();
     const ignore = join(s.repo, ".cursor/rules/.gitignore");
