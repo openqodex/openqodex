@@ -14,7 +14,7 @@
 import { chmodSync, existsSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
-import { runGitleaks } from "../src/adapters/gitleaks.js";
+import { gitleaksBudgetMs, runGitleaks } from "../src/adapters/gitleaks.js";
 import { scratchAt } from "../src/scratch.js";
 import { removeTempDirs, tempDir } from "../../../tests/temp-dirs.mjs";
 
@@ -78,6 +78,30 @@ describe("gitleaks's answer when it scanned nothing or cannot look at its report
     const result = await run(tool("exec sleep 10"), false, 250);
     expect(Date.now() - started).toBeLessThan(5_000);
     expect(result.error ?? "").toMatch(/^gitleaks timed out after /);
+    expect(result.secrets).toBeUndefined();
+  });
+
+  it("scales its timeout budget with file count up to 15 minutes (issue 684)", () => {
+    expect(gitleaksBudgetMs(1)).toBeLessThan(65_000);
+    expect(gitleaksBudgetMs(8_400)).toBeGreaterThan(60_000);
+    expect(gitleaksBudgetMs(100_000)).toBe(900_000);
+  });
+
+  it("reports the total timeout budget rather than leftover time after staging (issue 684)", async () => {
+    const repo = tempDir("oq-gitleaks-budget-repo-");
+    const existing = Array.from({ length: 40 }, (_, i) => {
+      const name = `f${i}.txt`;
+      writeFileSync(join(repo, name), "clean\n");
+      return name;
+    });
+    const result = await runGitleaks({
+      repoDir: repo,
+      changedPaths: existing,
+      tool: tool("exec sleep 10"),
+      scratch: scratchAt(tempDir("oq-gitleaks-budget-scratch-")),
+      timeoutMs: 1_000,
+    });
+    expect(result.error).toBe("gitleaks timed out after 1s");
     expect(result.secrets).toBeUndefined();
   });
 });
