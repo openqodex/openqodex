@@ -327,6 +327,18 @@ function isReviewedEntry(value: unknown): boolean {
   );
 }
 
+function isSwitchedReviewer(value: unknown): boolean {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
+  const s = value as Record<string, unknown>;
+  return (
+    typeof s.to === "string" &&
+    Array.isArray(s.from) &&
+    s.from.every((e) => typeof e === "object" && e !== null && !Array.isArray(e) && (typeof (e as Record<string, unknown>).tool === "string" || typeof (e as Record<string, unknown>).provider === "string")) &&
+    Array.isArray(s.reasons) &&
+    s.reasons.every((r) => typeof r === "string")
+  );
+}
+
 // The receipt of `changeId` ("latest" for the newest), or null.
 export function readHomeReceipt(home: string, repoRoot: string, changeId: string): GateReceipt | null {
   if (!ID.test(changeId)) return null;
@@ -343,6 +355,7 @@ export function readHomeReceipt(home: string, repoRoot: string, changeId: string
     (value.policy_hash === undefined || typeof value.policy_hash === "string") &&
     (value.tool_version === undefined || typeof value.tool_version === "string") &&
     (value.reviewed_entries === undefined || (Array.isArray(value.reviewed_entries) && value.reviewed_entries.every(isReviewedEntry))) &&
+    (value.switched === undefined || isSwitchedReviewer(value.switched)) &&
     typeof value.base?.sha === "string" &&
     typeof value.base?.ref === "string";
   return ok ? (value as GateReceipt) : null;

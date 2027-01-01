@@ -10,9 +10,9 @@
 import { createHash } from "node:crypto";
 import { canonicalJson } from "./config.js";
 import { countedSeverities, severityBreakdown } from "./render/common.js";
-import { REVIEWER_SPECS, entryName } from "./reviewers.js";
+import { REVIEWER_SPECS, entryName, switchedLine } from "./reviewers.js";
 import { atOrAbove, severityRank } from "./severity.js";
-import type { Change, Config, PushDecision, PushReason, Report, ReviewModeName, ScannerSource, Severity, Verdict } from "./types.js";
+import type { Change, Config, PushDecision, PushReason, Report, ReviewModeName, ScannerSource, Severity, SwitchedReviewer, Verdict } from "./types.js";
 
 // The developer chooses what to fix, as the skill says.
 const CHOOSE = 'Show the developer the findings and ask: "fix all, or tell me which?"';
@@ -88,6 +88,9 @@ export type GateReceipt = {
   // max severity from counted findings and unchecked scanner candidates.
   // Omitted when serializing it would exceed the 64 KB receipt cap.
   reviewed_entries?: ReviewedEntry[];
+  // Set when a cloud session switched from the project's unavailable reviewer
+  // list to the signed-in host agent. Every push check message names it.
+  switched?: SwitchedReviewer;
 };
 
 // The project's reviewer policy: its review.reviewers, review.side_by_side
@@ -176,6 +179,7 @@ function receiptPolicy(report: Report, config: Config): string {
   const served = servedReviewers(report);
   const named = namedReviewers(config);
   if (served.every((name) => named.has(name))) return reviewerPolicy(config);
+  if (report.switched !== undefined && !report.seats && served.length === 1 && served[0] === report.switched.to) return reviewerPolicy(config);
   return createHash("sha256").update(canonicalJson({ unlisted: served })).digest("hex");
 }
 
@@ -240,6 +244,7 @@ export function gateReceipt(
     ...(finished < asked ? { seats_finished: finished, seats_asked: asked } : {}),
     ...(report.review_mode !== undefined ? { mode: report.review_mode.mode } : {}),
     ...(reviewedEntries !== undefined ? { reviewed_entries: reviewedEntries } : {}),
+    ...(report.switched !== undefined ? { switched: report.switched } : {}),
   };
 }
 
@@ -373,10 +378,11 @@ export function checkPush(args: {
   const policyOff = reviewerPolicyOff || fullPolicyOff;
 
   if (receipt !== null && contentMatches && receipt.kind === "incomplete" && !policyOff) {
+    const sw = receipt.switched !== undefined ? ` ${switchedLine(receipt.switched, "incomplete")}` : "";
     return {
       decision: "abstain",
       reason: "incomplete",
-      message: `OpenQodex: the last review of this change was incomplete${receipt.missing ? ` (${receipt.missing})` : ""}, so it does not block. To finish it, ${reviewStep}. Report: ${receipt.html ?? receipt.report}`,
+      message: `OpenQodex: the last review of this change was incomplete${receipt.missing ? ` (${receipt.missing})` : ""}, so it does not block. To finish it, ${reviewStep}. Report: ${receipt.html ?? receipt.report}${sw}`,
     };
   }
 
@@ -416,6 +422,7 @@ export function checkPush(args: {
   }
 
   const legacy = receipt.kind === "legacy" ? " It was reviewed by the coding agent you are using." : "";
+  const switchedNote = receipt.switched !== undefined ? ` ${switchedLine(receipt.switched, "complete")}` : "";
   const pushedSeverities = entryMatch
     ? entryMatch.matchedPushed.map((e) => e.max_severity).filter((s): s is Severity => s !== undefined && s !== null)
     : null;
@@ -432,16 +439,16 @@ export function checkPush(args: {
     // A receipt from before report.html keeps its message as it was.
     const message =
       receipt.html === undefined
-        ? `OpenQodex blocks this push: the review of this change found ${findingsText}, at or above ${threshold} (see ${receipt.report}). Fix them, ${reviewStep} again, then push.${legacy}`
-        : `OpenQodex blocks this push: the review of this change found ${findingsText}, at or above ${threshold}. See ${receipt.html}. ${CHOOSE} Fix only the findings they name, ${reviewStep} again, show the new receipt, then push.${legacy}`;
+        ? `OpenQodex blocks this push: the review of this change found ${findingsText}, at or above ${threshold} (see ${receipt.report}). Fix them, ${reviewStep} again, then push.${legacy}${switchedNote}`
+        : `OpenQodex blocks this push: the review of this change found ${findingsText}, at or above ${threshold}. See ${receipt.html}. ${CHOOSE} Fix only the findings they name, ${reviewStep} again, show the new receipt, then push.${legacy}${switchedNote}`;
     return { decision: "deny", reason: "blocked_findings", message };
   }
   if (receipt.kind === "legacy") {
-    return { decision: "abstain", reason: "reviewed", message: `OpenQodex review of this change: ${receipt.counts ?? "no findings"}. Report: ${receipt.html ?? receipt.report}.${legacy}` };
+    return { decision: "abstain", reason: "reviewed", message: `OpenQodex review of this change: ${receipt.counts ?? "no findings"}. Report: ${receipt.html ?? receipt.report}.${legacy}${switchedNote}` };
   }
   // Side by side: a review is complete once one reviewer finished, so a
   // reviewer that did not finish is said, never blocking.
-  if (receipt.seats_asked !== undefined) return { decision: "abstain", reason: "reviewed", message: `OpenQodex: ${receipt.seats_finished ?? 0} of ${receipt.seats_asked} reviewers finished this review. The push goes on.` };
+  if (receipt.seats_asked !== undefined) return { decision: "abstain", reason: "reviewed", message: `OpenQodex: ${receipt.seats_finished ?? 0} of ${receipt.seats_asked} reviewers finished this review. The push goes on.${switchedNote}` };
   if (entryMatch !== null && entryMatch.leftoverUntracked > 0) {
     const n = entryMatch.leftoverUntracked;
     const summary =
@@ -451,9 +458,9 @@ export function checkPush(args: {
     return {
       decision: "abstain",
       reason: "reviewed",
-      message: `OpenQodex: push checked. Reviewed, ${summary} (${n} untracked ${n === 1 ? "file" : "files"} left out of this push).`,
+      message: `OpenQodex: push checked. Reviewed, ${summary} (${n} untracked ${n === 1 ? "file" : "files"} left out of this push).${switchedNote}`,
     };
   }
   const summary = receipt.counts === null ? "0 findings" : receipt.counts;
-  return { decision: "abstain", reason: "reviewed", message: `OpenQodex: push checked. Reviewed, ${summary}.` };
+  return { decision: "abstain", reason: "reviewed", message: `OpenQodex: push checked. Reviewed, ${summary}.${switchedNote}` };
 }

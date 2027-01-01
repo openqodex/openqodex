@@ -12,7 +12,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, lstatSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join, relative, resolve } from "node:path";
-import { CONFIG_FILE, CONFIG_MAX_BYTES, DEFAULT_CONFIG_YAML, REVIEWERS_SINCE, getChange, readRepoFile, FOLDER_CONFIG, INSTRUCTIONS_FILE, STATE_DIR, entryLabel, highEffortNote, loadConfig, orList, parseConfig, proposedLabels, repoStat, reviewerLabel, safeGit, telemetryValue } from "@openqodex/core";
+import { CONFIG_FILE, CONFIG_MAX_BYTES, DEFAULT_CONFIG_YAML, REVIEWERS_SINCE, getChange, readRepoFile, FOLDER_CONFIG, INSTRUCTIONS_FILE, STATE_DIR, entryLabel, highEffortNote, hostReviewer, loadConfig, orList, parseConfig, proposedLabels, repoStat, reviewerLabel, safeGit, switchedLine, telemetryValue } from "@openqodex/core";
 import type { BuiltinScanner, Config } from "@openqodex/core";
 import { AGENT_NAMES, AGENTS, detectAgents, type AgentId } from "../agents/detect.js";
 import { readText, sha256 } from "../agents/files.js";
@@ -1107,6 +1107,7 @@ async function reviewerCheck(s: Setup): Promise<{ ok: boolean; wholeRepo: boolea
     return { ok: false, wholeRepo: false };
   }
   if (found.ready !== null) {
+    if (found.switched !== undefined) out(switchedLine(found.switched, "starting"));
     // Side by side, one line for each seat that can start.
     for (const r of [found.ready, ...(found.also ?? [])]) {
       // It may send no key, and an entry above it may serve instead.
@@ -1238,7 +1239,11 @@ export async function run(args: string[]): Promise<number> {
       // Printed only when no review finished, so an agent does not start a second one.
       if (result !== "finished") {
         out();
-        out(`Next: say "review my change with openqodex" to your agent, or run ${setup.runner} review`);
+        if (!ready && hostReviewer() !== null) {
+          out(`Next: run ${setup.runner} review --agent and follow the brief it prints`);
+        } else {
+          out(`Next: say "review my change with openqodex" to your agent, or run ${setup.runner} review`);
+        }
       }
     } else if (outcome.code === EXIT_OK && outcome.ended === "unchanged") {
       out();

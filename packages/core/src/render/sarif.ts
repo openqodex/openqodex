@@ -3,6 +3,7 @@
 // have note level and a tier property, separate from counted results.
 import type { Candidate, Report, ReportFinding, Severity } from "../types.js";
 import { shortenedMissing } from "../completion.js";
+import { switchedLine } from "../reviewers.js";
 import { orderObservations, orderPossible, otherPlaces } from "./common.js";
 
 type SarifResult = {
@@ -132,9 +133,19 @@ export function renderSarif(report: Report): string {
 
   const versions = new Map(report.scanners.map((s) => [s.scanner as string, s.version]));
   const completion = completionOf(report);
-  const reviewed_by = report.reviewed_by ? { properties: { ...(completion.properties as Record<string, unknown> | undefined), reviewed_by: report.reviewed_by } } : {};
-  const notes = report.notes?.length ? { properties: { ...(completion.properties as Record<string, unknown> | undefined), ...reviewed_by.properties, notes: report.notes } } : {};
-  const runs: Record<string, unknown>[] = [{ ...run("openqodex", null, agent), ...completion, ...reviewed_by, ...notes }];
+  const complete = report.verdict !== "incomplete" && (report.completion === undefined || report.completion.status === "complete");
+  const sarifNotes = [
+    ...(report.switched ? [switchedLine(report.switched, complete ? "complete" : "incomplete")] : []),
+    ...(report.notes ?? []),
+  ];
+  const props: Record<string, unknown> = {
+    ...(completion.properties as Record<string, unknown> | undefined),
+    ...(report.reviewed_by ? { reviewed_by: report.reviewed_by } : {}),
+    ...(report.switched ? { switched: report.switched } : {}),
+    ...(sarifNotes.length > 0 ? { notes: sarifNotes } : {}),
+  };
+  const withProps = Object.keys(props).length > 0 ? { properties: props } : {};
+  const runs: Record<string, unknown>[] = [{ ...run("openqodex", null, agent), ...completion, ...withProps }];
   for (const [source, results] of byScanner) runs.push(run(source, versions.get(source) ?? null, results));
 
   const sarif = {

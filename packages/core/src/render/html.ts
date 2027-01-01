@@ -51,7 +51,7 @@ import type { RepoHistorySummary } from "./common.js";
 import { REPORT_JS } from "./html-script.js";
 import { REPORT_CSS } from "./html-style.js";
 import { extraSentAddresses, fileCoverageLines, modelReviewerLine } from "./review.js";
-import { reviewerLabel } from "../reviewers.js";
+import { reviewerLabel, switchedLine } from "../reviewers.js";
 import type { ReviewerSpec } from "../reviewers.js";
 
 export type HtmlUsageCall = {
@@ -652,10 +652,13 @@ export function renderHtml(input: HtmlInput): string {
             : `<div class="next"><span class="next-label">Review the report, then run the review again:</span>${cmdBox("openqodex review")}</div>`
       : `<div class="next"><span class="next-label">${findings.length > 0 || notReviewed.length > 0 ? "No blocking finding. Push when you are ready:" : "Nothing to fix. Push when you are ready:"}</span>${cmdBox("git push")}</div>`;
 
+  const switchedBanner = report.switched
+    ? `<p class="sub">${text(switchedLine(report.switched, complete ? "complete" : "incomplete", input.specs))}</p>\n`
+    : "";
   const hero = `<section class="hero">
 <p class="state tone-${tone}"><i></i>${esc(stateWord)}</p>
 <h1>${esc(decision)} <span>${esc(reason)}</span></h1>
-<p class="sub">${esc(sub)}</p>
+${switchedBanner}<p class="sub">${esc(sub)}</p>
 ${next}
 </section>`;
 
@@ -1277,10 +1280,11 @@ ${runSection}
 }
 
 export type UnavailableSentTo = { seat?: string; hosts: readonly string[]; keyless?: readonly string[] };
+export type UnavailableOffer = { label: string; command: string; note: string };
 
 // The page of a review that never started: no reviewer could. It is not a
 // review and says so; the unchecked scanner candidates are in their own file.
-export function renderUnavailableHtml(input: { changeId: string; reasons: string[]; candidatesPath: string; fallback: string; version: string; sentTo?: readonly UnavailableSentTo[] }): string {
+export function renderUnavailableHtml(input: { changeId: string; reasons: string[]; candidatesPath: string; fallback: string; fallbackNote?: string; offer?: UnavailableOffer; version: string; sentTo?: readonly UnavailableSentTo[] }): string {
   const sentLines = (input.sentTo ?? [])
     .filter((entry) => entry.hosts.length > 0)
     .map((entry) => {
@@ -1291,6 +1295,10 @@ export function renderUnavailableHtml(input: { changeId: string; reasons: string
     sentLines.length > 0
       ? `<details class="group" open><summary><span class="g-title">Code sent to<small>Providers contacted before the run stopped.</small></span><span class="g-n">${sentLines.length}</span></summary><div class="group-body"><ul class="plain-list">${sentLines.map((l) => `<li>${text(l)}</li>`).join("")}</ul></div></details>`
       : "";
+  const offerBlock = input.offer
+    ? `<div class="next"><span class="next-label">${text(input.offer.label)} is ready here, but this project's reviewer list does not name it. Run a one-time separate review:</span><div class="cmd"><code>${text(input.offer.command)}</code></div><p class="sub">${text(input.offer.note)}</p></div>\n`
+    : "";
+  const fallbackNoteHtml = input.fallbackNote ? `<p class="sub">${text(input.fallbackNote)}</p>` : "";
   const body = `<header class="top wrap"><span class="brand">${MARK_SVG}OpenQodex</span><span class="kind">unavailable</span><span class="meta">${shortId(input.changeId)}</span></header>
 <main>
 <div class="wrap">
@@ -1298,7 +1306,7 @@ export function renderUnavailableHtml(input: { changeId: string; reasons: string
 <p class="state tone-fail"><i></i>Full review unavailable</p>
 <h1>No reviewer could start. <span>This is not a review of the change.</span></h1>
 <p class="sub">Unchecked scanner candidates are saved beside this file.</p>
-<div class="next"><span class="next-label">Review with the agent you are in instead:</span><div class="cmd"><code>${text(input.fallback)}</code></div></div>
+${offerBlock}<div class="next"><span class="next-label">Review with the agent you are in instead:</span><div class="cmd"><code>${text(input.fallback)}</code></div>${fallbackNoteHtml}</div>
 </section>
 <section class="block">
 <h2>Why it could not start</h2>

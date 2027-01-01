@@ -44,6 +44,9 @@ export type ReviewerSpec = {
   // The variable that says the review was started from inside this agent:
   // equal to `value` when given, else set and not empty.
   hostEnv: { name: string; value?: string } | null;
+  // The variable this agent's cloud environment sets, when cloud auto-switch
+  // is supported for it. Null everywhere else until tested live.
+  cloudEnv?: { name: string; value: string } | null;
   // The efforts it takes; empty: none.
   efforts: readonly string[];
   // The models it takes; `hint` is the "such as" text of the error. Null:
@@ -73,6 +76,7 @@ export const REVIEWER_SPECS: readonly ReviewerSpec[] = [
     auto: true,
     // Claude Code sets CLAUDECODE=1 for its commands.
     hostEnv: { name: "CLAUDECODE", value: "1" },
+    cloudEnv: { name: "CLAUDE_CODE_REMOTE", value: "true" },
     efforts: ["low", "medium", "high", "xhigh", "max"],
     // An alias or a full id, also a Bedrock or Vertex one
     // (`us.anthropic.claude-sonnet-4-5-20250929-v1:0`, `claude-sonnet-4-5@20250929`),
@@ -89,6 +93,7 @@ export const REVIEWER_SPECS: readonly ReviewerSpec[] = [
     auto: true,
     // Codex sets CODEX_THREAD_ID (seen with codex-cli 0.160.0).
     hostEnv: { name: "CODEX_THREAD_ID" },
+    cloudEnv: null,
     efforts: ["low", "medium", "high", "xhigh"],
     // Letters, digits and `.`, `-`, `_`, `:`, `/`, never starting with `-`.
     model: { pattern: /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/, hint: "a Codex model id such as gpt-5.5" },
@@ -106,6 +111,7 @@ export const REVIEWER_SPECS: readonly ReviewerSpec[] = [
     // agy sets ANTIGRAVITY_* variables for its commands, but a host rule
     // would start Antigravity inside Antigravity: none.
     hostEnv: null,
+    cloudEnv: null,
     efforts: [],
     model: { pattern: /^[a-z0-9][a-z0-9.-]{0,63}$/, hint: "an Antigravity model id such as gemini-4-neon-medium" },
     initEntry: null,
@@ -120,6 +126,7 @@ export const REVIEWER_SPECS: readonly ReviewerSpec[] = [
     // Cursor sets CURSOR_AGENT in its agent's shell (the marker the skills
     // CLI reads).
     hostEnv: { name: "CURSOR_AGENT" },
+    cloudEnv: null,
     efforts: [],
     model: null,
     initEntry: null,
@@ -204,6 +211,43 @@ export function hostReviewer(env: NodeJS.ProcessEnv = process.env, specs: readon
     if (s.hostEnv.value !== undefined ? v === s.hostEnv.value : v !== undefined && v !== "") return s.name;
   }
   return null;
+}
+
+// The host agent's name when it is also running in its cloud environment,
+// else null. Used for cloud auto-switch when a project's reviewer list has no
+// available entry.
+export function cloudHost(env: NodeJS.ProcessEnv = process.env, specs: readonly ReviewerSpec[] = REVIEWER_SPECS): string | null {
+  const host = hostReviewer(env, specs);
+  if (host === null) return null;
+  const spec = reviewerSpec(host, specs);
+  if (spec?.cloudEnv == null) return null;
+  return env[spec.cloudEnv.name] === spec.cloudEnv.value ? host : null;
+}
+
+// The report and stderr line naming a cloud switch from the project's
+// assigned reviewer list to the signed-in host agent. Built by code from the
+// record, never by the model.
+export function switchedLine(
+  switched: { from: readonly ReviewerEntry[]; to: string; reasons: readonly string[] },
+  state: "complete" | "incomplete" | "starting" = "complete",
+  specs: readonly ReviewerSpec[] = REVIEWER_SPECS,
+): string {
+  const rawLabels = switched.from.map((e) => (e.tool !== undefined ? reviewerLabel(e.tool, specs) : e.provider));
+  const counts = new Map<string, number>();
+  for (const l of rawLabels) counts.set(l, (counts.get(l) ?? 0) + 1);
+  const labels = switched.from.map((e, i) => {
+    const base = rawLabels[i]!;
+    return (counts.get(base) ?? 0) > 1 && e.model !== undefined ? `${base} (${e.model})` : base;
+  });
+  const assigned = labels.length <= 1 ? (labels[0] ?? "Another reviewer") : `${labels.slice(0, -1).join(", ")} and ${labels[labels.length - 1]}`;
+  const plural = labels.length > 1;
+  const why = switched.reasons.filter((r) => r.trim() !== "").join("; ");
+  const reasonPart = why !== "" ? ` (${why})` : "";
+  const toLabel = reviewerLabel(switched.to, specs);
+  const prefix = `${assigned} ${plural ? "were" : "was"} assigned to review this project, but ${plural ? "they are" : "it is"} unavailable here${reasonPart}.`;
+  if (state === "incomplete") return `${prefix} ${toLabel} was started instead, and its review is incomplete.`;
+  if (state === "starting") return `${prefix} ${toLabel} is reviewing the change instead.`;
+  return `${prefix} ${toLabel} reviewed the change instead.`;
 }
 
 // The labels of the names the auto order tries, after the agent the

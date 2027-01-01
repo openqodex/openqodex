@@ -1,4 +1,5 @@
 import pc from "picocolors";
+import { switchedLine } from "../reviewers.js";
 import type { ImpactEdge, Report, ReportFinding } from "../types.js";
 import {
   SEVERITIES_DESC,
@@ -64,6 +65,7 @@ export function renderTerminal(report: Report, opts: { color: boolean }): string
         ? c.yellow(c.bold(verdict))
         : c.green(c.bold(verdict)),
   ];
+  if (report.switched) out.push(display(switchedLine(report.switched, report.verdict === "incomplete" ? "incomplete" : "complete")));
   if (report.reviewed_by) out.push(display(report.reviewed_by));
   const risk = impactLine(report);
   if (risk) out.push(display(risk));

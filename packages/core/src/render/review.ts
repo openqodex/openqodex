@@ -11,7 +11,7 @@ import { deletionLabel, deletionLabels } from "../completion.js";
 import { hunkFragmentLabel } from "../delivery.js";
 import type { CompletionRecord, ModelCompletionRecord, Report, ReportFinding, ReviewerRecord, Severity } from "../types.js";
 import { passedLines } from "../types.js";
-import { entryLabel, reviewerLabel } from "../reviewers.js";
+import { entryLabel, reviewerLabel, switchedLine } from "../reviewers.js";
 import type { ReviewerSpec } from "../reviewers.js";
 import {
   candidateLocation,
@@ -365,6 +365,7 @@ export function renderReceipt(report: Report, opts: { html: string; md: string; 
       ? c.red(c.bold(verdict))
       : c.green(c.bold(verdict));
   const block1: string[] = [coloredVerdict];
+  if (report.switched) block1.push(display(switchedLine(report.switched, complete ? "complete" : "incomplete")));
   if (report.reviewed_by && record === undefined) block1.push(display(report.reviewed_by));
   block1.push(display(`Change ${report.change_id.slice(0, 12)} against ${report.base.ref}, ${plural(files, "file", "files")}, +${additions} -${deletions}`));
   if (!report.seats) for (const line of keyedReceiptLines(report)) block1.push(display(line));
@@ -622,6 +623,7 @@ function renderMarkdownReview(report: Report, specs?: readonly ReviewerSpec[]): 
 
   const title = complete ? verdictLine(report) : `Review incomplete: ${cause.cause}`;
   out.push(`# ${title}`, "");
+  if (report.switched) out.push(markdownText(switchedLine(report.switched, complete ? "complete" : "incomplete", specs)), "");
   out.push(`Change ${mdCode(report.change_id.slice(0, 12))} against ${mdCode(report.base.ref)}, ${plural(files, "file", "files")}, +${additions} -${deletions}`, "");
 
   if (hasSummary(report)) {
@@ -854,6 +856,7 @@ function renderTerminalReview(report: Report, opts: { color?: boolean; specs?: r
 
   const title = complete ? verdictLine(report) : `Review incomplete: ${cause.cause}`;
   out.push(!complete ? c.yellow(c.bold(title)) : report.verdict === "blocked" ? c.red(c.bold(title)) : c.green(c.bold(title)));
+  if (report.switched) out.push(display(switchedLine(report.switched, complete ? "complete" : "incomplete", opts.specs)));
   out.push(display(`Change ${report.change_id.slice(0, 12)} against ${report.base.ref}, ${plural(files, "file", "files")}, +${additions} -${deletions}`));
   if (hasSummary(report)) out.push(display(`Summary: ${report.summary}`));
   if (report.seats) {
