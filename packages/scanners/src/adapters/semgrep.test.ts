@@ -284,4 +284,67 @@ describe("runSemgrep environment and rule-download failure diagnosis", () => {
     expect(seenEnv.SSL_CERT_FILE).toBe(caFile);
     expect(seenEnv.REQUESTS_CA_BUNDLE).toBe(caFile);
   });
+
+  it("records packs from a cut output-overflow run and clears rulesKnown when cut-run packs cannot be told apart (item 4)", async () => {
+    const repo = tempDir("oq-sg-overflow-repo-");
+    writeFileSync(path.join(repo, "a.js"), "const a = 1;\n");
+    writeFileSync(path.join(repo, "b.js"), "const b = 2;\n");
+
+    const packA = (i: number) => JSON.stringify({ rules: [{ id: `pack-a-${i}` }] });
+    const packB = (i: number) => JSON.stringify({ rules: [{ id: `pack-b-${i}` }] });
+
+    // First call (2 files): writes distinct version-A packs, then overflows 8 MB stdout.
+    // Split retries (1 file each): write distinct version-B packs and succeed.
+    const toolBoth = standIn([
+      "const fs = require('node:fs');",
+      "const path = require('node:path');",
+      "const sep = process.argv.indexOf('--');",
+      "const files = sep === -1 ? [] : process.argv.slice(sep + 1);",
+      "const isCut = files.length > 1;",
+      "const tag = isCut ? 'a' : 'b';",
+      "const baseTime = isCut ? 1700000000 : 1700000100 + files[0].charCodeAt(0) * 10;",
+      "for (let i = 0; i < 3; i++) {",
+      "  const f = path.join(process.env.TMPDIR, `semgrep-${tag}-${files[0]}-${i}.rules`);",
+      "  fs.writeFileSync(f, JSON.stringify({ rules: [{ id: `pack-${tag}-${i}` }] }));",
+      "  fs.utimesSync(f, baseTime + i, baseTime + i);",
+      "}",
+      "if (isCut) {",
+      "  process.stdout.write('x'.repeat(9 * 1024 * 1024), () => process.exit(0));",
+      "  return;",
+      "}",
+      "process.stdout.write(JSON.stringify({ results: [] }));",
+    ].join("\n"));
+
+    const resBoth = await runSemgrep({ repoDir: repo, changedPaths: ["a.js", "b.js"], tool: toolBoth, scratch: makeScratch() });
+    expect(resBoth.error).toBeNull();
+    expect(resBoth.rules).toBeDefined();
+    const hashes = new Set((resBoth.rules ?? []).map((r) => r.sha256));
+    expect(hashes.has(rulePackHash(packA(0))!)).toBe(true);
+    expect(hashes.has(rulePackHash(packB(0))!)).toBe(true);
+
+    // Cut run writes only 2 packs (cannot be told apart) before overflowing -> rulesKnown must become false.
+    const toolUnknown = standIn([
+      "const fs = require('node:fs');",
+      "const path = require('node:path');",
+      "const sep = process.argv.indexOf('--');",
+      "const files = sep === -1 ? [] : process.argv.slice(sep + 1);",
+      "const isCut = files.length > 1;",
+      "const count = isCut ? 2 : 3;",
+      "const baseTime = isCut ? 1700000000 : 1700000100 + files[0].charCodeAt(0) * 10;",
+      "for (let i = 0; i < count; i++) {",
+      "  const f = path.join(process.env.TMPDIR, `semgrep-u-${files[0]}-${i}.rules`);",
+      "  fs.writeFileSync(f, JSON.stringify({ rules: [{ id: `pack-u-${i}` }] }));",
+      "  fs.utimesSync(f, baseTime + i, baseTime + i);",
+      "}",
+      "if (isCut) {",
+      "  process.stdout.write('x'.repeat(9 * 1024 * 1024), () => process.exit(0));",
+      "  return;",
+      "}",
+      "process.stdout.write(JSON.stringify({ results: [] }));",
+    ].join("\n"));
+
+    const resUnknown = await runSemgrep({ repoDir: repo, changedPaths: ["a.js", "b.js"], tool: toolUnknown, scratch: makeScratch() });
+    expect(resUnknown.error).toBeNull();
+    expect(resUnknown.rules).toBeUndefined();
+  });
 });

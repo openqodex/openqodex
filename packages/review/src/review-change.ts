@@ -1164,8 +1164,10 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
     // each matched secret and each line of a multi-line one).
     const redact = (text: string): string => redactSecrets(text, p.secrets);
     const chosenSwitched = chosen !== null && "switched" in chosen && chosen.switched !== undefined ? redactStored(chosen.switched, p.secrets) : undefined;
-    if (chosenSwitched !== undefined) warn(redact(switchedLine(chosenSwitched, "starting")));
     const redaction = redactSnapshot(prep.snapshot.tree, p.secrets);
+    if (chosenSwitched !== undefined && redaction.named === 0 && !stopped && deps.now() < deadline) {
+      warn(redact(switchedLine(chosenSwitched, "starting")));
+    }
     if (redaction.redacted > 0) say(`Redacted secrets in ${redaction.redacted} ${redaction.redacted === 1 ? "file" : "files"} of the snapshot`);
     const instructions = await loadInstructions();
     // The author's stated intent, quoted first among the context items. An
@@ -1648,7 +1650,7 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
           ? modelCoverage({ change, briefSent: true, obligations: stagedRun.obligations, briefCarried: stagedRun.briefCarried, digestCarried: stagedRun.digestCarried, toolLog: coverageModelLog.map(modelToolEntry), delivered: stagedRun.delivered, lineCount })
           : readCoverage({ change, obligations: stagedRun.obligations, briefCarried: stagedRun.briefCarried, digestCarried: stagedRun.digestCarried, trace: coverageTrace, lineCount, delivered: stagedRun.delivered });
         const notes = [...(stagedRun.report.notes ?? []), ...(ctx.runNotes ? runNotes() : [])];
-        const switched = ctx.switched && stagedRun.sessions.length > 0 ? redactStored(ctx.switched, p.secrets) : undefined;
+        const switched = ctx.switched && (stagedRun.sessions.length > 0 || stagedRun.missing.length === 0) ? redactStored(ctx.switched, p.secrets) : undefined;
         const report = redactStored({ ...stagedRun.report, impact, ...(notes.length ? { notes } : {}), ...(switched ? { switched } : {}), timings: clock.timings(), ...(mode.record ? { review_mode: mode.record } : {}), ...singleSent() }, p.secrets);
         const stagedBreached = breached || stagedRun.causes.some((c) => c.cause === "boundary_breach");
         const primaryCrossed = stagedBreached ||

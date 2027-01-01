@@ -233,11 +233,16 @@ export function switchedLine(
   specs: readonly ReviewerSpec[] = REVIEWER_SPECS,
 ): string {
   const rawLabels = switched.from.map((e) => (e.tool !== undefined ? reviewerLabel(e.tool, specs) : e.provider));
-  const counts = new Map<string, number>();
-  for (const l of rawLabels) counts.set(l, (counts.get(l) ?? 0) + 1);
-  const labels = switched.from.map((e, i) => {
+  const withModel = switched.from.map((e, i) => {
     const base = rawLabels[i]!;
-    return (counts.get(base) ?? 0) > 1 && e.model !== undefined ? `${base} (${e.model})` : base;
+    return rawLabels.filter((l) => l === base).length > 1 && e.model !== undefined ? `${base} (${e.model})` : base;
+  });
+  const labels = switched.from.map((e, i) => {
+    const cur = withModel[i]!;
+    if (withModel.filter((l) => l === cur).length <= 1 || e.effort === undefined) return cur;
+    const base = rawLabels[i]!;
+    const detail = [e.model, `effort ${e.effort}`].filter((x): x is string => x !== undefined).join(", ");
+    return `${base} (${detail})`;
   });
   const assigned = labels.length <= 1 ? (labels[0] ?? "Another reviewer") : `${labels.slice(0, -1).join(", ")} and ${labels[labels.length - 1]}`;
   const plural = labels.length > 1;

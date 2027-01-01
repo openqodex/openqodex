@@ -113,6 +113,26 @@ describe("switchedLine (2)", () => {
     expect(switchedLine(multi, "complete")).toBe(
       "Codex and Antigravity were assigned to review this project, but they are unavailable here. Claude Code reviewed the change instead. Reason: codex: missing; antigravity: macOS only.",
     );
+
+    const sameModelEffort: SwitchedReviewer = {
+      from: [
+        { tool: "codex", model: "gpt-5.5", effort: "high" },
+        { tool: "codex", model: "gpt-5.5", effort: "low" },
+      ],
+      to: "claude",
+      reasons: ["codex: missing"],
+    };
+    expect(switchedLine(sameModelEffort, "complete")).toContain("Codex (gpt-5.5, effort high) and Codex (gpt-5.5, effort low) were assigned");
+
+    const sameToolEffort: SwitchedReviewer = {
+      from: [
+        { tool: "codex", effort: "high" },
+        { tool: "codex", effort: "low" },
+      ],
+      to: "claude",
+      reasons: ["codex: missing"],
+    };
+    expect(switchedLine(sameToolEffort, "complete")).toContain("Codex (effort high) and Codex (effort low) were assigned");
   });
 });
 

@@ -274,7 +274,7 @@ function keyedSeat(name: string, model: string, repoRoot: string): ReturnType<No
 // reviewer can start: the same scope, folder, config and network limits,
 // through the launcher, the pinned npx form, or a local build's own node and
 // entry file (directRunner).
-function fallbackCommand(o: ReviewOptions): string {
+function fallbackCommand(o: ReviewOptions, repoRoot: string): string {
   const runner = launcherStarted() ? launcherRunner(launcherPath(openqodexHomeDir())) : directRunner();
   const base = o.base ?? o.scope.base;
   // review --agent refuses --committed; omit it here and note that it also
@@ -285,7 +285,7 @@ function fallbackCommand(o: ReviewOptions): string {
   const f = o.flags;
   const kept = [
     ...(f.cwd !== process.cwd() ? ["--cwd", shQuote(f.cwd)] : []),
-    ...(f.config !== undefined ? ["--config", shQuote(resolve(f.config))] : []),
+    ...(f.config !== undefined ? ["--config", shQuote(resolve(repoRoot, f.config))] : []),
     ...(f.offline ? ["--offline"] : []),
     ...(f.noInstall ? ["--no-install"] : []),
   ];
@@ -1015,7 +1015,7 @@ export async function runReview(o: ReviewOptions): Promise<number> {
       writeLedger(undefined);
       const reasons = redactStored(result.reasons, secrets);
       const path = redact(join(dir, "unchecked-candidates.json"));
-      const fallback = redact(fallbackCommand(o));
+      const fallback = redact(fallbackCommand(o, repoRoot));
       const fallbackNote = o.scope.committed ? "It also covers your uncommitted edits." : undefined;
       const host = hostReviewer();
       const failedSet = new Set(result.failedTools ?? []);
@@ -1040,7 +1040,9 @@ export async function runReview(o: ReviewOptions): Promise<number> {
               seatSet === null &&
               !o.all &&
               o.target === undefined &&
-              !o.scope.committed;
+              !o.scope.committed &&
+              !o.scope.uncommitted &&
+              o.flags.config === undefined;
             const note = agentCountsForPush
               ? "That review does not count for the push check. The `review --agent` route below counts for the push check."
               : "That review does not count for the push check.";

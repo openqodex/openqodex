@@ -400,6 +400,71 @@ describe("T0: cloud auto-switch", () => {
       expect(result.report.switched).toBeUndefined();
     }
   });
+
+  it("keeps switched when a staged cloud review completes with all units exempt so checkPush allows the push (item 1)", async () => {
+    vi.stubEnv("CLAUDECODE", "1");
+    vi.stubEnv("CLAUDE_CODE_REMOTE", "true");
+    const repoDir = repo(
+      "version: 1\nscanners:\n  disable: [semgrep, gitleaks, osv-scanner]\nreview:\n  block_on_severity: major\n  reviewers:\n    - tool: codex\n      effort: medium\n",
+    );
+    // Commit blank lines, then delete only those blank lines so every staged unit is exempt.
+    writeFileSync(join(repoDir, "notes.txt"), "first line\n\n\nlast line\n");
+    git(repoDir, "add", "notes.txt");
+    git(repoDir, "commit", "-qm", "Blank lines");
+    writeFileSync(join(repoDir, "notes.txt"), "first line\nlast line\n");
+    const claude = fake("claude");
+    const codex = fake("codex", { available: false });
+    const { global } = parseFlags(["--cwd", repoDir, "--no-color", "--no-install"], {});
+    const code = await runReview({ flags: global, scope: {}, stages: "staged", noGraph: true, only: "sqllint", timeoutMs: 60_000, drivers: [claude, codex] });
+    expect(code, err).toBe(0);
+    expect(claude.starts).toBe(0);
+
+    const dir = latestRunDir(repoDir);
+    const json = JSON.parse(readFileSync(join(dir, "report.json"), "utf8")) as Report;
+    expect(json.switched?.to).toBe("claude");
+    const receipt = readHomeReceipt(home, repoDir, json.change_id);
+    expect(receipt?.switched?.to).toBe("claude");
+    const cfg = loadConfig(repoDir).config;
+    const push = checkPush({ currentChangeId: json.change_id, receipt, config: cfg });
+    expect(push.decision).toBe("abstain");
+    expect(push.reason).toBe("reviewed");
+    expect(push.message).toContain("Claude Code reviewed the change instead.");
+  });
+
+  it("does not print the starting switch line when a changed filename holds a secret (item 2)", async () => {
+    vi.stubEnv("CLAUDECODE", "1");
+    vi.stubEnv("CLAUDE_CODE_REMOTE", "true");
+    const fakeSecret = "ghp_1234567890abcdefghijklmnopqrstuvwxyz";
+    const toolchain = JSON.parse(readFileSync(join(process.cwd(), "packages", "scanners", "toolchain.json"), "utf8")) as { tools: { gitleaks: { version: string } } };
+    const glDir = join(home, "tools", "gitleaks", toolchain.tools.gitleaks.version);
+    mkdirSync(join(glDir, "bin"), { recursive: true });
+    writeFileSync(join(glDir, ".installed"), `${JSON.stringify({ version: toolchain.tools.gitleaks.version })}\n`);
+    const glBin = join(glDir, "bin", "gitleaks");
+    const secretFile = `${fakeSecret}.txt`;
+    writeFileSync(
+      glBin,
+      `#!${process.execPath}
+const fs = require("node:fs");
+const i = process.argv.indexOf("--report-path");
+if (i !== -1 && process.argv[i + 1]) {
+  fs.writeFileSync(process.argv[i + 1], JSON.stringify([{ File: ${JSON.stringify(secretFile)}, StartLine: 1, EndLine: 1, RuleID: "test-token", Description: "Test secret", Secret: ${JSON.stringify(fakeSecret)} }]));
+  process.exit(0);
+}
+process.exit(0);
+`,
+    );
+    chmodSync(glBin, 0o755);
+    const repoDir = repo("version: 1\nreview:\n  stages: false\n  reviewers:\n    - tool: codex\n      effort: medium\n");
+    writeFileSync(join(repoDir, secretFile), `token = "${fakeSecret}"\n`);
+    const codex = fake("codex", { available: false, missing: `codex missing near ${fakeSecret}` });
+    const claude = fake("claude");
+    const { global } = parseFlags(["--cwd", repoDir, "--no-color", "--no-install"], {});
+    const code = await runReview({ flags: global, scope: {}, noGraph: true, only: "gitleaks", timeoutMs: 60_000, drivers: [claude, codex] });
+    expect(code).toBe(2);
+    expect(claude.starts).toBe(0);
+    expect(err).not.toContain("is reviewing the change instead.");
+    expect(err).not.toContain(fakeSecret);
+  });
 });
 
 describe("T3: laptop offer, unavailable ordering, --committed fallback, login text, and init Next line", () => {
@@ -494,10 +559,13 @@ describe("T3: laptop offer, unavailable ordering, --committed fallback, login te
       });
       expect(code).toBe(2);
       const offerLine = err.split("\n").find((l) => l.includes("Claude Code is ready here")) ?? "";
+      const fallbackLine = err.split("\n").find((l) => l.includes("To review with the agent you are in instead")) ?? "";
       const realRepo = realpathSync(repoDir);
       expect(offerLine).toContain(`--config '${join(realRepo, "custom.yaml")}'`);
       expect(offerLine).toContain(`--instructions '${join(realRepo, "extra.md")}'`);
       expect(offerLine).not.toContain(otherCwd);
+      expect(fallbackLine).toContain(`--config '${join(realRepo, "custom.yaml")}'`);
+      expect(fallbackLine).not.toContain(otherCwd);
     } finally {
       process.chdir(prevCwd);
     }
@@ -533,6 +601,19 @@ describe("T3: laptop offer, unavailable ordering, --committed fallback, login te
     const { global: gSbs } = parseFlags(["--cwd", sbsRepo, "--no-color"], {});
     err = "";
     expect(await runReview({ flags: gSbs, scope: {}, noGraph: true, only: "sqllint", timeoutMs: 60_000, drivers: [claude, codex, fake("antigravity", { available: false })] })).toBe(2);
+    expect(err.split("\n").find((l) => l.includes("Claude Code is ready here"))).not.toContain("route below counts for the push check");
+
+    // --uncommitted: does not promise review --agent counts for the push check.
+    err = "";
+    expect(await runReview({ flags: gPlain, scope: { uncommitted: true }, noGraph: true, only: "sqllint", timeoutMs: 60_000, drivers })).toBe(2);
+    expect(err.split("\n").find((l) => l.includes("Claude Code is ready here"))).not.toContain("route below counts for the push check");
+
+    // --config: does not promise review --agent counts for the push check.
+    const altBlocking = join(tempDir("oq-alt-block-"), "cfg.yaml");
+    writeFileSync(altBlocking, CODEX_BLOCKING);
+    const { global: gCfg } = parseFlags(["--cwd", plainRepo, "--config", altBlocking, "--no-color"], {});
+    err = "";
+    expect(await runReview({ flags: gCfg, scope: {}, noGraph: true, only: "sqllint", timeoutMs: 60_000, drivers })).toBe(2);
     expect(err.split("\n").find((l) => l.includes("Claude Code is ready here"))).not.toContain("route below counts for the push check");
   });
 
