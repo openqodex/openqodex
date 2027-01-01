@@ -56,9 +56,25 @@
 //     again on every run.
 // 29. With installs off, a gem tool whose Ruby is gone fails to start
 //     instead of giving the plain not-installed reason.
+// 30. After a newer version of a scanner installs, old versions under
+//     tools/<scanner>/ that no kept runtime pins stay on disk (both
+//     github-release folders and uv/gem version symlinks with their .build-*
+//     directories) (issue 512).
+// 31. A version still pinned by an older kept runtime under runtime/<x.y.z>/
+//     (or the current runtime, including uv/gem lock-hash folders) is
+//     deleted when a newer version installs (issue 512).
+// 32. Non-version entries (.lock, .lock-*, .error, install.log, .staging-*,
+//     in-flight .build-*, folders without .installed, foreign symlinks) or
+//     another scanner's folder are deleted during pruning (issue 512).
+// 33. When a kept runtime under runtime/ cannot be read safely (missing or
+//     corrupt package.json or toolchain.json, missing locks/ for a registry
+//     tool, unknown install method, or symlinked runtime/), pruning deletes
+//     versions blindly instead of leaving them in place (issue 512).
+// 34. A symlinked tools/ or tools/<scanner>/ folder lets pruning delete
+//     outside the home, or a cleanup failure breaks publishVersion (issue 512).
 import { execFile, execFileSync, spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -69,7 +85,7 @@ import type { AddressInfo } from "node:net";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { run } from "../src/toolchain/fetch.js";
 import { isInstalled, publishVersion, readGemLock, readLock, takeOverStaleLock } from "../src/toolchain/install.js";
-import { lockedFolder, versionDir, type Recipe } from "../src/toolchain/table.js";
+import { currentPlatform, lockedFolder, versionDir, type Recipe } from "../src/toolchain/table.js";
 import { removeTempDirs, tempDir } from "../../../tests/temp-dirs.mjs";
 import { localRelease, type LocalRelease } from "./local-release.js";
 
@@ -510,6 +526,244 @@ describe("downloadVerified and extractArchive", () => {
     expect(out.code).not.toBe(0);
     expect(Date.now() - started).toBeLessThan(5000);
   }, 20_000);
+});
+
+describe("pruning old scanner versions after publish (issue 512)", () => {
+  const actionlint = table.tools.actionlint as Recipe;
+  const bandit = table.tools.bandit as Recipe;
+
+  function writeKeptRuntime(
+    home: string,
+    runtimeVersion: string,
+    opts: {
+      pkgName?: string | null;
+      toolchain?: unknown | null;
+      rawToolchain?: string;
+      locks?: Record<string, string> | null;
+    } = {},
+  ): string {
+    const rt = join(home, "runtime", runtimeVersion);
+    mkdirSync(rt, { recursive: true });
+    if (opts.pkgName !== null) {
+      writeFileSync(join(rt, "package.json"), JSON.stringify({ name: opts.pkgName ?? "openqodex", version: runtimeVersion }));
+    }
+    if (opts.rawToolchain !== undefined) {
+      writeFileSync(join(rt, "toolchain.json"), opts.rawToolchain);
+    } else if (opts.toolchain !== null) {
+      writeFileSync(join(rt, "toolchain.json"), JSON.stringify(opts.toolchain ?? { schema: 1, tools: {} }));
+    }
+    if (opts.locks !== undefined && opts.locks !== null) {
+      const locksDir = join(rt, "locks");
+      mkdirSync(locksDir, { recursive: true });
+      for (const [name, body] of Object.entries(opts.locks)) {
+        writeFileSync(join(locksDir, name), body);
+      }
+    }
+    return rt;
+  }
+
+  function releaseRecipe(version: string) {
+    return { method: "github-release", version, binary: "actionlint" };
+  }
+
+  function linkedInstall(dir: string, folderName: string, buildName: string, binary: string): { link: string; target: string } {
+    const target = join(dir, buildName);
+    mkdirSync(join(target, "bin"), { recursive: true });
+    writeFileSync(join(target, "bin", binary), "stub\n", { mode: 0o755 });
+    writeFileSync(join(target, ".installed"), "{}\n");
+    const link = join(dir, folderName);
+    symlinkSync(buildName, link);
+    return { link, target };
+  }
+
+  it("removes unpinned old versions and keeps versions pinned by kept runtimes end to end (30, 31)", async () => {
+    const home = freshHome();
+    const dir = join(home, "tools", "actionlint");
+    builtVersion(join(dir, "1.4.0"), "unpinned");
+    builtVersion(join(dir, "1.5.0"), "baked");
+    builtVersion(join(dir, "1.6.0"), "previous");
+    writeKeptRuntime(home, "0.28.0", { toolchain: { schema: 1, tools: { actionlint: releaseRecipe("1.5.0") } } });
+    writeKeptRuntime(home, "0.29.0", { toolchain: { schema: 1, tools: { actionlint: releaseRecipe("1.6.0") } } });
+    writeKeptRuntime(home, "0.30.0", { toolchain: { schema: 1, tools: { actionlint: releaseRecipe(actionlintVersion) } } });
+
+    const r = await local.createToolResolver({ allowInstall: true, installBudgetMs: null })("actionlint");
+    expect(r).toMatchObject({ ok: true });
+    expect(existsSync(join(dir, "1.4.0"))).toBe(false);
+    expect(existsSync(join(dir, "1.5.0"))).toBe(true);
+    expect(existsSync(join(dir, "1.6.0"))).toBe(true);
+    expect(existsSync(join(dir, actionlintVersion))).toBe(true);
+  }, 60_000);
+
+  it("removes old unpinned versions when no runtime folder exists (30)", () => {
+    const home = freshHome();
+    const dir = join(home, "tools", "actionlint");
+    builtVersion(join(dir, "1.5.0"), "old");
+    builtVersion(join(dir, "1.6.0"), "older");
+    writeFileSync(join(dir, ".lock"), `${process.pid} mytoken\n`);
+    const built = builtVersion(join(dir, ".staging-new", "version"), "new");
+
+    expect(publishVersion(join(home, "tools"), "actionlint", actionlint, built, "mytoken", "move")).toBe("published");
+    expect(existsSync(join(dir, "1.5.0"))).toBe(false);
+    expect(existsSync(join(dir, "1.6.0"))).toBe(false);
+    expect(existsSync(join(dir, actionlintVersion))).toBe(true);
+  });
+
+  it("prunes unpinned uv/gem symlinks and their .build-* directories while keeping pinned lock-hash installs (30, 31)", () => {
+    const home = freshHome();
+    const root = join(home, "tools");
+    const dir = join(root, "bandit");
+    mkdirSync(dir, { recursive: true });
+    const platform = currentPlatform();
+    expect(platform).not.toBeNull();
+
+    const prevLock = "bandit==1.9.4 --hash=sha256:aa\n";
+    const prevFolder = lockedFolder("1.9.4", prevLock);
+    const oldFolder = lockedFolder("1.8.0", "bandit==1.8.0 --hash=sha256:00\n");
+    const sharedOldLink = join(dir, lockedFolder("1.7.0", "bandit==1.7.0 --hash=sha256:11\n"));
+
+    const oldInstall = linkedInstall(dir, oldFolder, ".build-1.8.0-old", "bandit");
+    const prevInstall = linkedInstall(dir, prevFolder, ".build-1.9.4-prev", "bandit");
+    // An unpinned symlink sharing the same .build-* target as a kept symlink must not delete the shared target.
+    symlinkSync(".build-1.9.4-prev", sharedOldLink);
+
+    writeKeptRuntime(home, "0.29.0", {
+      toolchain: { schema: 1, tools: { bandit: { method: "uv", version: "1.9.4", binary: "bandit" } } },
+      locks: { [`bandit-${platform}.txt`]: prevLock },
+    });
+
+    writeFileSync(join(dir, ".lock"), `${process.pid} mytoken\n`);
+    const built = join(dir, ".build-1.9.4-new");
+    mkdirSync(join(built, "bin"), { recursive: true });
+    writeFileSync(join(built, "bin", "bandit"), "new\n", { mode: 0o755 });
+    writeFileSync(join(built, ".installed"), "{}\n");
+
+    expect(publishVersion(root, "bandit", bandit, built, "mytoken", "link")).toBe("published");
+    expect(lstatSync(oldInstall.link, { throwIfNoEntry: false })).toBeUndefined();
+    expect(existsSync(oldInstall.target)).toBe(false);
+    expect(lstatSync(sharedOldLink, { throwIfNoEntry: false })).toBeUndefined();
+    expect(lstatSync(prevInstall.link, { throwIfNoEntry: false })?.isSymbolicLink()).toBe(true);
+    expect(existsSync(prevInstall.target)).toBe(true);
+    expect(existsSync(versionDir(root, "bandit", bandit))).toBe(true);
+    expect(existsSync(built)).toBe(true);
+  });
+
+  it("never deletes non-version entries, in-flight builds, foreign links or other scanners (32)", () => {
+    const home = freshHome();
+    const root = join(home, "tools");
+    const dir = join(root, "actionlint");
+    const otherScanner = join(root, "gitleaks", "8.0.0");
+    const outside = tempDir("oq-outside-link-");
+    writeFileSync(join(outside, "keep.txt"), "safe\n");
+
+    builtVersion(join(dir, "1.5.0"), "old");
+    builtVersion(otherScanner, "other");
+    writeFileSync(join(dir, ".lock"), `${process.pid} mytoken\n`);
+    writeFileSync(join(dir, ".lock-deadbeef"), "1234 deadbeef\n");
+    writeFileSync(join(dir, ".error"), "{\"status\":\"failed\",\"reason\":\"old\"}\n");
+    writeFileSync(join(dir, "install.log"), "installed\n");
+    mkdirSync(join(dir, ".staging-inflight"), { recursive: true });
+    mkdirSync(join(dir, ".build-1.7.7-inflight"), { recursive: true });
+    mkdirSync(join(dir, "9.9.9"), { recursive: true }); // no .installed marker
+    mkdirSync(join(dir, "notes"), { recursive: true });
+    symlinkSync(outside, join(dir, "1.2.3"));
+
+    const built = builtVersion(join(dir, ".staging-mine", "version"), "new");
+    expect(publishVersion(root, "actionlint", actionlint, built, "mytoken", "move")).toBe("published");
+
+    expect(existsSync(join(dir, "1.5.0"))).toBe(false);
+    expect(existsSync(join(dir, actionlintVersion))).toBe(true);
+    expect(existsSync(join(dir, ".lock"))).toBe(true);
+    expect(existsSync(join(dir, ".lock-deadbeef"))).toBe(true);
+    expect(existsSync(join(dir, ".error"))).toBe(true);
+    expect(existsSync(join(dir, "install.log"))).toBe(true);
+    expect(existsSync(join(dir, ".staging-inflight"))).toBe(true);
+    expect(existsSync(join(dir, ".build-1.7.7-inflight"))).toBe(true);
+    expect(existsSync(join(dir, "9.9.9"))).toBe(true);
+    expect(existsSync(join(dir, "notes"))).toBe(true);
+    expect(lstatSync(join(dir, "1.2.3")).isSymbolicLink()).toBe(true);
+    expect(existsSync(join(outside, "keep.txt"))).toBe(true);
+    expect(existsSync(otherScanner)).toBe(true);
+  });
+
+  it("does not delete versions blindly when a kept runtime cannot be read safely (33)", () => {
+    const cases: [string, (home: string) => void, Recipe, string][] = [
+      ["missing toolchain.json", (home) => writeKeptRuntime(home, "0.29.0", { toolchain: null }), actionlint, "actionlint"],
+      ["corrupt toolchain.json", (home) => writeKeptRuntime(home, "0.29.0", { rawToolchain: "{not json" }), actionlint, "actionlint"],
+      ["missing package.json", (home) => writeKeptRuntime(home, "0.29.0", { pkgName: null }), actionlint, "actionlint"],
+      [
+        "unknown install method",
+        (home) => writeKeptRuntime(home, "0.29.0", { toolchain: { schema: 1, tools: { actionlint: { method: "future-method", version: "1.6.0", binary: "actionlint" } } } }),
+        actionlint,
+        "actionlint",
+      ],
+      [
+        "missing locks/ for a registry tool",
+        (home) => writeKeptRuntime(home, "0.29.0", { toolchain: { schema: 1, tools: { bandit: { method: "uv", version: "1.9.4", binary: "bandit" } } }, locks: null }),
+        bandit,
+        "bandit",
+      ],
+      [
+        "symlinked runtime/ folder",
+        (home) => {
+          const target = tempDir("oq-rt-target-");
+          symlinkSync(target, join(home, "runtime"));
+        },
+        actionlint,
+        "actionlint",
+      ],
+    ];
+
+    for (const [label, setup, recipe, tool] of cases) {
+      const home = freshHome();
+      const root = join(home, "tools");
+      const dir = join(root, tool);
+      mkdirSync(dir, { recursive: true });
+      setup(home);
+      const oldPath =
+        recipe.method === "github-release"
+          ? builtVersion(join(dir, "1.5.0"), "old")
+          : linkedInstall(dir, lockedFolder("1.8.0", "old\n"), ".build-1.8.0-old", recipe.binary).link;
+      writeFileSync(join(dir, ".lock"), `${process.pid} mytoken\n`);
+      const built = join(dir, recipe.method === "github-release" ? ".staging-new" : ".build-new");
+      mkdirSync(join(built, "bin"), { recursive: true });
+      writeFileSync(join(built, "bin", recipe.binary), "new\n", { mode: 0o755 });
+      writeFileSync(join(built, ".installed"), "{}\n");
+
+      expect(publishVersion(root, tool, recipe, built, "mytoken", recipe.method === "github-release" ? "move" : "link"), label).toBe("published");
+      expect(lstatSync(oldPath, { throwIfNoEntry: false }), label).toBeDefined();
+    }
+  });
+
+  it("ignores non-openqodex folders, in-flight runtime unpacks and runtimes without this tool (33)", () => {
+    const home = freshHome();
+    const root = join(home, "tools");
+    const dir = join(root, "actionlint");
+    builtVersion(join(dir, "1.5.0"), "old");
+    writeKeptRuntime(home, "0.28.0", { pkgName: "other-package", toolchain: null });
+    writeKeptRuntime(home, "0.29.0", { toolchain: { schema: 1, tools: { gitleaks: { method: "github-release", version: "8.21.2", binary: "gitleaks" } } } });
+    mkdirSync(join(home, "runtime", "0.31.0.tmp-99999"), { recursive: true });
+
+    writeFileSync(join(dir, ".lock"), `${process.pid} mytoken\n`);
+    const built = builtVersion(join(dir, ".staging-new", "version"), "new");
+    expect(publishVersion(root, "actionlint", actionlint, built, "mytoken", "move")).toBe("published");
+    expect(existsSync(join(dir, "1.5.0"))).toBe(false);
+    expect(existsSync(join(dir, actionlintVersion))).toBe(true);
+  });
+
+  it("never deletes through a symlinked tools/<scanner> folder and never fails publishVersion on cleanup refusal (34)", () => {
+    const home = freshHome();
+    const outside = tempDir("oq-symlink-tool-");
+    builtVersion(join(outside, "1.5.0"), "outside-old");
+    mkdirSync(join(home, "tools"), { recursive: true });
+    symlinkSync(outside, join(home, "tools", "actionlint"));
+
+    const dir = join(home, "tools", "actionlint");
+    writeFileSync(join(dir, ".lock"), `${process.pid} mytoken\n`);
+    const built = builtVersion(join(dir, ".staging-new", "version"), "new");
+    expect(publishVersion(join(home, "tools"), "actionlint", actionlint, built, "mytoken", "move")).toBe("published");
+    expect(existsSync(join(outside, actionlintVersion))).toBe(true);
+    expect(existsSync(join(outside, "1.5.0"))).toBe(true);
+  });
 });
 
 // A finished version folder as a worker leaves it before publishing.
