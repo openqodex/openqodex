@@ -2,10 +2,11 @@
 "openqodex": patch
 ---
 
-Cloud coding sessions now work smoothly when a project lists another reviewer or runs behind custom certificates:
+OpenQodex now gives a review in a Claude Code cloud session when the project names a reviewer that is not there.
 
-- In a cloud coding session, when no reviewer on the project's list can start, `review` switches to the signed-in host agent. Every report format and the push check flag the switch right after the verdict.
-- On a laptop or under `review.side_by_side`, the project's list stays strict. When the host agent is ready outside the list, `review` offers a one-time `--reviewer` command with your flags intact.
-- Scanners and scanner downloads now trust valid certificate files from `SSL_CERT_FILE`, `NODE_EXTRA_CA_CERTS` and `REQUESTS_CA_BUNDLE` outside git work trees. Semgrep uses `SSL_CERT_FILE` for rule downloads and names `semgrep.dev` when silent failures leave rule packs missing.
-- The Claude Code reviewer now passes `CLAUDE_CODE_OAUTH_TOKEN` to Claude Code only and redacts Claude credentials from saved reviewer errors and traces.
-- Unavailable review output and `init` now name the right next command inside coding agents, drop `--committed` from `review --agent` with a note, and include device-auth login guidance.
+- In a Claude Code cloud session, when no reviewer on the project's list can start, a separate Claude Code reviews the change instead. The first line after the verdict says which reviewer was assigned and why it was unavailable. The push check counts the review and names the switch.
+- On your own machine the project's list stays strict. When the agent you are in could review, `review` prints a one-time command for it.
+- "Full review unavailable" now puts the command that works first when an agent runs it. It also names logins that need no browser on that machine. The `review --agent` command it prints no longer carries `--committed`, which that command refuses.
+- Scanners and their installers now trust the certificate files named by `SSL_CERT_FILE`, `NODE_EXTRA_CA_CERTS` and `REQUESTS_CA_BUNDLE`. A file inside a git repository is ignored. Before this, Semgrep could not install behind a proxy with its own certificate.
+- When Semgrep fails without its rules, the report names `semgrep.dev` as the host to allow.
+- The Claude Code reviewer accepts a login from `CLAUDE_CODE_OAUTH_TOKEN`. No scanner and no other reviewer gets that token.

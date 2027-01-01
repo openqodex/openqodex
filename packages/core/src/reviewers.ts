@@ -242,12 +242,12 @@ export function switchedLine(
   const assigned = labels.length <= 1 ? (labels[0] ?? "Another reviewer") : `${labels.slice(0, -1).join(", ")} and ${labels[labels.length - 1]}`;
   const plural = labels.length > 1;
   const why = switched.reasons.filter((r) => r.trim() !== "").join("; ");
-  const reasonPart = why !== "" ? ` (${why})` : "";
+  const reason = why !== "" ? ` Reason: ${why.replace(/\.$/, "")}.` : "";
   const toLabel = reviewerLabel(switched.to, specs);
-  const prefix = `${assigned} ${plural ? "were" : "was"} assigned to review this project, but ${plural ? "they are" : "it is"} unavailable here${reasonPart}.`;
-  if (state === "incomplete") return `${prefix} ${toLabel} was started instead, and its review is incomplete.`;
-  if (state === "starting") return `${prefix} ${toLabel} is reviewing the change instead.`;
-  return `${prefix} ${toLabel} reviewed the change instead.`;
+  const prefix = `${assigned} ${plural ? "were" : "was"} assigned to review this project, but ${plural ? "they are" : "it is"} unavailable here.`;
+  if (state === "incomplete") return `${prefix} ${toLabel} was started instead, and its review is incomplete.${reason}`;
+  if (state === "starting") return `${prefix} ${toLabel} is reviewing the change instead.${reason}`;
+  return `${prefix} ${toLabel} reviewed the change instead.${reason}`;
 }
 
 // The labels of the names the auto order tries, after the agent the

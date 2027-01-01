@@ -653,7 +653,7 @@ export function renderHtml(input: HtmlInput): string {
       : `<div class="next"><span class="next-label">${findings.length > 0 || notReviewed.length > 0 ? "No blocking finding. Push when you are ready:" : "Nothing to fix. Push when you are ready:"}</span>${cmdBox("git push")}</div>`;
 
   const switchedBanner = report.switched
-    ? `<p class="sub">${text(switchedLine(report.switched, complete ? "complete" : "incomplete", input.specs))}</p>\n`
+    ? `<p class="sub"><strong>${text(switchedLine(report.switched, complete ? "complete" : "incomplete", input.specs))}</strong></p>\n`
     : "";
   const hero = `<section class="hero">
 <p class="state tone-${tone}"><i></i>${esc(stateWord)}</p>

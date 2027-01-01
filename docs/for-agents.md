@@ -99,7 +99,7 @@ In project scope, the launcher may not exist on this machine. Then run `npx -y o
 
 A review can take minutes. OpenQodex stops the reviewer after 30 minutes for a change. With `--all`, it stops the reviewer after 2 hours. OpenQodex also stops a reviewer session with no output for 5 minutes and retries once when time remains. An agent's shell tool may stop a command sooner. So run the review in the background and wait until it exits.
 
-In a cloud coding session, when no entry on the project's own `review.reviewers` list can start before any entry runs, `review` switches automatically to the signed-in host agent. The report flags that switch on the first line after the verdict. Show that line as printed.
+In a Claude Code cloud session, no reviewer on the project's list may be able to start. A separate Claude Code then reviews the change instead. The first line after the verdict says so. Show that line as printed.
 
 To review a pull request, run `~/.openqodex/bin/openqodex review '#42'`. A GitHub pull request link or a branch name works too. A pull request link must name a git remote of this repository, on `github.com`. [GitHub Action](github-action.md) covers pull requests in CI. [Library](library.md) covers a Node server with your own model.
 
@@ -165,7 +165,7 @@ Write what a reviewer of this repository must know in `.openqodex/custom-instruc
 
 | OpenQodex prints | What you do |
 |---|---|
-| `Full review unavailable` | Tell the developer what is missing. If it offers a separate reviewer outside the project's list, ask the developer to run it; when nobody can answer, run it and say so. Prefer that separate reviewer over `review --agent`. Never ask for a login that cannot be done here. Otherwise follow the fallback command it prints. |
+| `Full review unavailable` | Tell the developer what is missing. If it offers a one-time review by a reviewer outside the project's list, ask the developer before you run it. When nobody can answer, run it and say so. Otherwise follow the `review --agent` command it prints. |
 | `Review incomplete` | Tell the developer what it says is missing. Never present the scanner findings as a review. |
 | a scanner `installing` | Tell the developer. The scanner joins the next run. |
 | a scanner `not installed` or `needs Ruby`, `needs Go`, `needs Cargo` | Tell the developer the reason. OpenQodex does not install Ruby, Go or Cargo. |
