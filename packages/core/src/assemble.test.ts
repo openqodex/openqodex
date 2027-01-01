@@ -57,6 +57,9 @@
 //     that leads it a finding.
 // 25. A copy lowers the severity that a worse one before it gave their lead.
 //     Or a milder note in the lead's place is shown in its stead.
+// 26. What the severity threshold hides is counted but not handed on for a
+//     merge with another reviewer's report, or it has a severity that is not
+//     its own, passes for a problem a reviewer raised, or prints a secret.
 import { describe, expect, it } from "vitest";
 import { makeLineSet } from "../../../tests/line-set.mjs";
 import { assembleStagedReport, type StagedAssemblyInput, type StagedCandidate } from "./assemble.js";
@@ -133,6 +136,7 @@ function assemble(candidates: StagedCandidate[], over: Over = {}) {
   const r = assembleStagedReport(input);
   if (!r.ok) throw new Error(JSON.stringify(r.errors));
   expect(contradictions({ ...r, rejected: input.dropped.length })).toEqual([]);
+  expect(r.hidden).toHaveLength(r.report.below_threshold);
   return r;
 }
 type Assembled = ReturnType<typeof assemble>;
@@ -775,6 +779,19 @@ describe("an answer the report cannot hold", () => {
   it("is not looked for in a candidate whose verdict no longer counts", () => {
     expect(placesOf(assemble([k(1, { problem: `The check ${dash} gone.` }, { unverified: "answer_rejected" })], { incomplete: true }))).toEqual({ k1: "not_verified answer_rejected" });
   });
+});
+
+it("hands on what the severity threshold hides, each at its own severity, and never in the report", () => {
+  const secret = ["hunter2", "known", "secret"].join("-");
+  const scanned = { reviewSeverity: "nitpick" as const, message: `Prints ${secret}.` };
+  const stuck = c(5, null, { unverified: "answer_rejected", isolated: true, raised: scanned });
+  const from = [k(1, { severity: "nitpick" }), k(2, like(1, note())), k(3, { severity: "info", problem: `It prints ${secret}.` }), k(4), stuck];
+  const scan = makeScan({ candidates: [{ id: "c5", token: "ruff:X5", source: "ruff", ruleId: "X5", filePath: "a.ts", lineStart: 50, lineEnd: 50, severity: "high", reference: null, ...scanned }], scanners: [], secretFingerprints: fingerprintSecrets([secret]) });
+  const r = assemble(from, { scan });
+  expect(r.hidden.map((f) => [f.title, f.severity, f.origin, f.candidate])).toEqual([["Problem 1", "nitpick", "agent", null], ["Problem 3", "info", "agent", null], ["X5", "nitpick", "scanner", "c5"]]);
+  expect(JSON.stringify(r.hidden)).not.toContain(secret);
+  expect(r.report.findings.map((f) => f.title)).toEqual(["Problem 4"]);
+  for (const text of ["Problem 1", "Problem 3", "X5"]) expect(JSON.stringify(r.report)).not.toContain(text);
 });
 
 it("changes nothing it is given", () => {

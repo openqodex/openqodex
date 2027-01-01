@@ -18,6 +18,8 @@
 //  7. A run with one --reviewer under the set counts at the push hooks,
 //     though the set never reviewed, or replaces the set's record (review
 //     findings 1, 6; third review findings 6, 7, 9).
+//  8. Two reviewers each hide a different finding below the threshold and
+//     the report counts one, or prints what it hides (issue 536).
 import { spawn, spawnSync } from "node:child_process";
 import type { ChildProcess } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
@@ -72,7 +74,7 @@ afterEach(() => {
 
 // A stand-in provider in its own process: the command runs with spawnSync,
 // which blocks this process's own event loop.
-async function stub(dir: string, opts: { plants?: (typeof SHARED)[]; always?: number } = {}): Promise<Stub> {
+async function stub(dir: string, opts: { plants?: (typeof SHARED & { severity?: string })[]; always?: number } = {}): Promise<Stub> {
   const folder = tempDir("oq-sbs-stub-");
   const log = join(folder, "requests.jsonl");
   writeFileSync(log, "");
@@ -233,5 +235,22 @@ describe("two reviewers side by side, through the command", () => {
     expect(one.stdout).not.toContain("Reviewers:");
     expect(one.stderr).toContain("this review is not recorded for the push hooks: it ran with other reviewer settings than the project's");
     expect(homeReceipt(home).reviewer_policy).toBe(policy);
+  });
+
+  it("8. each reviewer hides a different finding below the threshold: the report counts two and names neither", async () => {
+    const dir = repo(SET);
+    const a = await stub(dir, { plants: [{ ...SHARED, severity: "nitpick" }] });
+    const b = await stub(dir, { plants: [{ ...ALONE, severity: "nitpick" }] });
+    const r = review(dir, machine(a, b));
+    expect(r.status, r.stderr).toBe(0);
+    const run = latestReviewDir(dir);
+    const report = json<Report & { below_threshold: number }>(join(run, "report.json"));
+    expect(report.seats?.map((s) => s.status)).toEqual(["complete", "complete"]);
+    expect(report.findings).toEqual([]);
+    expect(report.below_threshold).toBe(2);
+    for (const text of [r.stdout, r.stderr, ...["report.json", "report.md", "report.html"].map((f) => readFileSync(join(run, f), "utf8"))]) {
+      expect(text).not.toContain(SHARED.title);
+      expect(text).not.toContain(ALONE.title);
+    }
   });
 });

@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import { assembleStagedReport, fileKind, findingRules, hunkFragmentLabel, isActionableVerdict, oldPathOf, redactSecrets, VERIFY_BATCH_SIZE, verifyPartDistance, hunksBlock, modelCoverage, leftSnapshot, readCoverage, requiredCandidates, severityRank, sourceOf, stagedDiffCache } from "@openqodex/core";
-import type { Candidate, Change, Config, FindAnswer, FindCandidate, FindPass, FindPrior, Hunk, HunkRef, ImpactSummary, InstructionFile, LedgerRecord, Report, ReviewerSessionRecord, ReviewerUsage, ReviewUnit, RunManifest, ScanResult, SelectedLens, SubmissionV2, TraceEntry, VerdictRecord, VerifyAnswer, VerifyBatch, VerifyCandidate, VerifyVerdict } from "@openqodex/core";
+import type { Candidate, Change, Config, FindAnswer, FindCandidate, FindPass, FindPrior, Hunk, HunkRef, ImpactSummary, InstructionFile, LedgerRecord, Report, ReportFinding, ReviewerSessionRecord, ReviewerUsage, ReviewUnit, RunManifest, ScanResult, SelectedLens, SubmissionV2, TraceEntry, VerdictRecord, VerifyAnswer, VerifyBatch, VerifyCandidate, VerifyVerdict } from "@openqodex/core";
 import { MAX_CORRECTIONS, converse, deliverRanges, parseAnswer } from "./conversation.js";
 import { SILENCE_TIMED_OUT, TIMED_OUT } from "./agents/driver.js";
 import type { Turn } from "./agents/driver.js";
@@ -417,6 +417,9 @@ export type StagedArgs = {
 };
 export type StagedResult = {
   report: Report;
+  // What `report.below_threshold` counts, for a merge with another reviewer's
+  // report. One with origin "scanner" is a hit no verifier could check.
+  hidden: ReportFinding[];
   submission: SubmissionV2;
   sessions: StagedSessionRecord[];
   trace: TraceEntry[];
@@ -2194,7 +2197,7 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
     if (breach !== null) { missing.unshift(breach); causes.unshift({ cause: "boundary_breach" }); }
     const trace = runs.flatMap((r) => r.talk.trace.map((t) => ({ ...t, session: r.role })));
     const sessions = runs.map(recordOf);
-    return { report: built.report, submission: built.submission, sessions, trace, usage: { calls, totals: usageTotals(calls) }, rounds, verdicts: built.verdicts, ledger: ledger.record(), missing: [...new Set(missing)], causes, required: requiredCandidates(scan, config).length, disposed: requiredCandidates(scan, config).filter((c) => !unverified.has(c.id)).length, isolatedUnchecked: isolatedStuckScanners.size, obligations: hunks, briefCarried: sent.flatMap((r) => r.briefCarried), digestCarried: sent.flatMap((r) => r.digestCarried), delivered: sent.flatMap((r) => r.talk.carried.slice(0, Math.max(0, (r.session.sentRounds ?? r.talk.rounds) - 1)).flat()),
+    return { report: built.report, hidden: built.hidden, submission: built.submission, sessions, trace, usage: { calls, totals: usageTotals(calls) }, rounds, verdicts: built.verdicts, ledger: ledger.record(), missing: [...new Set(missing)], causes, required: requiredCandidates(scan, config).length, disposed: requiredCandidates(scan, config).filter((c) => !unverified.has(c.id)).length, isolatedUnchecked: isolatedStuckScanners.size, obligations: hunks, briefCarried: sent.flatMap((r) => r.briefCarried), digestCarried: sent.flatMap((r) => r.digestCarried), delivered: sent.flatMap((r) => r.talk.carried.slice(0, Math.max(0, (r.session.sentRounds ?? r.talk.rounds) - 1)).flat()),
       answered: findings.length > 0 || verified.length > 0,
       finishedUnits: [...finished],
       unverifiedFiles: [...new Set(allCandidates.filter((c) => unverified.has(c.id) && !isolatedStuckScanners.has(c.id)).flatMap((c) => [candidateFile(c), ...(c.kind === "finder" ? units.filter((u) => c.foundBy.some((role) => role.startsWith(`finder:${u.id}:`))).flatMap((u) => [...u.files, ...u.hunks.map((h) => h.path)]) : [])]))] };

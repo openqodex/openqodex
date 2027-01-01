@@ -364,8 +364,9 @@ review:
 
 - Any reviewer's finding counts. You do not need two reviewers to agree.
 - When two reviewers report the same defect, the report shows it once. It names both reviewers, and the higher severity wins.
+- `below_threshold` counts a finding that `review.severity_threshold` hides one time, however many reviewers found it. A finding one reviewer rates below the threshold and another lists is shown, not counted there.
 - The receipt adds a `Reviewers:` block: who finished, who did not, and why. Each finding ends with the names of the reviewers who found it, in square brackets.
-- The report says each reviewer's time and cost. `report.html` adds who found each finding, and the candidates one reviewer raised and another dropped.
+- The report says each reviewer's time and cost. `report.html` adds who found each finding, and the candidates one reviewer raised and another dropped, also when the raised finding is below `review.severity_threshold`.
 - One reviewer that fails, times out or cannot start never stops the others. Its findings are kept when it gave an answer, and the report says why it did not finish.
 - A reviewer that reads or runs anything outside the review copy makes the review incomplete, as with one reviewer.
 - When one reviewer blocks and another passes, the review is blocked.
