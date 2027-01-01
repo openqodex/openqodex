@@ -17,21 +17,20 @@ import { spawnSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { isRepoDocPath } from "./ci-scope.mjs";
 
 const BENCHMARK_TESTS = "benchmark/test";
 // Unit tests that read documentation files outside packages/.
-const DOC_TESTS = [
+export const DOC_TESTS = [
+  "benchmark/test/labels.test.mjs",
   "packages/cli/test/instruction-sections.test.ts",
+  "packages/cli/test/telemetry.test.ts",
   "packages/core/test/config-docs.test.ts",
   "packages/scanners/test/scanner-page-versions.test.ts",
   "tests/docs-index.test.ts",
 ];
 // A test file of one package naming another package's folder: ../../cli/.
 const UP_TWO = /\.\.\/\.\.\/([\w-]+)\//g;
-
-function isDocPath(p) {
-  return /^[^/]+\.md$/.test(p) || /^docs\/.+\.(md|mdx|txt)$/.test(p);
-}
 
 // The dependency map of the repository at root: for each package folder
 // name, `uses` (the package folders its code depends on) and `readBy` (the
@@ -71,7 +70,7 @@ export function select(paths, map) {
   const changed = new Set();
   const docs = [];
   for (const p of paths) {
-    if (isDocPath(p)) {
+    if (isRepoDocPath(p)) {
       docs.push(p);
       continue;
     }
