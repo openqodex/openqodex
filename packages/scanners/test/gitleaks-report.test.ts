@@ -89,19 +89,22 @@ describe("gitleaks's answer when it scanned nothing or cannot look at its report
 
   it("reports the total timeout budget rather than leftover time after staging (issue 684)", async () => {
     const repo = tempDir("oq-gitleaks-budget-repo-");
-    const existing = Array.from({ length: 40 }, (_, i) => {
+    const existing = Array.from({ length: 100 }, (_, i) => {
       const name = `f${i}.txt`;
       writeFileSync(join(repo, name), "clean\n");
       return name;
     });
+    const ran = join(tempDir("oq-gitleaks-budget-ran-"), "marker");
+    // 1500 ms rounds to 2s; once staging takes >= 1 ms, leftover time is <= 1499 ms and rounds to 1s.
     const result = await runGitleaks({
       repoDir: repo,
       changedPaths: existing,
-      tool: tool("exec sleep 10"),
+      tool: tool(`touch '${ran}'\nexec sleep 10`),
       scratch: scratchAt(tempDir("oq-gitleaks-budget-scratch-")),
-      timeoutMs: 1_000,
+      timeoutMs: 1_500,
     });
-    expect(result.error).toBe("gitleaks timed out after 1s");
+    expect(existsSync(ran)).toBe(true);
+    expect(result.error).toBe("gitleaks timed out after 2s");
     expect(result.secrets).toBeUndefined();
   });
 });
