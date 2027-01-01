@@ -521,6 +521,46 @@ describe("the review mode, without a reviewer", () => {
     }
   }, 60_000);
 
+  it("R9, R42. an empty or fully excluded change under review: required skips Claude Code install and reports review-status=skipped", () => {
+    // 1. Empty change (BASE_SHA === HEAD): must not install Claude Code and must pass review: required.
+    const { dir: emptyDir, git: emptyGit } = gitRepo();
+    const head = emptyGit("rev-parse", "HEAD");
+    const emptyCalls = callsFile();
+    const emptyRun = runStep(emptyDir, { OQ_CALLS: emptyCalls, EVENT_NAME: "pull_request", BASE_SHA: head, REVIEW: "required", ANTHROPIC_API_KEY: KEY, ...noClaude() });
+    expect(emptyRun.status).toBe(0);
+    expect(emptyRun.stdout).not.toContain("Installing Claude Code");
+    expect(outputOf(emptyRun.outputs, "review-status")).toBe("skipped");
+    expect(outputOf(emptyRun.outputs, "reviewed")).toBe("false");
+    expect(outputOf(emptyRun.outputs, "exit-code")).toBe("0");
+    expect(outputOf(emptyRun.outputs, "status")).toBe("passed");
+    expect(emptyRun.summary).toContain("nothing to review");
+    expect(failsJob(emptyRun.outputs, { review: "required" })).toBe(false);
+    expect(readFileSync(emptyCalls, "utf8")).not.toContain("key=set");
+    expect(emptyRun.stdout + emptyRun.stderr + emptyRun.outputs + emptyRun.summary).not.toContain(KEY);
+
+    // 2. All changed files excluded by base config: must not install Claude Code and must pass review: required.
+    const { dir: exclDir, base: exclBase } = pullRequest("review:\n  paths:\n    exclude:\n      - \"db/**\"\n", null);
+    const exclCalls = callsFile();
+    const exclRun = runStep(exclDir, { OQ_CALLS: exclCalls, EVENT_NAME: "pull_request", BASE_SHA: exclBase, REVIEW: "required", ANTHROPIC_API_KEY: KEY, ...noClaude() });
+    expect(exclRun.status).toBe(0);
+    expect(exclRun.stdout).not.toContain("Installing Claude Code");
+    expect(outputOf(exclRun.outputs, "review-status")).toBe("skipped");
+    expect(outputOf(exclRun.outputs, "reviewed")).toBe("false");
+    expect(outputOf(exclRun.outputs, "exit-code")).toBe("0");
+    expect(outputOf(exclRun.outputs, "status")).toBe("passed");
+    expect(exclRun.summary).toContain("nothing to review");
+    expect(failsJob(exclRun.outputs, { review: "required" })).toBe(false);
+    expect(readFileSync(exclCalls, "utf8")).not.toContain("key=set");
+    expect(exclRun.stdout + exclRun.stderr + exclRun.outputs + exclRun.summary).not.toContain(KEY);
+
+    // 3. Head config tries to exclude the changed file while config-from is base: must not skip.
+    const { dir: headExclDir, base: headExclBase } = pullRequest(null, "review:\n  paths:\n    exclude:\n      - \"db/**\"\n");
+    const headExclRun = runStep(headExclDir, { EVENT_NAME: "pull_request", BASE_SHA: headExclBase, REVIEW: "required", BLOCK_ON_SEVERITY: "info", ...noClaude() });
+    expect(outputOf(headExclRun.outputs, "review-status")).toBe("unavailable");
+    expect(outputOf(headExclRun.outputs, "exit-code")).toBe("1");
+    expect(failsJob(headExclRun.outputs, { review: "required" })).toBe(true);
+  }, 60_000);
+
   it("R36. the review step reads the reviewer list from the base commit, or from the pull request's head with config-from: head", () => {
     const { dir, base } = pullRequest("version: 1\nreview:\n  reviewers:\n    - tool: codex\n      model: gpt-x\n    - tool: claude\n", "version: 1\nreview:\n  reviewers:\n    - tool: claude\n");
     const pr = { ANTHROPIC_API_KEY: KEY, EVENT_NAME: "pull_request", BASE_SHA: base, ...noAgents() };
