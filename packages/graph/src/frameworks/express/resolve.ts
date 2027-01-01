@@ -674,7 +674,7 @@ function run(index: PluginIndex<ExpressFact>): Analysis {
         const writes = writesOf(target.file, lf.defaultExport, 0);
         if (cjs !== "competing" && cjs !== "replaced" && (!cjs || cjs.onModule) && writes.length > 0 && writes.every((w) => w.decl === "const")) {
           found = { file: target.file, at: 0, name: lf.defaultExport };
-        } else if (writes.some((w) => w.value.t === "str" || w.value.t === "dyn")) {
+        } else if (cjs !== "competing" && cjs !== "replaced" && writes.length > 0 && writes.every((w) => w.value.t === "str" || w.value.t === "dyn")) {
           found = { file: target.file, at: 0, name: lf.defaultExport, dynamic: true };
         }
       } else {
@@ -687,7 +687,7 @@ function run(index: PluginIndex<ExpressFact>): Analysis {
           const writes = writesOf(target.file, local, 0);
           const ok = cjs === null || (cjs !== "competing" && cjs !== "replaced" && cjs.onModule === true && writes.every((w) => w.decl === "const"));
           if (ok && writes.length > 0) found = { file: target.file, at: 0, name: local };
-          else if (writes.some((w) => w.value.t === "str" || w.value.t === "dyn")) found = { file: target.file, at: 0, name: local, dynamic: true };
+          else if (cjs !== "competing" && cjs !== "replaced" && writes.length > 0 && writes.every((w) => w.value.t === "str" || w.value.t === "dyn")) found = { file: target.file, at: 0, name: local, dynamic: true };
         }
       }
     }

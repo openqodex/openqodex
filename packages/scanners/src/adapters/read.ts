@@ -143,16 +143,18 @@ export function readRepoPrefixSync(realRepo: string, repoDir: string, rel: strin
   }
 }
 
-// Synchronous prefix + optional tail sample of a regular file inside `repoDir`
-// with no link anywhere on the way. When `size <= sampleBytes`, `tail` is null
-// and `prefix` holds the whole file; otherwise `tail` holds the final
-// `sampleBytes` bytes so heuristics never judge a large file from its header alone.
-export function readRepoSampleSync(
+// Streams up to `maxBytes` of a regular file inside `repoDir` (with no link
+// anywhere on the way) in fixed-size raw byte chunks. Returning `false` from
+// `onChunk` stops reading immediately. Returns `{ read, size }` when the file
+// was opened safely, or `null` if it could not be read or exceeded `maxBytes`.
+export function scanRepoFileChunksSync(
   realRepo: string,
   repoDir: string,
   rel: string,
-  sampleBytes: number,
-): { prefix: Buffer; tail: Buffer | null; size: number } | null {
+  maxBytes: number,
+  chunkSize: number,
+  onChunk: (chunk: Buffer) => boolean | void,
+): { read: number; size: number; stopped: boolean } | null {
   const normalized = path.normalize(rel);
   if (path.isAbsolute(normalized) || normalized === ".." || normalized.startsWith(`..${path.sep}`)) return null;
   if (!noLinkOnTheWay(repoDir, normalized)) return null;
@@ -163,14 +165,21 @@ export function readRepoSampleSync(
     if (!realpathSync(abs).startsWith(realRepo + path.sep)) return null;
     fd = openSync(abs, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
     const stat = fstatSync(fd);
-    if (!stat.isFile()) return null;
-    const prefixBuf = Buffer.alloc(Math.min(stat.size, sampleBytes));
-    const prefixRead = readSync(fd, prefixBuf, 0, prefixBuf.length, 0);
-    const prefix = prefixBuf.subarray(0, prefixRead);
-    if (stat.size <= sampleBytes) return { prefix, tail: null, size: stat.size };
-    const tailBuf = Buffer.alloc(sampleBytes);
-    const tailRead = readSync(fd, tailBuf, 0, tailBuf.length, stat.size - sampleBytes);
-    return { prefix, tail: tailBuf.subarray(0, tailRead), size: stat.size };
+    if (!stat.isFile() || stat.size > maxBytes) return null;
+    const buf = Buffer.allocUnsafe(Math.min(stat.size, chunkSize));
+    let offset = 0;
+    let stopped = false;
+    while (offset < stat.size) {
+      const want = Math.min(buf.length, stat.size - offset);
+      const n = readSync(fd, buf, 0, want, offset);
+      if (n <= 0) break;
+      offset += n;
+      if (onChunk(buf.subarray(0, n)) === false) {
+        stopped = true;
+        break;
+      }
+    }
+    return { read: offset, size: stat.size, stopped };
   } catch {
     return null;
   } finally {

@@ -19,6 +19,7 @@ import type { ToolStatus } from "@openqodex/core";
 import { checkScanners, choiceLine, downloadsFor, installTools, openqodexHome, repoInventory, selectScanners, toolchainHash, toolsDir, toolStatuses, trustState } from "@openqodex/scanners";
 import type { PreinstallResult, ScannerChoice } from "@openqodex/scanners";
 import { EXIT_OK, EXIT_TOOL_FAILED } from "../exit-codes.js";
+import { removeDiffs } from "../pipeline.js";
 import { parseFlags } from "../flags.js";
 import { progress } from "../pipeline.js";
 import type { ReviewerDriver } from "@openqodex/review";
@@ -350,7 +351,11 @@ export async function run(args: string[]): Promise<number> {
             exclude: loaded.config.exclude,
             defaultBase: loaded.config.defaultBase,
           });
-          change = { files: inspected.files.length };
+          try {
+            change = { files: inspected.files.length };
+          } finally {
+            removeDiffs(inspected);
+          }
         } catch {
           change = null;
         }

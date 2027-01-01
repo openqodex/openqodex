@@ -930,10 +930,10 @@ export async function runReview(o: ReviewOptions): Promise<number> {
       const r = seat.result;
       if (r.ended === "model-reviewed") return incompleteDetail({ evidence: r.evidence, calls: r.usage.calls, staged: r.causes }).retryable;
       if (r.ended === "reviewed") {
-        if (r.causes?.some((c) => !isRetryableCause(c.cause))) return false;
-        return seat.status === "incomplete" ? true : undefined;
+        if (r.causes?.some((c) => !isRetryableCause(c.cause)) || r.completion.coverage.unread.some((h) => Boolean(h.note))) return false;
+        return seat.status === "incomplete" || seat.status === "timed_out" || seat.status === "failed" ? true : undefined;
       }
-      return undefined;
+      return seat.status === "timed_out" || seat.status === "failed" ? true : undefined;
     };
     const incompleteSeats = result.seats.filter((s) => s.status !== "complete");
     const sideBySideRetryable =

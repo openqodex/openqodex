@@ -191,8 +191,22 @@ export function reader(root: Node): FactReader<ExpressFact> {
   let firstBroken = 0;
   let broken = 0;
   let namesModule = false;
-  // Each function scope's parent and declared names, by the line it starts on.
-  const scopes = new Map<number, { parent: number; names: Set<string>; all: boolean }>();
+  // Each function or block scope's parent and declared names, by the line it starts on.
+  const scopes = new Map<number, { parent: number; names: Set<string>; all: boolean; block?: true }>();
+  const fnScopeOf = (at: number): number => {
+    let cur = at;
+    while (cur !== 0 && scopes.get(cur)?.block) cur = scopes.get(cur)!.parent;
+    return cur;
+  };
+  const assignScopeOf = (at: number, name: string): number => {
+    let cur = at;
+    while (cur !== 0 && scopes.get(cur)?.block) {
+      const s = scopes.get(cur)!;
+      if (s.names.has(name) || s.all) return cur;
+      cur = s.parent;
+    }
+    return cur;
+  };
   const declare = (at: number, names: readonly string[]) => {
     if (at === 0) return; // the module: its own names are read from its declarations
     const s = scopes.get(at);
@@ -223,13 +237,13 @@ export function reader(root: Node): FactReader<ExpressFact> {
       if (id !== null) declare(scope, [id]);
     } else if (type === "catch_clause") {
       const own = node.startPosition.row + 1;
-      if (!scopes.has(own)) scopes.set(own, { parent: scope, names: new Set(), all: false });
+      if (!scopes.has(own)) scopes.set(own, { parent: scope, names: new Set(), all: false, block: true });
       const names: string[] = [];
       patternNames(node.childForFieldName("parameter"), names);
       declare(own, names);
     } else if (type === "for_in_statement") {
       const own = node.startPosition.row + 1;
-      if (!scopes.has(own)) scopes.set(own, { parent: scope, names: new Set(), all: false });
+      if (!scopes.has(own)) scopes.set(own, { parent: scope, names: new Set(), all: false, block: true });
       const isVar = node.children.some((c) => c.type === "var");
       const isLexical = node.children.some((c) => c.type === "let" || c.type === "const");
       const names: string[] = [];
@@ -237,12 +251,16 @@ export function reader(root: Node): FactReader<ExpressFact> {
       if (isLexical) {
         declare(own, names);
       } else if (isVar) {
-        declare(scope, names);
-        if (scope === 0) {
+        const fs = fnScopeOf(scope);
+        declare(fs, names);
+        if (fs === 0) {
           for (const name of names) out.push({ kind: "value", ...pos(node), name, value: { t: "other", ...pos(node) }, scope: 0, top: false, exported: false, decl: "var" });
         }
       } else {
-        for (const name of names) out.push({ kind: "value", ...pos(node), name, value: { t: "other", ...pos(node) }, scope, top: false, exported: false, decl: "assign" });
+        for (const name of names) {
+          const targetScope = assignScopeOf(scope, name);
+          out.push({ kind: "value", ...pos(node), name, value: { t: "other", ...pos(node) }, scope: targetScope, top: targetScope === 0, exported: false, decl: "assign" });
+        }
       }
     }
     switch (type) {
@@ -284,15 +302,16 @@ export function reader(root: Node): FactReader<ExpressFact> {
       case "variable_declarator": {
         const name = node.childForFieldName("name");
         const value = node.childForFieldName("value");
+        const holder = up(1);
+        const decl = holder?.type === "variable_declaration" ? "var" : holder?.childForFieldName("kind")?.text === "let" ? "let" : "const";
+        const targetScope = decl === "var" ? fnScopeOf(scope) : scope;
         const declared: string[] = [];
         patternNames(name, declared);
-        declare(scope, declared);
+        declare(targetScope, declared);
         const id = name?.type === "identifier" ? identifierName(name.text) : null;
         const required = name?.type === "object_pattern" && value?.type === "call_expression" && value.childForFieldName("function")?.text === "require";
         if ((id === null && !required) || !value || hasError(node)) return;
-        const holder = up(1);
-        const decl = holder?.type === "variable_declaration" ? "var" : holder?.childForFieldName("kind")?.text === "let" ? "let" : "const";
-        const top = scope === 0 && upType(2) !== "for_statement";
+        const top = targetScope === 0 && upType(2) !== "for_statement";
         if (id === null) {
           // `const { a, b: c } = require("./m")`: each name holds a member of what the call returns (which one is read from the import).
           const call = readExpr(value);
@@ -301,11 +320,11 @@ export function reader(root: Node): FactReader<ExpressFact> {
             const local = p.type === "pair_pattern" ? p.childForFieldName("value") : p;
             if (!key || !local || (p.type !== "pair_pattern" && p.type !== "shorthand_property_identifier_pattern") || local.type !== (p.type === "pair_pattern" ? "identifier" : "shorthand_property_identifier_pattern")) continue;
             const localName = identifierName(local.text);
-            if (localName !== null) out.push({ kind: "value", ...pos(node), name: localName, value: { t: "member", obj: call, prop: "", ...pos(node) }, scope, top, exported: exported(upType), decl });
+            if (localName !== null) out.push({ kind: "value", ...pos(node), name: localName, value: { t: "member", obj: call, prop: "", ...pos(node) }, scope: targetScope, top, exported: exported(upType), decl });
           }
           return;
         }
-        out.push({ kind: "value", ...pos(node), name: id, value: readArg(value), scope, top, exported: exported(upType), decl });
+        out.push({ kind: "value", ...pos(node), name: id, value: readArg(value), scope: targetScope, top, exported: exported(upType), decl });
         return;
       }
       case "assignment_expression":
@@ -330,7 +349,8 @@ export function reader(root: Node): FactReader<ExpressFact> {
         if (type === "augmented_assignment_expression") return;
         const path = namePath(left);
         if (path && path.length === 1) {
-          out.push({ kind: "value", ...pos(node), name: path[0] as string, value: readArg(right), scope, top: scope === 0, exported: false, decl: "assign" });
+          const targetScope = assignScopeOf(scope, path[0] as string);
+          out.push({ kind: "value", ...pos(node), name: path[0] as string, value: readArg(right), scope: targetScope, top: targetScope === 0, exported: false, decl: "assign" });
         }
         return;
       }
@@ -349,7 +369,7 @@ export function reader(root: Node): FactReader<ExpressFact> {
       case "function_declaration": {
         const name = node.childForFieldName("name");
         const id = name ? identifierName(name.text) : null;
-        if (id !== null && scope === 0) out.push({ kind: "function", ...pos(node), name: id, params: paramCount(node) });
+        if (id !== null && fnScopeOf(scope) === 0) out.push({ kind: "function", ...pos(node), name: id, params: paramCount(node) });
         return;
       }
     }

@@ -7,6 +7,8 @@ import { scannerConcurrency } from "@openqodex/core";
 import { scratchAt } from "../scratch.js";
 import { parseSemgrepJson, readRulePack, rulePackHash, runSemgrep } from "./semgrep.js";
 
+delete process.env.OPENQODEX_OFFLINE;
+
 // Tests under src/ are typechecked by packages/scanners/tsconfig.json and
 // cannot import tests/temp-dirs.mjs, so this file tracks and removes its own
 // temp folders in afterAll.
@@ -340,10 +342,17 @@ process.stdout.write(JSON.stringify({ results }));
       path.join(repo, "with-blob.js"),
       "const header = 'hello world';\n".repeat(60) + `const blob = "${"a".repeat(4500)}";\n` + "export function run(x) { return eval(x); }\n".repeat(50),
     );
-    // Normal 50 KB source file with one 13 KB inline string near the top must NOT be skipped
+    // Normal 12 KB source file with 20 ordinary code lines and one 10 KB string literal must NOT be skipped
+    fs.writeFileSync(
+      path.join(repo, "with-10kb-literal.js"),
+      Array.from({ length: 20 }, (_, i) => `const v${i} = req.query.k${i};`).join("\n") + `\nconst payload = "${"a".repeat(10_000)}";\n`,
+    );
+    // Normal 50 KB source file with long literals at BOTH ends and ordinary code in the middle must NOT be skipped
     fs.writeFileSync(
       path.join(repo, "large-with-top-blob.js"),
-      `const license = "MIT";\nconst svg = "${"x".repeat(13_000)}";\n` + "export function handle(req) {\n  return eval(req.body);\n}\n".repeat(600),
+      `const head = "${"x".repeat(17_000)}";\n` +
+        Array.from({ length: 20 }, (_, i) => `export function h${i}(req) { return eval(req.body.f${i}); }`).join("\n") +
+        `\nconst tail = "${"y".repeat(17_000)}";\n`,
     );
 
     const scratch = makeScratch();
@@ -353,7 +362,7 @@ process.stdout.write(JSON.stringify({ results }));
 
     const result = await runSemgrep({
       repoDir: repo,
-      changedPaths: ["app.js", "bundle.min.js", "vendor.js", "tiny.js", "config.env", "with-blob.js", "large-with-top-blob.js"],
+      changedPaths: ["app.js", "bundle.min.js", "vendor.js", "tiny.js", "config.env", "with-blob.js", "with-10kb-literal.js", "large-with-top-blob.js"],
       tool,
       scratch,
     });
@@ -362,7 +371,7 @@ process.stdout.write(JSON.stringify({ results }));
     const calls = readCalls(logFile);
     expect(calls).toHaveLength(1);
     expect(calls[0]!.argv).not.toContain("--exclude-minified-files");
-    expect(calls[0]!.files).toEqual(["app.js", "tiny.js", "config.env", "with-blob.js", "large-with-top-blob.js"]);
+    expect(calls[0]!.files).toEqual(["app.js", "tiny.js", "config.env", "with-blob.js", "with-10kb-literal.js", "large-with-top-blob.js"]);
 
     // When every target is minified, semgrep is not spawned and reports a skip reason.
     const onlyMin = await runSemgrep({ repoDir: repo, changedPaths: ["bundle.min.js", "vendor.js"], tool, scratch });

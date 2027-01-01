@@ -30,7 +30,7 @@ import { execTool, runInChunks, isOffline, scanBudgetMs, stderrTail, throwIfFail
 import { safeFileArgs } from "../safe-args.js";
 import type { Scratch } from "../scratch.js";
 import type { Adapter } from "./index.js";
-import { readRepoSampleSync } from "./read.js";
+import { scanRepoFileChunksSync } from "./read.js";
 
 const SEMGREP_TIMEOUT_MS = 60_000;
 const SEMGREP_PER_FILE_TIMEOUT_MS = 100;
@@ -54,14 +54,17 @@ const SEMGREP_OUTPUT_MAX_BYTES = 8 * 1024 * 1024;
 // Minified-file exclusion thresholds. Pinned Semgrep 1.94.0 (pysemgrep) does
 // not support --exclude-minified-files (it exits 2 with "No such option"), so
 // runSemgrep skips minified bundles before invoking Semgrep using a
-// language-agnostic prefix sample.
+// language-agnostic raw-byte scan of the full file (up to
+// SEMGREP_MAX_TARGET_BYTES), stopping early as soon as ordinary hand-written
+// code lines appear.
 const MINIFIED_MIN_BYTES = 4_096;
-const MINIFIED_SAMPLE_BYTES = 16_384;
+const MINIFIED_CHUNK_BYTES = 16_384;
 const MINIFIED_MAX_WS_RATIO = 0.07;
 const MINIFIED_AVG_LINE_BYTES = 500;
 const MINIFIED_DENSE_AVG_LINE_BYTES = 200;
-const MINIFIED_LONG_LINE_BYTES = 8_192;
-const MINIFIED_LONG_LINE_SHARE = 0.75;
+const MINIFIED_ORDINARY_LINE_MAX_BYTES = 200;
+const MINIFIED_MAX_ORDINARY_CODE_LINES = 10;
+const MINIFIED_MAX_HIGH_BYTE_RATIO = 0.25;
 
 const RULE_PACKS = ["p/default", "p/security-audit", "p/secrets"];
 
@@ -189,67 +192,117 @@ export async function runSemgrep(args: SemgrepRunArgs): Promise<AdapterResult> {
     return { findings, error: null, ...(rulesKnown ? { rules } : {}), ...(minifiedNote ? { note: minifiedNote } : {}) };
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
-    return { findings: completed, error: message, failed: true, ...(minifiedNote ? { note: minifiedNote } : {}) };
+    return { findings: completed, error: minifiedNote ? `${message}; ${minifiedNote}` : message, failed: true };
   } finally {
     await fs.rm(tmp, { recursive: true, force: true }).catch(() => undefined);
   }
 }
 
-// Language-agnostic minified content check on a sample buffer and total file
-// size. Files under MINIFIED_MIN_BYTES are never skipped (tiny files run in ms
-// and may hold compact configs or secrets). Dense multi-line files such as .env
-// with short lines stay scanned because whitespace ratio alone only skips when
-// lines are also long. Comparing maxLine against totalSize (never just the
-// prefix length) ensures one long string literal near the top of a larger
-// source file cannot skip the whole file.
-export function isMinifiedContent(sample: Buffer, totalSize: number = sample.length): boolean {
-  if (sample.length < MINIFIED_MIN_BYTES || totalSize < MINIFIED_MIN_BYTES) return false;
-  let whitespace = 0;
-  let newlines = 0;
-  let currentLine = 0;
-  let maxLine = 0;
-  for (let i = 0; i < sample.length; i++) {
-    const b = sample[i]!;
-    if (b === 0x0a) {
-      whitespace++;
-      newlines++;
-      if (currentLine > maxLine) maxLine = currentLine;
-      currentLine = 0;
-    } else {
-      if (b === 0x20 || b === 0x09 || b === 0x0d) whitespace++;
-      currentLine++;
+// Streaming language-agnostic minified-file detector over raw file bytes.
+// Rejects small files (< 4 KB), binary or predominantly non-ASCII data, and
+// any file containing more than MINIFIED_MAX_ORDINARY_CODE_LINES ordinary-length
+// non-comment lines (so a hand-written source file with one or more large
+// inline strings or data blobs is never skipped, even in the middle of a large
+// file). Comment banner lines (starting with //, /*, *, or #) are not counted
+// as ordinary code lines so a minified bundle with a license header is still
+// caught.
+function createMinifiedDetector(): { feed: (chunk: Buffer) => boolean; isMinified: () => boolean } {
+  let totalBytes = 0;
+  let highBytes = 0;
+  let hasNul = false;
+  let codeBytes = 0;
+  let codeWhitespace = 0;
+  let codeLines = 0;
+  let ordinaryCodeLines = 0;
+
+  // Per-line tracking across chunk boundaries.
+  let lineBytes = 0;
+  let lineWhitespace = 0;
+  let firstNonWs = -1;
+  let secondNonWs = -1;
+
+  const finishLine = (): boolean => {
+    if (lineBytes > 0 && firstNonWs !== -1) {
+      const isComment =
+        firstNonWs === 0x23 /* # */ ||
+        firstNonWs === 0x2a /* * */ ||
+        (firstNonWs === 0x2f /* / */ && (secondNonWs === 0x2f || secondNonWs === 0x2a));
+      if (!isComment) {
+        codeLines++;
+        codeBytes += lineBytes;
+        codeWhitespace += lineWhitespace;
+        if (lineBytes <= MINIFIED_ORDINARY_LINE_MAX_BYTES) {
+          ordinaryCodeLines++;
+          if (ordinaryCodeLines > MINIFIED_MAX_ORDINARY_CODE_LINES) return false;
+        }
+      }
     }
+    lineBytes = 0;
+    lineWhitespace = 0;
+    firstNonWs = -1;
+    secondNonWs = -1;
+    return true;
+  };
+
+  return {
+    feed(chunk: Buffer): boolean {
+      totalBytes += chunk.length;
+      for (let i = 0; i < chunk.length; i++) {
+        const b = chunk[i]!;
+        if (b === 0x00) {
+          hasNul = true;
+          return false;
+        }
+        if (b >= 0x80) highBytes++;
+        if (b === 0x0a) {
+          if (!finishLine()) return false;
+          continue;
+        }
+        lineBytes++;
+        if (b === 0x20 || b === 0x09 || b === 0x0d) {
+          lineWhitespace++;
+        } else if (firstNonWs === -1) {
+          firstNonWs = b;
+        } else if (secondNonWs === -1) {
+          secondNonWs = b;
+        }
+      }
+      return true;
+    },
+    isMinified(): boolean {
+      if (hasNul || totalBytes < MINIFIED_MIN_BYTES) return false;
+      if (!finishLine()) return false;
+      if (highBytes / totalBytes > MINIFIED_MAX_HIGH_BYTE_RATIO) return false;
+      if (codeBytes < MINIFIED_MIN_BYTES || codeLines === 0) return false;
+      if (ordinaryCodeLines > MINIFIED_MAX_ORDINARY_CODE_LINES) return false;
+      const avgCodeLineBytes = codeBytes / codeLines;
+      const wsRatio = codeWhitespace / codeBytes;
+      if (avgCodeLineBytes > MINIFIED_AVG_LINE_BYTES) return true;
+      if (wsRatio < MINIFIED_MAX_WS_RATIO && avgCodeLineBytes > MINIFIED_DENSE_AVG_LINE_BYTES) return true;
+      return false;
+    },
+  };
+}
+
+export function isMinifiedContent(sample: Buffer): boolean {
+  const detector = createMinifiedDetector();
+  if (!detector.feed(sample)) return false;
+  return detector.isMinified();
+}
+
+export function isMinifiedFile(realRepo: string, repoDir: string, rel: string): boolean {
+  const normalized = path.normalize(rel);
+  if (path.isAbsolute(normalized) || normalized === ".." || normalized.startsWith(`..${path.sep}`)) return false;
+  try {
+    const stat = lstatSync(path.join(repoDir, normalized));
+    if (!stat.isFile() || stat.size < MINIFIED_MIN_BYTES || stat.size > SEMGREP_MAX_TARGET_BYTES) return false;
+  } catch {
+    return false;
   }
-  if (currentLine > maxLine) maxLine = currentLine;
-  const wsRatio = whitespace / sample.length;
-  const avgLineBytes = sample.length / (newlines + 1);
-  if (avgLineBytes > MINIFIED_AVG_LINE_BYTES) return true;
-  if (wsRatio < MINIFIED_MAX_WS_RATIO && avgLineBytes > MINIFIED_DENSE_AVG_LINE_BYTES) return true;
-  if (maxLine >= MINIFIED_LONG_LINE_BYTES && maxLine >= totalSize * MINIFIED_LONG_LINE_SHARE) return true;
-  return false;
-}
-
-function trailingLineBytes(sample: Buffer): number {
-  const lastNl = sample.lastIndexOf(0x0a);
-  return lastNl === -1 ? sample.length : sample.length - lastNl - 1;
-}
-
-function isMinifiedSample(prefix: Buffer, tail: Buffer | null, totalSize: number): boolean {
-  if (totalSize < MINIFIED_MIN_BYTES) return false;
-  if (tail === null) return isMinifiedContent(prefix, totalSize);
-  // For files larger than MINIFIED_SAMPLE_BYTES, require the tail to look
-  // minified too, so a single large inline blob near the top of ordinary
-  // source code never causes the file to be skipped.
-  if (!isMinifiedContent(tail, totalSize)) return false;
-  return isMinifiedContent(prefix, totalSize) || trailingLineBytes(prefix) >= MINIFIED_LONG_LINE_BYTES;
-}
-
-export function isMinifiedText(text: string, totalSize?: number): boolean {
-  const buf = Buffer.from(text, "utf8");
-  const size = totalSize ?? buf.length;
-  if (size < MINIFIED_MIN_BYTES) return false;
-  if (buf.length <= MINIFIED_SAMPLE_BYTES) return isMinifiedSample(buf, null, size);
-  return isMinifiedSample(buf.subarray(0, MINIFIED_SAMPLE_BYTES), buf.subarray(buf.length - MINIFIED_SAMPLE_BYTES), size);
+  const detector = createMinifiedDetector();
+  const scanned = scanRepoFileChunksSync(realRepo, repoDir, rel, SEMGREP_MAX_TARGET_BYTES, MINIFIED_CHUNK_BYTES, (chunk) => detector.feed(chunk));
+  if (scanned === null || scanned.stopped) return false;
+  return detector.isMinified();
 }
 
 function filterMinifiedTargets(repoDir: string, targets: string[]): { kept: string[]; skippedMinified: number } {
@@ -262,27 +315,8 @@ function filterMinifiedTargets(repoDir: string, targets: string[]): { kept: stri
   const kept: string[] = [];
   let skippedMinified = 0;
   for (const rel of targets) {
-    const normalized = path.normalize(rel);
-    if (path.isAbsolute(normalized) || normalized === ".." || normalized.startsWith(`..${path.sep}`)) {
-      kept.push(rel);
-      continue;
-    }
-    try {
-      const stat = lstatSync(path.join(repoDir, normalized));
-      if (!stat.isFile() || stat.size < MINIFIED_MIN_BYTES) {
-        kept.push(rel);
-        continue;
-      }
-    } catch {
-      kept.push(rel);
-      continue;
-    }
-    const sample = readRepoSampleSync(realRepo, repoDir, rel, MINIFIED_SAMPLE_BYTES);
-    if (sample === null || !isMinifiedSample(sample.prefix, sample.tail, sample.size)) {
-      kept.push(rel);
-    } else {
-      skippedMinified++;
-    }
+    if (isMinifiedFile(realRepo, repoDir, rel)) skippedMinified++;
+    else kept.push(rel);
   }
   return { kept, skippedMinified };
 }
