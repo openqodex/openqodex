@@ -312,6 +312,25 @@ it("11. keeps two merged primary possible issues when a second finding overlaps 
   expect(result.possible.map((f) => [f.title, f.lineStart, f.lineEnd])).toEqual([[far.title, 1, 2]]);
 });
 
+it("11. does not drop a merged primary possible issue on a synthetic key collision in possibleAfterSecond", async () => {
+  const sql = { ...SUBTRACTION, file_path: "db/x.sql", confidence: 0.55, problem: "The function runs as its owner.", consequence: "Any caller gets admin rights.", fix: "Mark it SECURITY INVOKER." };
+  const first = { ...sql, line_number: 1, line_end: 2, title: "Short title", problem: "Short.", consequence: "Bad.", fix: "Fix." };
+  const second = { ...sql, line_number: 2, line_end: 2, title: "Longer merged title", problem: "The body returns 1 whatever the tables hold, so the hygiene check never reports a problem." };
+  // Primary merges first + second into (1..2, "Longer merged title").
+  // Second raises a finding at (1..2, "Longer merged title") alongside two
+  // findings on lines 1 and 2 so none merge and multiple counted findings
+  // overlap the merged possible issue.
+  const collide = { ...sql, line_number: 1, line_end: 2, confidence: 0.8, title: "Longer merged title" };
+  const line1 = { ...sql, line_number: 1, line_end: 1, confidence: 0.8, title: "Line 1 issue" };
+  const line2 = { ...sql, line_number: 2, line_end: 2, confidence: 0.8, title: "Line 2 issue" };
+  const { result } = await run({ findings: [collide, line1, line2] }, undefined, false, { findings: [SUBTRACTION, first, second] });
+  expect(result.possible.map((f) => [f.title, f.lineStart, f.lineEnd])).toEqual([["Longer merged title", 1, 2]]);
+  // Also when collide is already in primary (and matched by second so
+  // merged.alone is empty) and only possibleAfterSecond's key filter runs.
+  const shared = await run({ findings: [collide] }, undefined, false, { findings: [SUBTRACTION, collide, line1, line2, first, second] });
+  expect(shared.result.possible.map((f) => [f.title, f.lineStart, f.lineEnd])).toEqual([["Longer merged title", 1, 2]]);
+});
+
 it("11. keeps two primary possible issues that one broad second finding overlaps", () => {
   const finding = { origin: "agent" as const, severity: "minor" as const, category: "bug" as const, confidence: 0.9, file_path: "src/math.ts", line_number: 1, line_end: 10, title: SUBTRACTION.title, description: "d", suggested_change: null, source: null, candidate: null, notes: [] };
   const possible = [{ ...finding, line_number: 2, line_end: 2, title: "Overflow on large input", confidence: 0.6 }, { ...finding, line_number: 8, line_end: 8, title: "Off by one in the loop", confidence: 0.6 }];

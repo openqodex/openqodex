@@ -1,6 +1,7 @@
 // Failure cases: possible items lose text, affect verdicts or counts, bypass
 // severity filters, replace counted findings, or skip legacy change routing.
 import { expect, it } from "vitest";
+import { makeLineSet } from "../../../tests/line-set.mjs";
 import { checkSubmission, finalizeReview } from "./finalize.js";
 import { finding, makeChange, makeConfig, makeManifest, makeScan, makeSubmission } from "./test-fixtures.js";
 import type { Config } from "./types.js";
@@ -59,4 +60,28 @@ it("labels legacy outside-change possible items with their confidence floor", ()
   const report = run(1, [{ confidence: 0.55, file_path: "elsewhere.py" }]);
   expect(report.possible).toEqual([]);
   expect(report.outside_change).toEqual([expect.objectContaining({ confidence: 0.55, floor: 0.7, notes: ["the file is not in this change", "confidence under the floor, not counted"] })]);
+});
+it.each([1, 2])("version %i does not drop a merged possible issue on a synthetic key collision with one of multiple overlapping counted findings", (version) => {
+  const change = makeChange({ coverage: new Map([["app/search.py", makeLineSet([14, 15, 16])], ["app/settings.py", makeLineSet([1, 2, 3])]]) });
+  const args = { change, scan: makeScan({ candidates: [] }), manifest: makeManifest(change), config: makeConfig({ blockOnSeverity: "major" }) };
+  const base = { ...finding({ source: null, candidate: null, file_path: "app/search.py", category: "bug" }), problem: "The pool closes.", consequence: "put raises ShutDown.", fix: "Create a new pool." };
+  const entries = [
+    // Three counted findings: c1 overlaps c2 and c3 so none of them merge.
+    { ...base, confidence: 0.9, line_number: 14, line_end: 16, title: "Longer merged title" },
+    { ...base, confidence: 0.9, line_number: 14, line_end: 14, title: "Bug on line 14" },
+    { ...base, confidence: 0.9, line_number: 16, line_end: 16, title: "Bug on line 16" },
+    // Two possible issues whose merged span (14-16) and winning title collide
+    // with c1's key, even though neither part matches any counted key.
+    { ...base, confidence: 0.55, line_number: 14, line_end: 15, title: "Short title", description: "Short.", problem: "Short.", consequence: "Bad.", fix: "Fix." },
+    { ...base, confidence: 0.55, line_number: 15, line_end: 16, title: "Longer merged title", description: "A much longer description so this title wins the merge.", problem: "The pool closes before the second write finishes.", consequence: "Every caller hits ShutDown on the next request.", fix: "Create a fresh pool before writing." },
+  ];
+  const report = version === 1
+    ? finalizeReview({ ...args, submission: makeSubmission({ findings: entries, dropped: [] }) })
+    : (() => {
+        const checked = checkSubmission({ ...args, lineCount: () => 100, submission: { version: 2, change_id: change.id, summary: "Checked.", findings: entries, dropped: [] } });
+        if (!checked.ok) throw new Error(checked.errors.join("\n"));
+        return checked.report;
+      })();
+  expect(report.findings).toHaveLength(3);
+  expect(report.possible.map((f) => [f.title, f.line_number, f.line_end])).toEqual([["Longer merged title", 14, 16]]);
 });

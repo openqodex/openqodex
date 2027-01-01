@@ -672,7 +672,7 @@ function run(index: PluginIndex<ExpressFact>): Analysis {
       if (target.name === "default" && lf.defaultExport !== null) {
         const cjs = cjsEntry(target.file, "default");
         const writes = writesOf(target.file, lf.defaultExport, 0);
-        if (cjs !== "competing" && cjs !== "replaced" && writes.length > 0 && writes.every((w) => w.decl === "const")) {
+        if (cjs !== "competing" && cjs !== "replaced" && (!cjs || cjs.onModule) && writes.length > 0 && writes.every((w) => w.decl === "const")) {
           found = { file: target.file, at: 0, name: lf.defaultExport };
         }
       } else {
@@ -680,8 +680,11 @@ function run(index: PluginIndex<ExpressFact>): Analysis {
         const local = writesOf(target.file, target.name, 0).some((v) => v.exported)
           ? target.name
           : (lf.exportsLocal.find((x) => x.exported === target.name)?.local ?? null);
-        if (local !== null && writesOf(target.file, local, 0).length > 0) {
-          found = { file: target.file, at: 0, name: local };
+        if (local !== null) {
+          const cjs = cjsEntry(target.file, target.name);
+          const writes = writesOf(target.file, local, 0);
+          const ok = cjs === null || (cjs !== "competing" && cjs !== "replaced" && cjs.onModule === true && writes.every((w) => w.decl === "const"));
+          if (ok && writes.length > 0) found = { file: target.file, at: 0, name: local };
         }
       }
     }
