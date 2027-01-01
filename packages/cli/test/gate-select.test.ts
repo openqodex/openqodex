@@ -68,6 +68,33 @@ describe("the packages a change selects", () => {
     // benchmark/test imports packages/review/dist.
     expect(select(["packages/cli/src/bin.ts"], real)).toMatchObject({ all: false, filters: ["benchmark/test", "packages/cli", "packages/core", "packages/review"] });
   });
+
+  it("documentation-only changes outside packages/ run only the doc unit tests", () => {
+    for (const p of ["README.md", "AGENTS.md", "docs/cli.md", "docs/llms.txt"]) {
+      const r = select([p], map);
+      expect(r, p).toMatchObject({
+        all: false,
+        filters: [
+          "packages/cli/test/instruction-sections.test.ts",
+          "packages/core/test/config-docs.test.ts",
+          "packages/scanners/test/scanner-page-versions.test.ts",
+          "tests/docs-index.test.ts",
+        ],
+      });
+      expect(r.reason).toContain("documentation only");
+    }
+    expect(select(["AGENTS.md", "docs/config.md"], map).all).toBe(false);
+    expect(select(["packages/top/src/a.ts", "README.md"], map)).toMatchObject({
+      all: false,
+      filters: [
+        "packages/cli/test/instruction-sections.test.ts",
+        "packages/core/test/config-docs.test.ts",
+        "packages/scanners/test/scanner-page-versions.test.ts",
+        "packages/top",
+        "tests/docs-index.test.ts",
+      ],
+    });
+  });
 });
 
 describe("the changed paths of a checkout", () => {
