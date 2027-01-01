@@ -423,12 +423,12 @@ async function planAgents(s: Setup, record: InstallRecord, targets: Target[], mc
           if (stays) continue;
           if (s.flags.uninstall || s.flags.project) {
             const gi = planRuleGitignoreRemoval(t.path, s.repoRoot, record, s.guard);
-            if (gi) planned.push(gi);
+            if (gi) planned.push({ ...gi, agent });
             if (excludeFile !== null) {
               const ex = planUnexclude(excludeFile, excludeLine(s.repoRoot, t.path), s.repoRoot, record, s.guard);
-              if (ex) planned.push(ex);
+              if (ex) planned.push({ ...ex, agent });
             }
-          } else planned.push(planRuleGitignore(t.path, s.repoRoot, record, s.guard, excludeFile));
+          } else planned.push({ ...planRuleGitignore(t.path, s.repoRoot, record, s.guard, excludeFile), agent });
         }
       }
     } catch (error) {

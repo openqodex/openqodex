@@ -711,6 +711,65 @@ describe("init, files the developer owns or edited", () => {
     expect(readFileSync(pFile, "utf8")).toBe("team single-file rules\n");
   });
 
+  it("does not append duplicate ignore lines or create a .gitignore for a git-tracked rule", () => {
+    const s = sandbox();
+    lockTools(s);
+    expect(cli(s, ["init", "--yes", "--no-repo", "--agent", "cursor"]).status).toBe(0);
+    git(s.repo, "add", "-f", ".cursor/rules/openqodex.mdc");
+    git(s.repo, "commit", "-q", "-m", "track rule");
+    const ignore = join(s.repo, ".cursor/rules/.gitignore");
+    const r1 = cli(s, ["init", "--yes", "--no-repo", "--agent", "cursor"]);
+    expect(r1.status, r1.stderr).toBe(0);
+    expect(r1.stdout).toContain("Nothing to change");
+    expect(readFileSync(ignore, "utf8")).toBe("/.gitignore\n/openqodex.mdc\n");
+
+    unlinkSync(ignore);
+    const r2 = cli(s, ["init", "--yes", "--no-repo", "--agent", "cursor"]);
+    expect(r2.status, r2.stderr).toBe(0);
+    expect(existsSync(ignore)).toBe(false);
+  });
+
+  it("removes only the installer's lines from an edited generated rule .gitignore when switching to project scope", () => {
+    const s = sandbox();
+    expect(cli(s, ["init", "--yes", "--no-repo", "--agent", "cursor"]).status).toBe(0);
+    const ignore = join(s.repo, ".cursor/rules/.gitignore");
+    writeFileSync(ignore, `${readFileSync(ignore, "utf8")}my-local.mdc\n`);
+    expect(cli(s, ["init", "--yes", "--project", "--agent", "cursor"]).status).toBe(0);
+    expect(readFileSync(ignore, "utf8")).toBe("my-local.mdc\n");
+    const rec = readJson<{ files: { path: string }[] }>(join(s.oqHome, "install.json"));
+    expect(rec.files.some((f) => f.path === ignore)).toBe(false);
+    git(s.repo, "add", "-A");
+    expect(git(s.repo, "diff", "--cached", "--name-only").trim().split("\n")).toContain(".cursor/rules/openqodex.mdc");
+  });
+
+  it.skipIf(isRoot)("skips rule .gitignore and legacy exclude removal when that agent fails earlier during project-scope switch", () => {
+    const s = sandbox();
+    expect(cli(s, ["init", "--yes", "--no-repo", "--agent", "cursor"]).status).toBe(0);
+    const ignore = join(s.repo, ".cursor/rules/.gitignore");
+    const rulePath = join(s.repo, ".cursor/rules/openqodex.mdc");
+    const userRule = readFileSync(rulePath, "utf8");
+    const exclude = join(s.repo, ".git/info/exclude");
+    const legacyLine = "/.cursor/rules/openqodex.mdc";
+    writeFileSync(exclude, `${legacyLine}\n`);
+    const recPath = join(s.oqHome, "install.json");
+    const rec = readJson<{ excludes: { file: string; line: string; repo: string }[] }>(recPath);
+    rec.excludes.push({ file: exclude, line: legacyLine, repo: s.repo });
+    writeFileSync(recPath, `${JSON.stringify(rec, null, 2)}\n`);
+
+    const skillsDir = join(s.repo, ".agents/skills");
+    mkdirSync(skillsDir, { recursive: true });
+    chmodSync(skillsDir, 0o555);
+    try {
+      const r = cli(s, ["init", "--yes", "--project", "--hook", "none", "--agent", "cursor"]);
+      expect(r.status).toBe(2);
+      expect(readFileSync(rulePath, "utf8")).toBe(userRule);
+      expect(existsSync(ignore)).toBe(true);
+      expect(readFileSync(exclude, "utf8")).toContain(legacyLine);
+    } finally {
+      chmodSync(skillsDir, 0o755);
+    }
+  });
+
   it("leaves a legacy global Cline rule untouched on init and removes it on uninstall", () => {
     const s = sandbox();
     expect(cli(s, ["init", "--yes", "--no-repo", "--agent", "cline"]).status).toBe(0);
