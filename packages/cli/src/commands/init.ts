@@ -393,9 +393,7 @@ function collectTargets(s: Setup, record: InstallRecord, mcpOn: boolean): { targ
 // only while OpenQodex's part of it is there.
 async function planAgents(s: Setup, record: InstallRecord, targets: Target[], mcpOn: boolean, kept: Map<string, AgentId[]>): Promise<Action[]> {
   const ctx: Ctx = { record, scope: s.scope, repoRoot: s.repoRoot, guard: s.guard };
-  // On uninstall, also remove any legacy `.git/info/exclude` line an earlier
-  // version recorded for a user-scope rule at that path.
-  const excludeFile = s.repoRoot !== null && s.flags.uninstall ? await gitPath(s.repoRoot, "info/exclude") : null;
+  const excludeFile = s.repoRoot !== null ? await gitPath(s.repoRoot, "info/exclude") : null;
   const actions: Action[] = [];
   const done = new Set<string>();
   for (const agent of s.agents) {
@@ -415,20 +413,22 @@ async function planAgents(s: Setup, record: InstallRecord, targets: Target[], mc
         if (a) planned.push(a);
         plannedKeys.push(key);
         // A repo file written in user scope is hidden from git status via a
-        // local `.gitignore` beside it (never writing inside `.git`).
-        if (s.repoRoot !== null && (!s.flags.project || s.flags.uninstall) && t.kind === "file" && t.inRepo) {
+        // local `.gitignore` beside it (never writing inside `.git`). Switching
+        // to project scope or uninstalling removes any ignore the installer
+        // wrote for that path (local `.gitignore` or legacy `.git/info/exclude`).
+        if (s.repoRoot !== null && t.kind === "file" && t.inRepo) {
           // A rule the developer edited or owns stays, and so does its
           // ignore rule; on uninstall so does any file left at that path.
           const stays = a !== null ? a.verb === "keep" || a.verb === "refuse" : s.flags.uninstall && present(t.path);
           if (stays) continue;
-          if (s.flags.uninstall) {
+          if (s.flags.uninstall || s.flags.project) {
             const gi = planRuleGitignoreRemoval(t.path, s.repoRoot, record, s.guard);
             if (gi) planned.push(gi);
             if (excludeFile !== null) {
               const ex = planUnexclude(excludeFile, excludeLine(s.repoRoot, t.path), s.repoRoot, record, s.guard);
               if (ex) planned.push(ex);
             }
-          } else planned.push(planRuleGitignore(t.path, s.repoRoot, record, s.guard));
+          } else planned.push(planRuleGitignore(t.path, s.repoRoot, record, s.guard, excludeFile));
         }
       }
     } catch (error) {

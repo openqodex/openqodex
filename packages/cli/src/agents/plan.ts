@@ -8,6 +8,7 @@ import { basename, dirname, join } from "node:path";
 import { isShippedInstructionFile } from "@openqodex/core";
 import type { AgentId } from "./detect.js";
 import { readText, sha256 } from "./files.js";
+import { removeEmptyRepoFolders } from "./git.js";
 import type { Guard } from "./guarded-fs.js";
 import { isMcpJsonSetUp, isMcpTomlSetUp, planJsonInstall, planJsonRemoval, planTomlInstall, planTomlRemoval } from "./mcp.js";
 import { canonical, samePinned, type InstallRecord } from "./record.js";
@@ -541,6 +542,7 @@ export function planUninstall(t: Target, ctx: Ctx): Action | null {
         note: t.label,
         apply: () => {
           removeFile(ctx.guard, t.path);
+          if (t.inRepo && ctx.repoRoot !== null) removeEmptyRepoFolders(ctx.guard, dirname(t.path), ctx.repoRoot);
           dropFile(record, t);
         },
       };
