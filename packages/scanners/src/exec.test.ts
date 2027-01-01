@@ -40,7 +40,7 @@
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ARG_BUDGET_BYTES, describeFailure, execTool, OutputLimitError, runInChunks, scanBudgetMs, scannerEnv, SplitChunkError, stderrTail, throwIfFailed } from "./exec.js";
+import { ARG_BUDGET_BYTES, describeFailure, execTool, OutputLimitError, runInChunks, scanBudgetMs, scannerEnv, splitArgs, SplitChunkError, stderrTail, throwIfFailed } from "./exec.js";
 import { semgrepBudgetMs } from "./adapters/semgrep.js";
 
 const NODE = process.execPath;
@@ -174,6 +174,25 @@ describe("runInChunks", () => {
     });
     expect(sizes.length).toBeGreaterThan(1);
     expect(Math.max(...sizes)).toBeLessThanOrEqual(ARG_BUDGET_BYTES);
+    expect(merged).toEqual(files);
+  });
+
+  it("caps files per chunk when maxFilesPerChunk is set even under ARG_BUDGET_BYTES", async () => {
+    const files = Array.from({ length: 12 }, (_, i) => `f${i}.ts`);
+    expect(splitArgs(files, ARG_BUDGET_BYTES, 5).map((c) => c.length)).toEqual([5, 5, 2]);
+    const chunkLengths: number[] = [];
+    const merged = await runInChunks(
+      "cap",
+      files,
+      10_000,
+      async (chunk) => {
+        chunkLengths.push(chunk.length);
+        return chunk;
+      },
+      undefined,
+      { maxFilesPerChunk: 5 },
+    );
+    expect(chunkLengths).toEqual([5, 5, 2]);
     expect(merged).toEqual(files);
   });
 });

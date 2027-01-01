@@ -213,15 +213,17 @@ export function scanBudgetMs(baseMs: number, files: number, perFileMs: number, m
 // on macOS and Linux, so a whole-repo review never fails with E2BIG.
 export const ARG_BUDGET_BYTES = 100 * 1024;
 
-// Splits a file list into chunks whose argument bytes stay within the budget,
-// keeping the order. A single name over the budget gets a chunk of its own.
-export function splitArgs(files: string[], budgetBytes: number): string[][] {
+// Splits a file list into chunks whose argument bytes stay within the budget
+// (and whose file count stays within `maxFiles` when given), keeping the order.
+// A single name over the budget gets a chunk of its own.
+export function splitArgs(files: string[], budgetBytes: number, maxFiles?: number): string[][] {
+  const fileCap = maxFiles !== undefined && Number.isFinite(maxFiles) ? Math.max(1, Math.floor(maxFiles)) : undefined;
   const chunks: string[][] = [];
   let current: string[] = [];
   let bytes = 0;
   for (const file of files) {
     const size = Buffer.byteLength(file, "utf8") + 1;
-    if (current.length > 0 && bytes + size > budgetBytes) {
+    if (current.length > 0 && (bytes + size > budgetBytes || (fileCap !== undefined && current.length >= fileCap))) {
       chunks.push(current);
       current = [];
       bytes = 0;
@@ -253,10 +255,11 @@ export async function runInChunks<T>(
   timeoutMs: number,
   step: (chunk: string[], timeLeftMs: number) => Promise<T[]>,
   completed?: T[],
+  options?: { maxFilesPerChunk?: number },
 ): Promise<T[]> {
   const deadline = Date.now() + timeoutMs;
   const out: T[] = completed ?? [];
-  const chunks = splitArgs(files, ARG_BUDGET_BYTES);
+  const chunks = splitArgs(files, ARG_BUDGET_BYTES, options?.maxFilesPerChunk);
   const failedByReason = new Map<string, string[]>();
   let sawOutputLimit = false;
   let crashFiles = 0;
