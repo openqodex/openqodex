@@ -180,12 +180,16 @@ function changesOutsideRuntime(before, after) {
 // home/.codex/AGENTS.md). Keep required/optional checks version-aware.
 const [fromMajor, fromMinor] = from.split(".").map(Number);
 const is030Plus = fromMajor > 0 || (fromMajor === 0 && fromMinor >= 30);
+// Releases after 0.32.0 write the user-scope Cline rule in the repository's
+// .clinerules/openqodex.md instead of home/Documents/Cline/Rules/openqodex.md.
+const isAfter0320 = below(from, "0.32.0") > 0;
 const EDITS = [
   { path: "home/.openqodex/config.yaml", edit: (p) => writeFileSync(p, "# my laptop\nupdate: on # keep me current\nreviewer_web: off\n") },
   { path: "home/.claude/CLAUDE.md", edit: (p) => appendFileSync(p, "\nMy own rule for Claude.\n"), optional: is030Plus, marker: "My own rule for Claude." },
   { path: "home/.codex/AGENTS.md", edit: (p) => appendFileSync(p, "\nMy own rule for Codex.\n"), optional: is030Plus, marker: "My own rule for Codex." },
   { path: "home/.cursor/skills/openqodex/SKILL.md", edit: (p) => appendFileSync(p, "\nMy own note for Cursor.\n") },
-  { path: "home/Documents/Cline/Rules/openqodex.md", edit: (p) => appendFileSync(p, "\nMy own note for Cline.\n") },
+  { path: "home/Documents/Cline/Rules/openqodex.md", edit: (p) => appendFileSync(p, "\nMy own note for Cline.\n"), optional: isAfter0320 },
+  { path: "user-repo/.clinerules/openqodex.md", edit: (p) => appendFileSync(p, "\nMy own note for Cline.\n"), optional: !isAfter0320 },
   {
     path: "home/.claude/settings.json",
     edit: (p) => {
@@ -311,7 +315,14 @@ async function check(name) {
   if (missing.length > 0) fail(`after init the permission rules do not allow what the procedure runs:\n  ${missing.join("\n  ")}`);
   const after = inventory(b);
   const lost = [...edited.keys()].filter((path) => !after.has(path));
-  const keptBytes = ["home/.cursor/skills/openqodex/SKILL.md", "home/Documents/Cline/Rules/openqodex.md", "home/.openqodex/config.yaml", "user-repo/.openqodex/config.yaml", "user-repo/.openqodex/custom-instructions.md"].filter((p) => after.get(p) !== edited.get(p));
+  const keptBytes = [
+    "home/.cursor/skills/openqodex/SKILL.md",
+    "home/Documents/Cline/Rules/openqodex.md",
+    "user-repo/.clinerules/openqodex.md",
+    "home/.openqodex/config.yaml",
+    "user-repo/.openqodex/config.yaml",
+    "user-repo/.openqodex/custom-instructions.md",
+  ].filter((p) => edited.has(p) && after.get(p) !== edited.get(p));
   if (lost.length + keptBytes.length > 0) fail(`init lost an edit:\n  ${[...lost, ...keptBytes].join("\n  ")}`);
   for (const entry of applied) {
     if (entry.marker && !readFileSync(join(b.top, entry.path), "utf8").includes(entry.marker)) {
