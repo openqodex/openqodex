@@ -18,7 +18,9 @@ OpenQodex reviews a change in one command. It takes a frozen copy of the change,
 
 OpenQodex runs its own reviewer for every review, with no memory of this session. You do not start a subagent for it and you do not review the change yourself: run the command and show what it prints.
 
-If `review` says "Full review unavailable" and prints a way to review with the agent you are in, follow it: run the command it names and do what the brief it prints says.
+In a cloud coding session, when no listed reviewer can start before any entry runs, OpenQodex switches to the signed-in host agent. The report flags that switch on the first line after the verdict.
+
+If `review` says "Full review unavailable" and offers a separate reviewer outside the project's list, tell the developer and ask whether to run it. When nobody can answer, run that offered command and say so. Prefer that separate reviewer over reviewing with the agent you are in. Never ask the developer for a login that cannot be done in this session. Only when no separate reviewer is offered, follow the fallback command it prints to review with the agent you are in.
 
 ## Procedure
 
