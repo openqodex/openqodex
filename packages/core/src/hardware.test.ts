@@ -9,9 +9,11 @@
 //      concurrency limit instead of a safe conservative fallback.
 //   6. An 8 GB laptop runs 4 concurrent reviewer sessions instead of 3, or a
 //      16 GB+ machine is capped below 4.
+//   7. scannerJobs oversubscribes cores when scannerConcurrency scanners run
+//      in parallel, or drops below 1 on low-core or invalid hardware inputs.
 
 import { describe, expect, it } from "vitest";
-import { reviewSessionConcurrency, scannerConcurrency } from "./hardware.js";
+import { reviewSessionConcurrency, scannerConcurrency, scannerJobs } from "./hardware.js";
 
 const GIB = 1024 ** 3;
 
@@ -81,5 +83,39 @@ describe("reviewSessionConcurrency", () => {
   it("returns 3 or 4 with default host memory", () => {
     const value = reviewSessionConcurrency();
     expect([3, 4]).toContain(value);
+  });
+});
+
+describe("scannerJobs", () => {
+  const table: { label: string; cores: number; memGiB: number; expected: number }[] = [
+    { label: "1-core / 32 GB", cores: 1, memGiB: 32, expected: 1 },
+    { label: "2-core / 32 GB", cores: 2, memGiB: 32, expected: 1 },
+    { label: "4-core / 8 GB", cores: 4, memGiB: 8, expected: 2 },
+    { label: "8-core / 8 GB", cores: 8, memGiB: 8, expected: 4 },
+    { label: "8-core / 16 GB", cores: 8, memGiB: 16, expected: 2 },
+    { label: "16-core / 16 GB", cores: 16, memGiB: 16, expected: 5 },
+    { label: "16-core / 32 GB", cores: 16, memGiB: 32, expected: 4 },
+    { label: "32-core / 64 GB", cores: 32, memGiB: 64, expected: 8 },
+  ];
+
+  for (const row of table) {
+    it(`returns ${row.expected} for ${row.label} (7)`, () => {
+      expect(scannerJobs(row.cores, row.memGiB * GIB)).toBe(row.expected);
+    });
+  }
+
+  it("falls back conservatively to 1 on invalid hardware inputs (5, 7)", () => {
+    expect(scannerJobs(0, 32 * GIB)).toBe(1);
+    expect(scannerJobs(-4, 32 * GIB)).toBe(1);
+    expect(scannerJobs(Number.NaN, 32 * GIB)).toBe(1);
+    expect(scannerJobs(Number.POSITIVE_INFINITY, 32 * GIB)).toBe(1);
+    expect(scannerJobs(4, 0)).toBe(2);
+    expect(scannerJobs(4, Number.NaN)).toBe(2);
+  });
+
+  it("returns a positive integer with default host readings (7)", () => {
+    const value = scannerJobs();
+    expect(Number.isInteger(value)).toBe(true);
+    expect(value).toBeGreaterThanOrEqual(1);
   });
 });
