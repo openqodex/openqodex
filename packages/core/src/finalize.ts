@@ -302,8 +302,9 @@ function dedup(findings: ReportFinding[], same = sameDefect, parts?: Map<ReportF
 export function uncounted(possible: ReportFinding[], counted: ReportFinding[], same = sameDefect, parts?: Pick<ReadonlyMap<ReportFinding, ReportFinding[]>, "get">): ReportFinding[] {
   const keys = new Set(counted.map(findingKey));
   return possible.filter((p) => {
-    if (keys.has(findingKey(p))) return false;
-    const two = parts?.get(p) ?? [p];
+    const raw = parts?.get(p);
+    if (raw ? raw.every((q) => keys.has(findingKey(q))) : keys.has(findingKey(p))) return false;
+    const two = raw ?? [p];
     const near = counted.filter((c) => two.some((q) => same(c, q)));
     return near.length !== 1 || !two.every((q) => same(near[0]!, q)) || possible.filter((q) => same(near[0]!, q)).length !== 1;
   });

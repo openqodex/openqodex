@@ -262,4 +262,72 @@ if (process.env.TENANT) rename();
     expect(a.patterns).not.toContain("/z/a");
     expect(a.gaps.map((g) => g.cause)).toContain("dynamic");
   });
+
+  // Issue 451 remaining Express edge cases: ESM importing from CJS with
+  // conditional or mutable bindings, and top-level for-of / catch shadowing
+  // process or String.
+  it("does not read a conditional CJS module.exports as a certain default prefix from ESM", async () => {
+    const a = await read({
+      "package.json": PKG,
+      "config.js": `const x = "/z";\nif (process.env.T) module.exports = x;\n`,
+      "r.ts": esRouter,
+      "app.ts": esApp(`import prefix from "./config";`),
+    });
+    expect(a.patterns).not.toContain("/z/a");
+  });
+
+  const esmMutableOrConditionalCjs: [string, string][] = [
+    ["mutable let exported by CJS object and reassigned", `let prefix = "/z";\nmodule.exports = { prefix };\nprefix = "/w";\n`],
+    ["uninitialized let exported by CJS object and assigned later", `let prefix;\nmodule.exports = { prefix };\nprefix = "/z";\n`],
+    ["conditional CJS object export of const", `const prefix = "/z";\nif (process.env.T) module.exports = { prefix };\n`],
+  ];
+  it.each(esmMutableOrConditionalCjs)("does not treat a mutable or conditional CJS named export imported in ESM as a string prefix: %s", async (_name, config) => {
+    const a = await read({
+      "package.json": PKG,
+      "config.js": config,
+      "r.ts": esRouter,
+      "app.ts": esApp(`import { prefix } from "./config";`),
+    });
+    expect(a.patterns).toEqual(["/a"]);
+    expect(a.gaps.filter((g) => g.affects.includes("mounts"))).toEqual([]);
+  });
+
+  it("does not treat top-level for-of binding of process as global process.env", async () => {
+    const a = await read({
+      "package.json": PKG,
+      "r.ts": esRouter,
+      "app.ts": [
+        `import express from "express";`,
+        `import { router } from "./r";`,
+        `const app = express();`,
+        `const xs = [{ env: { X: (_req: unknown, _res: unknown, next: () => void) => next() } }];`,
+        `for (const process of xs) {`,
+        `  app.use(process.env.X, router);`,
+        `}`,
+        "",
+      ].join("\n"),
+    });
+    expect(a.patterns).toEqual(["/a"]);
+    expect(a.gaps.filter((g) => g.affects.includes("mounts"))).toEqual([]);
+  });
+
+  it("does not treat top-level catch binding of String as global String()", async () => {
+    const a = await read({
+      "package.json": PKG,
+      "r.ts": esRouter,
+      "app.ts": [
+        `import express from "express";`,
+        `import { router } from "./r";`,
+        `const app = express();`,
+        `try {`,
+        `  throw new Error("x");`,
+        `} catch (String) {`,
+        `  app.use((String as (x: unknown) => unknown)(router), router);`,
+        `}`,
+        "",
+      ].join("\n"),
+    });
+    expect(a.patterns).toEqual(["/a"]);
+    expect(a.gaps.filter((g) => g.affects.includes("mounts"))).toEqual([]);
+  });
 });

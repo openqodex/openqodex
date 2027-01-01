@@ -417,6 +417,37 @@ describe("the output Claude Code saved for the session", () => {
     expect(existsSync(kept)).toBe(true);
     expect(existsSync(join(outside, SESSION, "tool-results", "toolu_1.txt"))).toBe(true);
   });
+
+  it("does not remove saved output for an unchecked session_id when start-up isolation checks fail", async () => {
+    const cfg = config();
+    const snapshotDir = realpathSync(tempDir("oq-stream-snap-"));
+    const kept = keep(join(cfg, "projects", claudeProjectName(snapshotDir), SESSION, "tool-results"));
+    const init = JSON.parse(RECORDED.split("\n")[0]!) as Record<string, unknown>;
+    const badInit = `${JSON.stringify({ ...init, tools: ["Glob", "Grep", "Read", "Bash"] })}\n`;
+    const bin = standIn(JSON.stringify(badInit));
+    const session = claudeDriver.start({ snapshotDir, deadline: Date.now() + 30_000, bin, web: false });
+    const turn = await session.send("Review this.");
+    session.kill!();
+    await session.close();
+    expect(turn.failure).toMatch(/tools it must not have: Bash/);
+    expect(turn.sessionId).toBeNull();
+    expect(existsSync(kept)).toBe(true);
+  });
+
+  it("does not remove saved output when interrupted before start-up checks complete", async () => {
+    const cfg = config();
+    const snapshotDir = realpathSync(tempDir("oq-stream-snap-"));
+    const kept = keep(join(cfg, "projects", claudeProjectName(snapshotDir), SESSION, "tool-results"));
+    // Stand-in waits before emitting init so kill() arrives during setup.
+    const bin = standIn(`(setTimeout(() => process.stdout.write(${JSON.stringify(`${RECORDED.split("\n")[0]!}\n`)}), 200), "")`);
+    const session = claudeDriver.start({ snapshotDir, deadline: Date.now() + 30_000, bin, web: false });
+    const pending = session.send("Review this.");
+    session.kill!();
+    const turn = await pending;
+    await session.close();
+    expect(turn.sessionId).toBeNull();
+    expect(existsSync(kept)).toBe(true);
+  });
 });
 
 describe("the output Claude Code 2.1.323 and later save under a folder id of their own", () => {

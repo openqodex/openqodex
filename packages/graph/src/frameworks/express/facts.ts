@@ -76,7 +76,7 @@ const TEST_FNS = new Set(["describe", "it", "test", "suite"]);
 // scopedVisitor; an import or a re-export for the module it names), and
 // those of the ancestors it reads as nodes: what holds a variable
 // declarator, and what holds a parameter list.
-const TYPES: ReadonlySet<string> = new Set(["class_declaration", "catch_clause", "call_expression", "variable_declarator", "assignment_expression", "augmented_assignment_expression", "required_parameter", "optional_parameter", "import_statement", "export_statement"]);
+const TYPES: ReadonlySet<string> = new Set(["class_declaration", "catch_clause", "for_in_statement", "call_expression", "variable_declarator", "assignment_expression", "augmented_assignment_expression", "required_parameter", "optional_parameter", "import_statement", "export_statement"]);
 const KEEP: ReadonlySet<string> = new Set(["lexical_declaration", "variable_declaration", "function_signature", "method_signature", "abstract_method_signature", "call_signature", "construct_signature", "function_type", "constructor_type"]);
 
 // The modules whose values make an application, a router or a test agent.
@@ -225,6 +225,18 @@ export function reader(root: Node): FactReader<ExpressFact> {
       const names: string[] = [];
       patternNames(node.childForFieldName("parameter"), names);
       declare(scope, names);
+      if (scope === 0) {
+        for (const name of names) out.push({ kind: "value", ...pos(node), name, value: { t: "other", ...pos(node) }, scope: 0, top: false, exported: false, decl: "let" });
+      }
+    } else if (type === "for_in_statement") {
+      if (node.children.some((c) => c.type === "var" || c.type === "let" || c.type === "const")) {
+        const names: string[] = [];
+        patternNames(node.childForFieldName("left"), names);
+        declare(scope, names);
+        if (scope === 0) {
+          for (const name of names) out.push({ kind: "value", ...pos(node), name, value: { t: "other", ...pos(node) }, scope: 0, top: false, exported: false, decl: "let" });
+        }
+      }
     }
     switch (type) {
       case "import_statement":
