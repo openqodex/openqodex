@@ -201,4 +201,65 @@ if (process.env.TENANT) rename();
     expect(a.patterns).toEqual(["/z/a"]);
     expect(a.gaps).toEqual([]);
   });
+
+  // Round 1 review fixes: CommonJS exports via a local const, deep paths,
+  // subscript writes, and augmented assignments.
+  const constRef: [string, Record<string, string>][] = [
+    ["shorthand member of module.exports", cjs(`const PREFIX = "/z";\nmodule.exports = { PREFIX };\n`, `const { PREFIX: prefix } = require("./config");`)],
+    ["module.exports assigned a const", cjs(`const PREFIX = "/z";\nmodule.exports = PREFIX;\n`, `const prefix = require("./config");`)],
+    ["exports member assigned a const", cjs(`const PREFIX = "/z";\nexports.PREFIX = PREFIX;\n`, `const { PREFIX: prefix } = require("./config");`)],
+    ["named member of module.exports assigned a const", cjs(`const PREFIX = "/z";\nmodule.exports = { prefix: PREFIX };\n`, prefixRead)],
+  ];
+  it.each(constRef)("follows a CommonJS export referencing a top-level const string: %s", async (_name, files) => {
+    const a = await read(files);
+    expect(a.patterns).toEqual(["/z/a"]);
+    expect(a.gaps).toEqual([]);
+  });
+
+  it("reports a dynamic mount path when a CommonJS exported const holds a computed string", async () => {
+    const a = await read(cjs("const PREFIX = `/${process.env.TENANT}`;\nmodule.exports = { PREFIX };\n", `const { PREFIX: prefix } = require("./config");`));
+    expect(a.patterns).toEqual([null]);
+    expect(a.gaps.map((g) => g.cause)).toContain("dynamic");
+  });
+
+  it("does not add a mount gap when a CommonJS exported const holds middleware", async () => {
+    const a = await read(cjs(`const auth = (_req, _res, next) => next();\nmodule.exports = { auth };\n`, `const { auth: prefix } = require("./config");`));
+    expect(a.patterns).toEqual(["/a"]);
+    expect(a.gaps.filter((g) => g.affects.includes("mounts"))).toEqual([]);
+  });
+
+  it("ignores a module.exports write deeper than one member", async () => {
+    const a = await read(cjs(`module.exports.auth.path = "/login";\n`, `const { auth: prefix } = require("./config");`));
+    expect(a.patterns).not.toContain("/login/a");
+  });
+
+  const subscriptWrite: [string, Record<string, string>][] = [
+    ["module.exports static subscript after object", cjs(`module.exports = { prefix: "/z" };\nmodule.exports["prefix"] = "/w";\n`, prefixRead)],
+    ["exports static subscript after object", cjs(`module.exports = { prefix: "/z" };\nexports["prefix"] = "/w";\n`, prefixRead)],
+    ["exports static subscript after dotted write", cjs(`exports.prefix = "/z";\nexports["prefix"] = "/w";\n`, prefixRead)],
+    ["module.exports computed subscript after object", cjs(`const k = process.env.K;\nmodule.exports = { prefix: "/z" };\nmodule.exports[k] = "/w";\n`, prefixRead)],
+    ["exports computed subscript after dotted write", cjs(`const k = process.env.K;\nexports.prefix = "/z";\nexports[k] = "/w";\n`, prefixRead)],
+  ];
+  it.each(subscriptWrite)("does not list a prefix as certain after a subscript write: %s", async (_name, files) => {
+    const a = await read(files);
+    expect(a.patterns).not.toContain("/z/a");
+    expect(a.gaps.map((g) => g.cause)).toContain("dynamic");
+  });
+
+  it("reads a standalone static subscript export like the dotted form", async () => {
+    const a = await read(cjs(`module.exports["prefix"] = "/z";\n`, prefixRead));
+    expect(a.patterns).toEqual(["/z/a"]);
+    expect(a.gaps).toEqual([]);
+  });
+
+  const augmentedWrite: [string, Record<string, string>][] = [
+    ["exports.prefix +=", cjs(`exports.prefix = "/z";\nexports.prefix += "/v1";\n`, prefixRead)],
+    ["module.exports.prefix += after object", cjs(`module.exports = { prefix: "/z" };\nmodule.exports.prefix += "/v1";\n`, prefixRead)],
+    ["module.exports.default += after object", cjs(`module.exports = { default: "/z" };\nmodule.exports.default += "/v1";\n`, defaultRead)],
+  ];
+  it.each(augmentedWrite)("does not list a prefix as certain after an augmented write: %s", async (_name, files) => {
+    const a = await read(files);
+    expect(a.patterns).not.toContain("/z/a");
+    expect(a.gaps.map((g) => g.cause)).toContain("dynamic");
+  });
 });

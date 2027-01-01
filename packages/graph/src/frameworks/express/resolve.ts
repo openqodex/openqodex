@@ -105,6 +105,7 @@ type FileIndex = {
   cjs: Map<string, Fact<"cjs-export">>;
   cjsTwice: Set<string>; // export names written more than once
   cjsDefaults: Fact<"cjs-export">[]; // every write under "default", in file order
+  cjsDynamic: boolean; // a computed subscript write on module.exports or exports
   functions: Map<string, Fact<"function">[]>;
   calls: Fact<"call">[];
   servers: Fact<"server">[];
@@ -187,7 +188,7 @@ function run(index: PluginIndex<ExpressFact>): Analysis {
   const fx = (file: string): FileIndex => {
     let f = fileIndexes.get(file);
     if (f) return f;
-    f = { values: new Map(), params: new Map(), cjs: new Map(), cjsTwice: new Set(), cjsDefaults: [], functions: new Map(), calls: [], servers: [], testBlocks: 0, tooLarge: null, syntaxError: null, scopes: new Map(), unread: false };
+    f = { values: new Map(), params: new Map(), cjs: new Map(), cjsTwice: new Set(), cjsDefaults: [], cjsDynamic: false, functions: new Map(), calls: [], servers: [], testBlocks: 0, tooLarge: null, syntaxError: null, scopes: new Map(), unread: false };
     fileIndexes.set(file, f);
     const list = index.factsOf(file);
     if (!take("facts", list.length)) {
@@ -203,6 +204,10 @@ function run(index: PluginIndex<ExpressFact>): Analysis {
           push(f.params, fact.name, fact);
           break;
         case "cjs-export":
+          if (fact.name === "") {
+            f.cjsDynamic = true;
+            break;
+          }
           if (fact.name === "default") f.cjsDefaults.push(fact);
           if (f.cjs.has(fact.name)) f.cjsTwice.add(fact.name);
           else f.cjs.set(fact.name, fact);
@@ -395,6 +400,7 @@ function run(index: PluginIndex<ExpressFact>): Analysis {
   // that write changes the old object, which nothing requires.
   const cjsEntry = (file: string, name: string): { value: Expr; line: number; column: number; onModule?: true } | "competing" | "replaced" | null => {
     const f = fx(file);
+    if (name !== "default" && f.cjsDynamic) return "competing";
     if (f.cjsTwice.has(name)) return "competing";
     const own = f.cjs.get(name);
     const wholes = name === "default" ? [] : f.cjsDefaults.filter((d) => !d.bare && !d.member);
@@ -418,6 +424,12 @@ function run(index: PluginIndex<ExpressFact>): Analysis {
     const member = members[0];
     return member ? { value: member.value, line: whole.line, column: whole.column, ...(whole.onModule ? { onModule: true as const } : {}) } : null;
   };
+  // A module's single top-level `const` whose value is a string or computed string.
+  const topConstText = (file: string, name: string): Expr | null => {
+    const writes = writesOf(file, name, 0);
+    const only = writes.length === 1 ? (writes[0] as Fact<"value">) : null;
+    return only && only.top && only.decl === "const" && (only.value.t === "str" || only.value.t === "dyn") ? only.value : null;
+  };
   // The string another CommonJS file exports, when the name is bound to its
   // require once: `const n = require("./m")` or `const { n } = require("./m")`.
   const requiredText = (file: string, name: string, at: number): Expr | null => {
@@ -429,6 +441,7 @@ function run(index: PluginIndex<ExpressFact>): Analysis {
     if (!imp || imported === undefined || !take("lookups")) return null;
     const mod = index.module(file, imp.spec);
     if (mod.kind !== "module") return null;
+    if (imp.namespace !== name && fx(mod.file).cjsDynamic) return null;
     const defaults = imported === "default" ? fx(mod.file).cjsDefaults : [];
     const [first, second] = defaults;
     // `const n = require(...)` binds the object, not a `default` property written on it.
@@ -455,7 +468,9 @@ function run(index: PluginIndex<ExpressFact>): Analysis {
       const held = entry.value.t === "object" && !entry.value.more && !first?.methods?.includes("default") ? entry.value.props.filter((p) => p.key === "default") : [];
       entry = held.length === 1 ? { value: (held[0] as (typeof held)[number]).value, line: entry.line, column: entry.column, onModule: true } : null;
     }
-    return entry && (entry.value.t === "str" || entry.value.t === "dyn") ? entry.value : null;
+    if (!entry) return null;
+    const value = entry.value.t === "ref" && entry.value.path.length === 1 ? topConstText(mod.file, entry.value.path[0] as string) : entry.value;
+    return value && (value.t === "str" || value.t === "dyn") ? value : null;
   };
   // An export that is a function: middleware or a handler, never a router.
   const notRouter = (file: string, e: Expr): boolean => {
@@ -554,9 +569,8 @@ function run(index: PluginIndex<ExpressFact>): Analysis {
     if (at !== 0) return null;
     const bound = exportedBinding(file, name);
     if (!bound) return null;
-    const targetWrites = writesOf(bound.file, bound.name, 0);
-    const only = targetWrites.length === 1 ? (targetWrites[0] as Fact<"value">) : null;
-    return only && only.decl === "const" && only.value.t === "str" ? only.value.v : null;
+    const text = topConstText(bound.file, bound.name);
+    return text?.t === "str" ? text.v : null;
   };
 
   // ---------- events on each application and router ----------
