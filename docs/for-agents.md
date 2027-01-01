@@ -165,7 +165,7 @@ Write what a reviewer of this repository must know in `.openqodex/custom-instruc
 
 | OpenQodex prints | What you do |
 |---|---|
-| `Full review unavailable` | Tell the developer what is missing. If it offers a one-time review by a reviewer outside the project's list, ask the developer before you run it. When nobody can answer, run it and say so. Otherwise follow the `review --agent` command it prints. |
+| `Full review unavailable` | Tell the developer what is missing. If it offers a one-time review by a reviewer outside the project's list, run it only after the developer says yes. That review does not count for the push check. Otherwise, when nobody can answer or when a push is still blocked, follow the `review --agent` command it prints. |
 | `Review incomplete` | Tell the developer what it says is missing. Never present the scanner findings as a review. |
 | a scanner `installing` | Tell the developer. The scanner joins the next run. |
 | a scanner `not installed` or `needs Ruby`, `needs Go`, `needs Cargo` | Tell the developer the reason. OpenQodex does not install Ruby, Go or Cargo. |

@@ -10,7 +10,7 @@ This page says what OpenQodex runs, what it sends where, and what it writes. Rep
 - `openqodex mcp`, the code graph's tool server, when an agent you registered it with starts it (see "The code graph's MCP server" below).
 - git, from your `PATH`.
 
-OpenQodex starts every program with an argument list, never through a shell. Scanners get a small set of environment variables: `PATH`, `HOME`, `TMPDIR`, `LANG`, the `LC_` variables, the proxy variables, trusted certificate variables (`SSL_CERT_FILE`, `NODE_EXTRA_CA_CERTS`, `REQUESTS_CA_BUNDLE` when each points to an existing regular file outside any git work tree), and what the scanner itself needs. Your other variables, such as API keys, are not passed on.
+OpenQodex starts every program with an argument list, never through a shell. Scanners get a small set of environment variables: `PATH`, `HOME`, `TMPDIR`, `LANG`, the `LC_` variables, the proxy variables, trusted certificate variables (`SSL_CERT_FILE`, `NODE_EXTRA_CA_CERTS`, `REQUESTS_CA_BUNDLE` when each is an absolute path to an existing regular file outside any git work tree), and what the scanner itself needs. Your other variables, such as API keys, are not passed on.
 
 A repository can hold config files that make a scanner run code or rewrite files. OpenQodex does not load such files for oxlint, golangci-lint, brakeman and rubocop. It uses its own settings for them. ruff and gitleaks read the repository's own settings for rules only. ruff runs with fixes switched off.
 
