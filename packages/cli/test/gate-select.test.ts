@@ -89,6 +89,7 @@ describe("the packages a change selects", () => {
       "benchmark/test/labels.test.mjs",
       "packages/cli/test/instruction-sections.test.ts",
       "packages/cli/test/telemetry.test.ts",
+      "packages/cli/test/update-notices.test.ts",
       "packages/core/test/config-docs.test.ts",
       "packages/scanners/test/scanner-page-versions.test.ts",
       "tests/docs-index.test.ts",
@@ -99,9 +100,17 @@ describe("the packages a change selects", () => {
       expect(r.reason).toContain("documentation only");
     }
     expect(select(["AGENTS.md", "docs/config.md"], map).all).toBe(false);
-    expect(select(["packages/top/src/a.ts", "README.md"], map)).toMatchObject({
+    const mixed = select(["packages/top/src/a.ts", "README.md"], map);
+    expect(mixed).toMatchObject({
       all: false,
       filters: [...expected, "packages/top"].sort(),
+      reason: "changed: top; docs: README.md",
+    });
+    const mixedWithReaders = select(["packages/mid/src/a.ts", "README.md"], map);
+    expect(mixedWithReaders).toMatchObject({
+      all: false,
+      filters: [...expected, "packages/mid", "packages/side", "packages/top"].sort(),
+      reason: "changed: mid; their dependents: top; tests that read them: packages/side; docs: README.md",
     });
   });
 
@@ -167,6 +176,17 @@ describe("the packages a change selects", () => {
       }
       for (const fn of rootFns) {
         for (const m of txt.matchAll(new RegExp(`\\b${fn}\\(\\s*["']([^"']+)["']`, "g"))) checkSegments([m[1]!]);
+      }
+      // Also catch tests that execute a repo script under scripts/ that reads a repo doc path.
+      if (/\b(?:execFileSync|spawnSync|execFile|spawn)\b/.test(txt)) {
+        for (const m of txt.matchAll(/(?:join|resolve)\([^;\n]*["']scripts\/([\w.-]+\.mjs)["']|(?:join|resolve)\([^;\n]*["']scripts["']\s*,\s*["']([\w.-]+\.mjs)["']/g)) {
+          const scriptPath = join(root, "scripts", (m[1] ?? m[2])!);
+          if (!existsSync(scriptPath)) continue;
+          const scriptTxt = readFileSync(scriptPath, "utf8");
+          if (/\breadFileSync\b/.test(scriptTxt) && [...scriptTxt.matchAll(/["']([^"']+)["']/g)].some((x) => isRepoDocPath(x[1]!))) {
+            readsRepoDoc = true;
+          }
+        }
       }
       if (readsRepoDoc && !allowList.has(rel)) readers.push(rel);
     }

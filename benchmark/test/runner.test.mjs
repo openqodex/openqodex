@@ -568,11 +568,20 @@ describe("retry state on disk", () => {
       expect(jobState(ownDir, job), own.failure).toMatchObject({ done: true, retryPending: false, next: 2 });
     }
 
-    // A model review cut off by the run does not spend its transport/rate-limit retry allowance.
+    // A server-path (model) review is never aborted by a halt, even though
+    // serverAttempt stamps `stopped` on reviews finishing after the halt.
+    // Its own non-retryable failure stays done (not paid for again on resume),
+    // and its retryable failure uses normal model retry accounting.
     const modelDir = tempDir("oq-model-stopped-");
     const modelJob = { ...job, reviewer: "model:test", config: "model-test-graph-on" };
-    saveSample(modelDir, modelJob, 1, { status: "incomplete", stopped: "stopped by SIGTERM", failure: "the model call failed: ECONNRESET", reviewer: "model:test" });
-    expect(jobState(modelDir, modelJob)).toMatchObject({ done: false, retryPending: false, retriesUsed: 0, next: 2 });
+    saveSample(modelDir, modelJob, 1, { path: "server", status: "incomplete", stopped: "stopped by SIGTERM", failure: "the model endpoint's answer is not JSON", reviewer: "model:test" });
+    expect(jobState(modelDir, modelJob)).toMatchObject({ done: true, retryPending: false, retriesUsed: 0, next: 2 });
+
+    const modelRetryDir = tempDir("oq-model-stopped-retry-");
+    saveSample(modelRetryDir, modelJob, 1, { path: "server", status: "incomplete", stopped: "stopped by SIGTERM", failure: "the model call failed: ECONNRESET", reviewer: "model:test" });
+    expect(jobState(modelRetryDir, modelJob)).toMatchObject({ done: false, retryPending: true, retriesUsed: 0, next: 2 });
+    saveSample(modelRetryDir, modelJob, 2, { path: "server", status: "incomplete", stopped: "stopped by SIGTERM", failure: "the model call failed: ECONNRESET", reviewer: "model:test" });
+    expect(jobState(modelRetryDir, modelJob)).toMatchObject({ done: true, retryPending: false, retriesUsed: 1, next: 3 });
   });
 });
 

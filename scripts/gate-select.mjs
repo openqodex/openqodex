@@ -25,6 +25,7 @@ export const DOC_TESTS = [
   "benchmark/test/labels.test.mjs",
   "packages/cli/test/instruction-sections.test.ts",
   "packages/cli/test/telemetry.test.ts",
+  "packages/cli/test/update-notices.test.ts",
   "packages/core/test/config-docs.test.ts",
   "packages/scanners/test/scanner-page-versions.test.ts",
   "tests/docs-index.test.ts",
@@ -94,13 +95,20 @@ export function select(paths, map) {
     }
   }
   if (reached.size === Object.keys(map).length) return { all: true, reason: `the change to ${[...changed].sort().join(", ")} reaches every package` };
-  const filters = new Set([...reached].map((d) => `packages/${d}`));
-  for (const d of reached) for (const r of map[d].readBy) filters.add(r);
+  const pkgFilters = new Set([...reached].map((d) => `packages/${d}`));
+  const readerSet = new Set();
+  for (const d of reached) for (const r of map[d].readBy) if (!pkgFilters.has(r)) readerSet.add(r);
+  const filters = new Set([...pkgFilters, ...readerSet]);
   if (docs.length > 0) for (const t of DOC_TESTS) filters.add(t);
   const sorted = [...filters].sort();
   const via = [...reached].filter((d) => !changed.has(d)).sort();
-  const readers = sorted.filter((f) => ![...reached].some((d) => f === `packages/${d}`));
-  const reason = [`changed: ${[...changed].sort().join(", ")}`, via.length > 0 ? `their dependents: ${via.join(", ")}` : null, readers.length > 0 ? `tests that read them: ${readers.join(", ")}` : null].filter(Boolean).join("; ");
+  const readers = [...readerSet].sort();
+  const reason = [
+    `changed: ${[...changed].sort().join(", ")}`,
+    via.length > 0 ? `their dependents: ${via.join(", ")}` : null,
+    readers.length > 0 ? `tests that read them: ${readers.join(", ")}` : null,
+    docs.length > 0 ? `docs: ${docs.join(", ")}` : null,
+  ].filter(Boolean).join("; ");
   return { all: false, filters: sorted, reason };
 }
 
