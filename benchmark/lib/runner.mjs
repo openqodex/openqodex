@@ -144,7 +144,10 @@ export function runManifest({ startedAt, settings, jobs }) {
 
 // Whether a saved attempt did not finish because the run itself was stopped
 // (for example SIGTERM or Ctrl-C), not because the review failed on its own.
-export const stoppedByRun = (s) => s !== null && s.status !== "complete" && typeof s.stopped === "string" && s.stopped !== "";
+// Server-path (model) reviews are never aborted by a halt, yet serverAttempt
+// stamps `stopped` on any review that ends after the halt, so server-path
+// samples are never read as cut off by the run.
+export const stoppedByRun = (s) => s !== null && s.path !== "server" && !(typeof s.reviewer === "string" && s.reviewer.startsWith("model:")) && s.status !== "complete" && typeof s.stopped === "string" && s.stopped !== "";
 
 // One job in a run folder: whether its first attempt folder exists (it
 // started), the next free attempt number, and whether the last saved sample
@@ -168,8 +171,9 @@ export function jobState(out, job) {
   const retriesUsed = Math.max(0, retryFailures - 1);
   // A manifest job carries no reviewer; its saved sample does.
   const reviewer = job.reviewer ?? last?.reviewer ?? null;
-  const stopped = stoppedByRun(last);
-  const retryPending = !stopped && typeof reviewer === "string" && reviewer.startsWith("model:") && last !== null && retryOnce(last, retriesUsed) !== null;
+  const isModel = typeof reviewer === "string" && reviewer.startsWith("model:");
+  const stopped = !isModel && stoppedByRun(last);
+  const retryPending = !stopped && isModel && last !== null && retryOnce(last, retriesUsed) !== null;
   return { started: next > 1, saved: last !== null, done: last !== null && !retryPending && !stopped, retryPending, retriesUsed, next };
 }
 

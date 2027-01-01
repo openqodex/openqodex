@@ -294,6 +294,16 @@ it("refuses conflicting release-run access lines for the same runId without appe
     const before = linesOf(checkout2.log);
     expect(() => selectCases({ ...base, root: checkout2.root, accessLog: checkout2.log })).toThrow(/integrity.*new run id/i);
     expect(linesOf(checkout2.log)).toEqual(before);
+
+    // A converter release-run line (convert/martian.mjs: no build, caseIds or harness) must not block --resume or --add-repeats.
+    const checkout3 = cleanBenchmark();
+    const head3 = git(checkout3.repo, "rev-parse", "HEAD").trim();
+    const base3 = { ...base, runId: "2026-12-01-converted", root: checkout3.root, accessLog: checkout3.log };
+    const first3 = selectCases(base3);
+    appendFileSync(checkout3.log, `${JSON.stringify({ at: "2026-12-01T15:00:00.000Z", suite: "martian", caseCount: 50, purpose: "release-run", runId: base3.runId, release: "0.23.0", by: "tester" })}\n`);
+    expect(selectCases(base3)).toEqual(first3);
+    const oldManifest3 = { suite: "martian", release: "0.23.0", package: record(), build: { package: "npm:0.23.0" } };
+    expect(resolvePackageHarness({ runId: base3.runId, manifest: oldManifest3, accessLog: checkout3.log })).toEqual({ harness: head3, harnessDirty: false });
   }
 
   // True resume passes, even with an unparsable line in the log, and an unparsable line does not mask a real conflict.

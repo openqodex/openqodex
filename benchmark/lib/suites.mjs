@@ -746,6 +746,10 @@ export function selectCases({ suite, split = "dev", subset = null, refs = null, 
             continue;
           }
           if (!prev || typeof prev !== "object" || prev.runId !== runId || prev.purpose !== "release-run") continue;
+          // Converter lines (benchmark/outside/convert/martian.mjs) carry
+          // neither build, caseIds nor harness; resolvePackageHarness skips
+          // lines without harness too.
+          if (!("build" in prev) && !("caseIds" in prev) && !("harness" in prev)) continue;
           const differ = [];
           for (const f of fields) {
             if (prev[f] !== access[f]) {
