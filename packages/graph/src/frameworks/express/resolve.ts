@@ -393,23 +393,30 @@ function run(index: PluginIndex<ExpressFact>): Analysis {
   // an object that names it, or written before `module.exports` is replaced.
   // "replaced" when `exports.n` is written after `module.exports` is replaced:
   // that write changes the old object, which nothing requires.
-  const cjsEntry = (file: string, name: string): { value: Expr; line: number; column: number } | "competing" | "replaced" | null => {
+  const cjsEntry = (file: string, name: string): { value: Expr; line: number; column: number; onModule?: true } | "competing" | "replaced" | null => {
     const f = fx(file);
     if (f.cjsTwice.has(name)) return "competing";
     const own = f.cjs.get(name);
-    const whole = name === "default" ? undefined : f.cjs.get("default");
+    const wholes = name === "default" ? [] : f.cjsDefaults.filter((d) => !d.bare && !d.member);
+    if (wholes.length > 1) return "competing";
+    const whole = wholes[0];
     if (!whole) return own ?? null;
-    if (f.cjsTwice.has("default")) return "competing";
     const members = whole.value.t === "object" ? whole.value.props.filter((p) => p.key === name) : [];
     const hidden = whole.value.t === "object" && (whole.value.more ?? 0) > 0;
+    const hasMethod = whole.methods?.includes(name) === true;
     // `exports.n = x` written after `module.exports` is replaced changes the old object only, unless the new value is `exports` itself.
     const aliased = whole.value.t === "ref" && whole.value.path.length === 1 && whole.value.path[0] === "exports";
     const stale = own?.bare === true && !aliased && !(own.line < whole.line || (own.line === whole.line && own.column < whole.column));
     if (stale) return "replaced";
-    if (own) return members.length > 0 || hidden || own.line < whole.line || (own.line === whole.line && own.column < whole.column) ? "competing" : own;
-    if (members.length > 1 || (members.length === 1 && hidden)) return "competing";
+    if (own) {
+      return members.length > 0 || hidden || hasMethod || own.line < whole.line || (own.line === whole.line && own.column < whole.column)
+        ? "competing"
+        : { value: own.value, line: own.line, column: own.column, ...(whole.onModule && own.onModule ? { onModule: true as const } : {}) };
+    }
+    if (members.length > 1 || (members.length === 1 && (hidden || hasMethod))) return "competing";
+    if (members.length === 1 && whole.methods?.includes("default") && f.cjsDefaults.some((d) => d.member)) return "competing";
     const member = members[0];
-    return member ? { value: member.value, line: whole.line, column: whole.column } : null;
+    return member ? { value: member.value, line: whole.line, column: whole.column, ...(whole.onModule ? { onModule: true as const } : {}) } : null;
   };
   // The string another CommonJS file exports, when the name is bound to its
   // require once: `const n = require("./m")` or `const { n } = require("./m")`.
@@ -425,17 +432,30 @@ function run(index: PluginIndex<ExpressFact>): Analysis {
     const defaults = imported === "default" ? fx(mod.file).cjsDefaults : [];
     const [first, second] = defaults;
     // `const n = require(...)` binds the object, not a `default` property written on it.
-    if (imp.namespace === name && imported === "default" && first?.bare) return null;
-    // `module.exports = { ... }` then `module.exports.default = x`, when the second always runs: a destructured `default` reads `x`.
-    const written = imp.namespace !== name && first && !first.bare && first.value.t === "object" && second?.onModule && defaults.length === 2 ? second : null;
+    if (imp.namespace === name && imported === "default" && (first?.bare || first?.member)) return null;
+    // `module.exports = { ... }` then `module.exports.default = x`, when both always run and the object has no accessor or method named `default`: a destructured `default` reads `x`.
+    const written =
+      imp.namespace !== name &&
+      defaults.length === 2 &&
+      first?.onModule &&
+      !first.bare &&
+      !first.member &&
+      first.value.t === "object" &&
+      !first.value.more &&
+      !first.methods?.includes("default") &&
+      second?.onModule &&
+      second.member
+        ? second
+        : null;
     let entry = written ?? cjsEntry(mod.file, imported);
+    if (!entry || entry === "competing" || entry === "replaced" || !entry.onModule) return null;
     // `const { default: n } = require(...)` reads the property `default` of what
-    // `module.exports` holds, unless the file writes that property itself (`bare`).
-    if (imp.namespace !== name && imported === "default" && !written && entry && entry !== "competing" && entry !== "replaced" && !fx(mod.file).cjs.get("default")?.bare) {
-      const held = entry.value.t === "object" && !entry.value.more ? entry.value.props.filter((p) => p.key === "default") : [];
-      entry = held.length === 1 ? { value: (held[0] as (typeof held)[number]).value, line: entry.line, column: entry.column } : null;
+    // `module.exports` holds, unless the file writes that property itself (`bare` or `member`).
+    if (imp.namespace !== name && imported === "default" && !written && !first?.bare && !first?.member) {
+      const held = entry.value.t === "object" && !entry.value.more && !first?.methods?.includes("default") ? entry.value.props.filter((p) => p.key === "default") : [];
+      entry = held.length === 1 ? { value: (held[0] as (typeof held)[number]).value, line: entry.line, column: entry.column, onModule: true } : null;
     }
-    return entry && entry !== "competing" && entry !== "replaced" && (entry.value.t === "str" || entry.value.t === "dyn") ? entry.value : null;
+    return entry && (entry.value.t === "str" || entry.value.t === "dyn") ? entry.value : null;
   };
   // An export that is a function: middleware or a handler, never a router.
   const notRouter = (file: string, e: Expr): boolean => {
