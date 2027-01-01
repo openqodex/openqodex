@@ -179,26 +179,128 @@ export function planUnexclude(excludeFile: string, line: string, repo: string, r
   };
 }
 
-function isIgnoredByGit(repoRoot: string, path: string): boolean {
-  return spawnSync("git", ["check-ignore", "-q", "--", path], { cwd: repoRoot, env: safeGitEnv(), stdio: "ignore", timeout: 15_000 }).status === 0;
+type IgnoreMatch = { source: string; pattern: string; negated: boolean };
+
+function gitIgnoreMatch(repoRoot: string, path: string): IgnoreMatch | null {
+  const r = spawnSync("git", ["check-ignore", "-v", "-z", "--stdin"], {
+    cwd: repoRoot,
+    env: safeGitEnv(),
+    input: `${path}\0`,
+    encoding: "utf8",
+    timeout: 15_000,
+  });
+  if (r.status !== 0 || !r.stdout) return null;
+  const parts = r.stdout.split("\0");
+  // Format: <source>\0<linenum>\0<pattern>\0<pathname>\0
+  if (parts.length < 4 || parts[0] === "" || parts[2] === "") return null;
+  const pattern = parts[2];
+  return { source: parts[0], pattern, negated: pattern.startsWith("!") };
+}
+
+function sameResolvedPath(a: string, b: string): boolean {
+  const norm = (p: string): string => {
+    try {
+      return realpathSync(p);
+    } catch {
+      return resolve(p);
+    }
+  };
+  return norm(a) === norm(b);
+}
+
+function isExcludeFileSource(repoRoot: string, source: string, excludeFile: string | null): boolean {
+  if (excludeFile === null) return false;
+  if (source === ".git/info/exclude") return true;
+  const resolved = isAbsolute(source) ? source : resolve(repoRoot, source);
+  return sameResolvedPath(resolved, excludeFile);
+}
+
+function isExplicitNegation(pattern: string, name: string): boolean {
+  if (!pattern.startsWith("!")) return false;
+  const body = pattern.slice(1);
+  if (/[*?[\]]/.test(body)) return false;
+  return body === name || body.endsWith(`/${name}`);
+}
+
+function isIgnoredByGitignoreFiles(repoRoot: string, path: string): boolean {
+  const r = spawnSync("git", ["ls-files", "--others", "--ignored", "--exclude-per-directory=.gitignore", "--", path], {
+    cwd: repoRoot,
+    env: safeGitEnv(),
+    encoding: "utf8",
+    timeout: 15_000,
+  });
+  return r.status === 0 && r.stdout.trim() !== "";
+}
+
+// Removes `dir` and any empty ancestor folders strictly inside `repoRoot`.
+export function removeEmptyRepoFolders(guard: Guard, dir: string, repoRoot: string): void {
+  let cur = resolve(dir);
+  const root = resolve(repoRoot);
+  while (cur !== root) {
+    const rel = relative(root, cur);
+    if (rel === "" || rel.startsWith("..") || isAbsolute(rel)) break;
+    try {
+      if (!guard.removeEmptyFolder(cur)) break;
+    } catch {
+      break;
+    }
+    const parent = dirname(cur);
+    if (parent === cur) break;
+    cur = parent;
+  }
 }
 
 // Keeps a user-scope rule file in the repository out of commits without
 // writing inside `.git`: creates a self-ignoring `.gitignore` beside the
-// rule file when none exists, or appends the rule's filename to an existing
-// one unless git already ignores the rule.
-export function planRuleGitignore(rulePath: string, repoRoot: string, record: InstallRecord, guard: Guard): Action {
+// rule file when none exists, or appends the anchored rule filename to an
+// existing one unless git already ignores the rule.
+export function planRuleGitignore(
+  rulePath: string,
+  repoRoot: string,
+  record: InstallRecord,
+  guard: Guard,
+  excludeFile: string | null = null,
+): Action {
   const dir = dirname(rulePath);
   const name = basename(rulePath);
+  const pattern = `/${name}`;
   const ignoreFile = join(dir, ".gitignore");
   guard.check(ignoreFile);
   const text = readText(ignoreFile);
-  if (text !== null) {
-    if (lines(text).includes(name) || isIgnoredByGit(repoRoot, rulePath)) {
-      return { verb: "skip", path: ignoreFile, note: `${name} already ignored by git` };
+  const match = gitIgnoreMatch(repoRoot, rulePath);
+
+  if (match !== null) {
+    if (match.negated) {
+      // Do not fight an explicit negation for this file, or any negation in
+      // `.git/info/exclude` (which overrides every `.gitignore`).
+      if (isExplicitNegation(match.pattern, name) || isExcludeFileSource(repoRoot, match.source, excludeFile)) {
+        return { verb: "skip", path: ignoreFile, note: `${name} is unignored by ${match.pattern} in ${match.source}; left alone` };
+      }
+    } else {
+      const ownLegacyExclude =
+        isExcludeFileSource(repoRoot, match.source, excludeFile) &&
+        excludeFile !== null &&
+        record.excludes.some((e) => sameResolvedPath(e.file, excludeFile) && e.line === match.pattern);
+      if (!ownLegacyExclude) {
+        return { verb: "skip", path: ignoreFile, note: `${name} already ignored by git` };
+      }
+      // Ignored only by our own legacy `.git/info/exclude` line: write the
+      // local `.gitignore` unless `.gitignore` files already cover the rule.
+      const coveredByGitignore =
+        readText(rulePath) !== null
+          ? isIgnoredByGitignoreFiles(repoRoot, rulePath)
+          : text !== null &&
+            (record.files.some((f) => f.path === ignoreFile && sha256(text) === f.sha256) ||
+              (record.excludes.some((e) => e.file === ignoreFile && e.line === pattern && e.repo === repoRoot) && lines(text).includes(pattern)));
+      if (coveredByGitignore) {
+        return { verb: "skip", path: ignoreFile, note: `${name} already ignored by git` };
+      }
     }
-    const next = text === "" ? `${name}\n` : `${text}${text.endsWith("\n") ? "" : "\n"}${name}\n`;
-    const mine = { file: ignoreFile, line: name, repo: repoRoot };
+  }
+
+  if (text !== null) {
+    const next = text === "" ? `${pattern}\n` : `${text}${text.endsWith("\n") ? "" : "\n"}${pattern}\n`;
+    const mine = { file: ignoreFile, line: pattern, repo: repoRoot };
     return {
       verb: "append",
       path: ignoreFile,
@@ -206,15 +308,13 @@ export function planRuleGitignore(rulePath: string, repoRoot: string, record: In
       guard: { path: ignoreFile, before: text },
       apply: () => {
         guard.write(ignoreFile, next, { keepMode: true });
-        record.excludes = record.excludes.filter((e) => !(e.file === ignoreFile && e.line === name && e.repo === repoRoot));
+        record.files = record.files.filter((f) => f.path !== ignoreFile);
+        record.excludes = record.excludes.filter((e) => !(e.file === ignoreFile && e.line === pattern && e.repo === repoRoot));
         record.excludes.push(mine);
       },
     };
   }
-  if (isIgnoredByGit(repoRoot, rulePath)) {
-    return { verb: "skip", path: ignoreFile, note: `${name} already ignored by git` };
-  }
-  const content = `.gitignore\n${name}\n`;
+  const content = `/.gitignore\n${pattern}\n`;
   return {
     verb: "create",
     path: ignoreFile,
@@ -222,6 +322,7 @@ export function planRuleGitignore(rulePath: string, repoRoot: string, record: In
     guard: { path: ignoreFile, before: null },
     apply: () => {
       guard.write(ignoreFile, content, { keepMode: true });
+      record.excludes = record.excludes.filter((e) => !(e.file === ignoreFile && e.line === pattern && e.repo === repoRoot));
       record.files = record.files.filter((f) => f.path !== ignoreFile);
       record.files.push({ path: ignoreFile, sha256: sha256(content), usesLauncher: false });
     },
@@ -231,6 +332,7 @@ export function planRuleGitignore(rulePath: string, repoRoot: string, record: In
 export function planRuleGitignoreRemoval(rulePath: string, repoRoot: string, record: InstallRecord, guard: Guard): Action | null {
   const dir = dirname(rulePath);
   const name = basename(rulePath);
+  const pattern = `/${name}`;
   const ignoreFile = join(dir, ".gitignore");
   const rec = record.files.find((f) => f.path === ignoreFile);
   if (rec !== undefined) {
@@ -255,13 +357,9 @@ export function planRuleGitignoreRemoval(rulePath: string, repoRoot: string, rec
       apply: () => {
         guard.remove(ignoreFile);
         forget();
-        try {
-          guard.removeEmptyFolder(dir);
-        } catch {
-          // folder is not empty or not ours
-        }
+        removeEmptyRepoFolders(guard, dir, repoRoot);
       },
     };
   }
-  return planUnexclude(ignoreFile, name, repoRoot, record, guard);
+  return planUnexclude(ignoreFile, pattern, repoRoot, record, guard);
 }

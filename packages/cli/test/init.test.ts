@@ -445,10 +445,196 @@ describe("init, files the developer owns or edited", () => {
     mkdirSync(join(ignore, ".."), { recursive: true });
     writeFileSync(ignore, "local.mdc\n");
     expect(cli(s, ["init", "--yes", "--no-repo", "--agent", "cursor"]).status).toBe(0);
-    expect(readFileSync(ignore, "utf8")).toBe("local.mdc\nopenqodex.mdc\n");
+    expect(readFileSync(ignore, "utf8")).toBe("local.mdc\n/openqodex.mdc\n");
     expect(readFileSync(join(s.repo, ".git/info/exclude"), "utf8")).not.toContain("openqodex");
     expect(cli(s, ["init", "--uninstall", "--yes", "--agent", "cursor"]).status).toBe(0);
     expect(readFileSync(ignore, "utf8")).toBe("local.mdc\n");
+  });
+
+  it("removes generated rule .gitignore files when switching from user scope to project scope", () => {
+    const s = sandbox();
+    expect(cli(s, ["init", "--yes", "--no-repo", "--agent", "cline", "--agent", "cursor"]).status).toBe(0);
+    expect(existsSync(join(s.repo, ".clinerules/.gitignore"))).toBe(true);
+    expect(existsSync(join(s.repo, ".cursor/rules/.gitignore"))).toBe(true);
+
+    expect(cli(s, ["init", "--yes", "--project", "--agent", "cline", "--agent", "cursor"]).status).toBe(0);
+    expect(existsSync(join(s.repo, ".clinerules/.gitignore"))).toBe(false);
+    expect(existsSync(join(s.repo, ".cursor/rules/.gitignore"))).toBe(false);
+    const rec1 = readJson<{ files: { path: string }[]; excludes: { file: string }[] }>(join(s.oqHome, "install.json"));
+    expect(rec1.files.some((f) => f.path === join(s.repo, ".clinerules/.gitignore") || f.path === join(s.repo, ".cursor/rules/.gitignore"))).toBe(false);
+    expect(rec1.excludes).toEqual([]);
+    git(s.repo, "add", "-A");
+    const staged1 = git(s.repo, "diff", "--cached", "--name-only").trim().split("\n");
+    expect(staged1).toContain(".clinerules/openqodex.md");
+    expect(staged1).toContain(".cursor/rules/openqodex.mdc");
+  });
+
+  it("removes only its appended rule .gitignore line and legacy .git/info/exclude line when switching to project scope", () => {
+    // Developer's own .gitignore with an appended installer line keeps only the developer's lines.
+    const a = sandbox();
+    const ignore = join(a.repo, ".cursor/rules/.gitignore");
+    mkdirSync(dirname(ignore), { recursive: true });
+    writeFileSync(ignore, "local.mdc\n");
+    expect(cli(a, ["init", "--yes", "--no-repo", "--agent", "cursor"]).status).toBe(0);
+    expect(cli(a, ["init", "--yes", "--project", "--agent", "cursor"]).status).toBe(0);
+    expect(readFileSync(ignore, "utf8")).toBe("local.mdc\n");
+    expect(readJson<{ excludes: unknown[] }>(join(a.oqHome, "install.json")).excludes).toEqual([]);
+    git(a.repo, "add", "-A");
+    expect(git(a.repo, "diff", "--cached", "--name-only").trim().split("\n")).toContain(".cursor/rules/openqodex.mdc");
+
+    // Legacy .git/info/exclude line recorded by an older version is also removed on switch to project scope.
+    const l = sandbox();
+    expect(cli(l, ["init", "--yes", "--no-repo", "--agent", "cursor"]).status).toBe(0);
+    unlinkSync(join(l.repo, ".cursor/rules/.gitignore"));
+    const exclude = join(l.repo, ".git/info/exclude");
+    const legacyLine = "/.cursor/rules/openqodex.mdc";
+    writeFileSync(exclude, `${legacyLine}\n`);
+    const recPath = join(l.oqHome, "install.json");
+    const recL = readJson<{ files: { path: string }[]; excludes: { file: string; line: string; repo: string }[] }>(recPath);
+    recL.files = recL.files.filter((f) => f.path !== join(l.repo, ".cursor/rules/.gitignore"));
+    recL.excludes.push({ file: exclude, line: legacyLine, repo: l.repo });
+    writeFileSync(recPath, `${JSON.stringify(recL, null, 2)}\n`);
+
+    expect(cli(l, ["init", "--yes", "--project", "--agent", "cursor"]).status).toBe(0);
+    expect(readFileSync(exclude, "utf8")).not.toContain(legacyLine);
+    expect(readJson<{ excludes: unknown[] }>(recPath).excludes).toEqual([]);
+    git(l.repo, "add", "-A");
+    expect(git(l.repo, "diff", "--cached", "--name-only").trim().split("\n")).toContain(".cursor/rules/openqodex.mdc");
+  });
+
+  it("anchors generated and appended rule .gitignore patterns so files of the same name in subfolders stay visible to git", () => {
+    const s = sandbox();
+    expect(cli(s, ["init", "--yes", "--no-repo", "--agent", "cursor", "--agent", "cline"]).status).toBe(0);
+    expect(readFileSync(join(s.repo, ".cursor/rules/.gitignore"), "utf8")).toBe("/.gitignore\n/openqodex.mdc\n");
+    expect(readFileSync(join(s.repo, ".clinerules/.gitignore"), "utf8")).toBe("/.gitignore\n/openqodex.md\n");
+
+    mkdirSync(join(s.repo, ".cursor/rules/sub"), { recursive: true });
+    writeFileSync(join(s.repo, ".cursor/rules/sub/openqodex.mdc"), "team nested rule\n");
+    writeFileSync(join(s.repo, ".cursor/rules/sub/.gitignore"), "tmp\n");
+    mkdirSync(join(s.repo, ".clinerules/sub"), { recursive: true });
+    writeFileSync(join(s.repo, ".clinerules/sub/openqodex.md"), "team nested cline rule\n");
+    writeFileSync(join(s.repo, ".clinerules/sub/.gitignore"), "tmp\n");
+
+    const st = status(s);
+    expect(st).toContain("?? .cursor/rules/sub/openqodex.mdc\n");
+    expect(st).toContain("?? .cursor/rules/sub/.gitignore\n");
+    expect(st).toContain("?? .clinerules/sub/openqodex.md\n");
+    expect(st).toContain("?? .clinerules/sub/.gitignore\n");
+    expect(st).not.toContain("?? .cursor/rules/openqodex.mdc\n");
+    expect(st).not.toContain("?? .clinerules/openqodex.md\n");
+
+    // Appended pattern is anchored too and recorded as /openqodex.mdc.
+    const a = sandbox();
+    const ignore = join(a.repo, ".cursor/rules/.gitignore");
+    mkdirSync(join(a.repo, ".cursor/rules/sub"), { recursive: true });
+    writeFileSync(ignore, "local.mdc\n");
+    writeFileSync(join(a.repo, ".cursor/rules/sub/openqodex.mdc"), "team nested rule\n");
+    expect(cli(a, ["init", "--yes", "--no-repo", "--agent", "cursor"]).status).toBe(0);
+    expect(readFileSync(ignore, "utf8")).toBe("local.mdc\n/openqodex.mdc\n");
+    expect(status(a)).toContain("?? .cursor/rules/sub/openqodex.mdc\n");
+    expect(status(a)).not.toContain("?? .cursor/rules/openqodex.mdc\n");
+    expect(readJson<{ excludes: { file: string; line: string }[] }>(join(a.oqHome, "install.json")).excludes).toContainEqual(
+      expect.objectContaining({ file: ignore, line: "/openqodex.mdc" }),
+    );
+  });
+
+  it("asks git instead of scanning .gitignore text when a broad negation makes the rule visible", () => {
+    const b = sandbox();
+    const bIgnore = join(b.repo, ".cursor/rules/.gitignore");
+    mkdirSync(dirname(bIgnore), { recursive: true });
+    writeFileSync(bIgnore, "openqodex.mdc\n!*.mdc\n");
+    expect(cli(b, ["init", "--yes", "--no-repo", "--agent", "cursor"]).status).toBe(0);
+    expect(readFileSync(bIgnore, "utf8")).toBe("openqodex.mdc\n!*.mdc\n/openqodex.mdc\n");
+    expect(status(b)).not.toContain(".cursor/rules/openqodex.mdc");
+    const second = cli(b, ["init", "--yes", "--no-repo", "--agent", "cursor"]);
+    expect(second.status).toBe(0);
+    expect(second.stdout).toContain("Nothing to change");
+    expect(readFileSync(bIgnore, "utf8")).toBe("openqodex.mdc\n!*.mdc\n/openqodex.mdc\n");
+    expect(cli(b, ["init", "--uninstall", "--yes", "--agent", "cursor"]).status).toBe(0);
+    expect(readFileSync(bIgnore, "utf8")).toBe("openqodex.mdc\n!*.mdc\n");
+  });
+
+  it("does not fight an explicit negation for the rule in .gitignore", () => {
+    for (const content of ["*.mdc\n!openqodex.mdc\n", "/openqodex.mdc\n!/openqodex.mdc\n"]) {
+      const e = sandbox();
+      const eIgnore = join(e.repo, ".cursor/rules/.gitignore");
+      mkdirSync(dirname(eIgnore), { recursive: true });
+      writeFileSync(eIgnore, content);
+      const dry = cli(e, ["init", "--dry-run", "--no-repo", "--agent", "cursor"]);
+      expect(dry.status).toBe(0);
+      expect(dry.stdout).not.toContain("openqodex.mdc already ignored by git");
+      expect(cli(e, ["init", "--yes", "--no-repo", "--agent", "cursor"]).status).toBe(0);
+      expect(readFileSync(eIgnore, "utf8")).toBe(content);
+    }
+  });
+
+  it("clears the stale whole-file .gitignore record when reinstall appends to a developer-replaced .gitignore, so uninstall removes the appended line", () => {
+    const s = sandbox();
+    const ignore = join(s.repo, ".cursor/rules/.gitignore");
+    expect(cli(s, ["init", "--yes", "--no-repo", "--agent", "cursor"]).status).toBe(0);
+    writeFileSync(ignore, "local.mdc\n");
+    expect(cli(s, ["init", "--yes", "--no-repo", "--agent", "cursor"]).status).toBe(0);
+    expect(readFileSync(ignore, "utf8")).toBe("local.mdc\n/openqodex.mdc\n");
+    const rec = readJson<{ files: { path: string }[]; excludes: { file: string; line: string }[] }>(join(s.oqHome, "install.json"));
+    expect(rec.files.some((f) => f.path === ignore)).toBe(false);
+    expect(rec.excludes).toContainEqual(expect.objectContaining({ file: ignore, line: "/openqodex.mdc" }));
+
+    expect(cli(s, ["init", "--uninstall", "--yes", "--agent", "cursor"]).status).toBe(0);
+    expect(readFileSync(ignore, "utf8")).toBe("local.mdc\n");
+    expect(existsSync(join(s.oqHome, "install.json"))).toBe(false);
+  });
+
+  it("writes a local rule .gitignore when the rule is only ignored by the installer's own legacy .git/info/exclude line", () => {
+    const s = sandbox();
+    const other = join(s.root, "other worktree");
+    git(s.repo, "worktree", "add", "-q", "-b", "other", other);
+    expect(cli(s, ["init", "--yes", "--no-repo", "--agent", "cursor"]).status).toBe(0);
+
+    // Simulate an older install in the main worktree using .git/info/exclude instead of a local .gitignore.
+    unlinkSync(join(s.repo, ".cursor/rules/.gitignore"));
+    const exclude = join(s.repo, ".git/info/exclude");
+    const legacyLine = "/.cursor/rules/openqodex.mdc";
+    writeFileSync(exclude, `${legacyLine}\n`);
+    const recPath = join(s.oqHome, "install.json");
+    const rec = readJson<{ files: { path: string }[]; excludes: { file: string; line: string; repo: string }[] }>(recPath);
+    rec.files = rec.files.filter((f) => f.path !== join(s.repo, ".cursor/rules/.gitignore"));
+    rec.excludes.push({ file: exclude, line: legacyLine, repo: s.repo });
+    writeFileSync(recPath, `${JSON.stringify(rec, null, 2)}\n`);
+
+    // Installing in the second worktree still writes a local .gitignore there and is idempotent on rerun.
+    expect(cli(s, ["init", "--yes", "--no-repo", "--agent", "cursor"], { cwd: other }).status).toBe(0);
+    expect(readFileSync(join(other, ".cursor/rules/.gitignore"), "utf8")).toBe("/.gitignore\n/openqodex.mdc\n");
+    const rerun = cli(s, ["init", "--yes", "--no-repo", "--agent", "cursor"], { cwd: other });
+    expect(rerun.status).toBe(0);
+    expect(rerun.stdout).toContain("Nothing to change");
+
+    // Uninstalling the main worktree removes the shared legacy exclude line, but the second worktree stays clean.
+    expect(cli(s, ["init", "--uninstall", "--yes", "--agent", "cursor"]).status).toBe(0);
+    expect(readFileSync(exclude, "utf8")).not.toContain(legacyLine);
+    expect(git(other, "status", "--porcelain", "--untracked-files=all")).toBe(REPO_FOLDER_STATUS);
+
+    // Uninstalling the second worktree cleans up its rule, .gitignore and empty folders.
+    expect(cli(s, ["init", "--uninstall", "--yes", "--agent", "cursor"], { cwd: other }).status).toBe(0);
+    expect(existsSync(join(other, ".cursor"))).toBe(false);
+    expect(existsSync(recPath)).toBe(false);
+  });
+
+  it("second init changes nothing and uninstall leaves no rule file, no empty folder and no record entry", () => {
+    const s = sandbox();
+    const startStatus = status(s);
+    expect(cli(s, ["init", "--yes", "--no-repo", "--agent", "cursor", "--agent", "cline"]).status).toBe(0);
+    const before = snapshot(s);
+    const second = cli(s, ["init", "--yes", "--no-repo", "--agent", "cursor", "--agent", "cline"]);
+    expect(second.status, second.stderr).toBe(0);
+    expect(second.stdout).toContain("Nothing to change");
+    expect(snapshot(s)).toEqual(before);
+
+    expect(cli(s, ["init", "--uninstall", "--yes", "--agent", "cursor", "--agent", "cline"]).status).toBe(0);
+    expect(existsSync(join(s.repo, ".cursor"))).toBe(false);
+    expect(existsSync(join(s.repo, ".clinerules"))).toBe(false);
+    expect(existsSync(join(s.repo, ".openqodex"))).toBe(false);
+    expect(existsSync(join(s.oqHome, "install.json"))).toBe(false);
+    expect(status(s)).toBe(startStatus);
   });
 
   it("leaves a legacy global Cline rule untouched on init and removes it on uninstall", () => {
@@ -1005,14 +1191,25 @@ describe("31. uninstalling one agent keeps the repo setup another agent still us
     expect(existsSync(path), "the record").toBe(false);
   });
 
-  it("31. a user-scope uninstall keeps the local ignore file of a rule file that stays", () => {
+  it("31. a user-scope uninstall keeps a project-scope rule with no ignore entry left behind, and keeps the local ignore file of an edited user-scope rule", () => {
     const s = sandbox();
     init(s, ["--agent", "cursor", "--no-repo"]);
-    // The project-scope Cursor rule now stands where the user-scope one was.
+    // Switching to project scope replaces the rule and removes the local ignore file.
     init(s, ["--project", "--agent", "cursor"]);
+    expect(existsSync(join(s.repo, ".cursor/rules/.gitignore")), "removed on project-scope install").toBe(false);
     init(s, ["--uninstall", "--agent", "cursor"]);
     expect(existsSync(join(s.repo, ".cursor/rules/openqodex.mdc")), "the project-scope rule").toBe(true);
-    expect(readFileSync(join(s.repo, ".cursor/rules/.gitignore"), "utf8")).toContain("openqodex.mdc");
+    expect(existsSync(join(s.repo, ".cursor/rules/.gitignore")), "no ignore file left behind").toBe(false);
+    expect(readFileSync(join(s.repo, ".git/info/exclude"), "utf8")).not.toContain(".cursor/rules/openqodex.mdc");
+
+    // An edited user-scope rule stays on user-scope uninstall, and so does its local ignore file.
+    const e = sandbox();
+    init(e, ["--agent", "cursor", "--no-repo"]);
+    const rule = join(e.repo, ".cursor/rules/openqodex.mdc");
+    writeFileSync(rule, `${readFileSync(rule, "utf8")}\nMy own note.\n`);
+    init(e, ["--uninstall", "--agent", "cursor"]);
+    expect(readFileSync(rule, "utf8")).toContain("My own note.");
+    expect(readFileSync(join(e.repo, ".cursor/rules/.gitignore"), "utf8")).toBe("/.gitignore\n/openqodex.mdc\n");
   });
 
   it("31. a recorded project-scope Cursor that a git pull moved to another version keeps the repo setup on a full user-scope uninstall", () => {
@@ -1030,11 +1227,13 @@ describe("31. uninstalling one agent keeps the repo setup another agent still us
     expect(existsSync(join(s.oqHome, "bin/openqodex")), "the git hook still calls the launcher").toBe(true);
   });
 
-  it("31. a project-scope uninstall that removes the rule removes the local ignore file a user-scope rule left at its path", () => {
+  it("31. switching to project scope then uninstalling both scopes removes the rule and leaves no ignore entry behind", () => {
     const s = sandbox();
     init(s, ["--agent", "cursor", "--no-repo"]);
     init(s, ["--project", "--agent", "cursor"]);
+    expect(existsSync(join(s.repo, ".cursor/rules/.gitignore"))).toBe(false);
     init(s, ["--uninstall"]);
+    expect(existsSync(join(s.repo, ".cursor/rules/openqodex.mdc")), "user-scope uninstall keeps the project-scope rule").toBe(true);
     init(s, ["--project", "--uninstall"]);
     expect(existsSync(join(s.repo, ".cursor/rules/openqodex.mdc"))).toBe(false);
     expect(existsSync(join(s.repo, ".cursor/rules/.gitignore"))).toBe(false);
