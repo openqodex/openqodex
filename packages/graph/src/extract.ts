@@ -159,7 +159,9 @@ import type { TreeVisitor } from "./walk.js";
 // (`results`, #382); an imported name the file only exports again says so
 // (`exportedOnly`, #383); a definition inside a route handler written in place
 // has the owner of the code around the handler, never the route's label (#393).
-export const EXTRACTOR_VERSION = 58;
+// 59: Java void and primitive method results carry kind "primitive", while
+// unreadable return types stay null (#256).
+export const EXTRACTOR_VERSION = 59;
 
 type Frame = {
   def: number; // the definition this frame belongs to, -1 for none
@@ -4814,6 +4816,20 @@ function javaDims(t: TypeRef | null, declarator: Node | null | undefined): TypeR
   return t && declarator?.childForFieldName("dimensions") ? { ...t, elem: true } : t;
 }
 
+const JAVA_PRIMITIVE_TYPES = new Set(["void_type", "boolean_type", "integral_type", "floating_point_type"]);
+
+// A Java void or primitive return type cannot have methods, so it is
+// distinguished from an unreadable return type (which stays null).
+function javaPrimitiveResult(node: Node | null): TypeRef | null {
+  let cur = node;
+  let steps = 0;
+  while (cur?.type === "annotated_type" && steps++ < MAX_TYPE_DEPTH) {
+    cur = cur.namedChildren.find((c) => c.type !== "marker_annotation" && c.type !== "annotation") ?? null;
+  }
+  if (!cur || !JAVA_PRIMITIVE_TYPES.has(cur.type)) return null;
+  return { kind: "primitive", name: cur.text, qualifier: null, ...pos(cur) };
+}
+
 // A field whose type names no class (a type parameter, a primitive): an
 // entry that names nothing, so the field hides one of a base class.
 function opaqueType(at: Node): TypeRef {
@@ -5295,11 +5311,13 @@ function extractJava(tree: Tree, readers: readonly TreeVisitor[]): FileFacts {
     const isCtor = node.type === "constructor_declaration" || compact;
     const body = node.childForFieldName("body");
     const typeNode = node.childForFieldName("type");
+    const hasDims = Boolean(node.childForFieldName("dimensions"));
     const resultName = typeNode?.type === "type_identifier" ? typeNode.text : null;
     const param = resultName && !typeParams?.has(resultName) ? [...(cls.typeParams?.keys() ?? [])].indexOf(resultName) : -1;
-    const result: TypeRef | null = param >= 0 && typeNode
+    const ref: TypeRef | null = param >= 0 && typeNode
       ? { kind: "param", name: resultName as string, qualifier: null, ...pos(typeNode), param }
       : javaTypeRef(typeNode);
+    const result: TypeRef | null = hasDims ? javaDims(ref, node) : (ref ?? javaPrimitiveResult(typeNode));
     const results = isCtor ? [{ name: owner.name, qualifier: owner.owner, ...pos(name) }] : [result];
     const def = ctx.addDef(node, name, "method", {
       owner: cls.cls,

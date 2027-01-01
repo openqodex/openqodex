@@ -72,7 +72,10 @@ export type TypeRef = {
   bound?: BoundImport;
   rel?: "implements" | "include" | "prepend" | "extend";
   args?: TypeRef[]; // Java and TypeScript type arguments, in declaration order.
-  kind?: "param"; // A Java result, or a TypeScript member, naming a class or interface type parameter.
+  // Java: a class/interface type parameter ("param"), or a void or primitive
+  // return type ("primitive", which cannot have methods). TypeScript: a
+  // generic alias member naming a type parameter ("param").
+  kind?: "param" | "primitive";
   param?: number; // The class type parameter's index.
   // TypeScript only. `fields`: an object type written in place (name "{}")
   // or an object literal a function returns, its members' types; a method

@@ -104,7 +104,9 @@ export const SHAPE_CAP = 20;
 // configs its tsconfig.json references (TsConfig.builds, #252); a property
 // typed by an interface with a call signature holds a function (#382); a type
 // imported only to be exported again leaves no unknown (#383).
-export const RESOLVER_VERSION = 39;
+// 40: a chained call drops same-named overloads only when their result is void
+// or primitive, never when the result type is unreadable (#256).
+export const RESOLVER_VERSION = 40;
 
 // How a base written as an expression stands in a lookup order.
 const DYNAMIC_BASE = "\u0000a base written as an expression";
@@ -1498,7 +1500,7 @@ export function createWorld(input: ResolveInput): World {
   const typeKey = (file: string, family: Family, t: TypeRef, depth = 0, asType = false, nesting: string | null = null): TypeHit => {
     // A member path, an intersection or an object type written in place: read structurally.
     if (family === "js" && (t.path || t.parts || t.fields) && !t.elem && depth <= MAX_TYPE_DEPTH) return asType ? null : toHit({ file, family, t, ev: null }, depth);
-    if (t.elem || t.param !== undefined || depth > MAX_TYPE_DEPTH) return null;
+    if (t.elem || t.param !== undefined || t.kind === "primitive" || depth > MAX_TYPE_DEPTH) return null;
     if (t.promise) return "ext";
     if (t.result !== undefined) return asType ? null : resultType(file, family, t, depth, nesting);
     if (family === "java") return javaTypeKey(file, t, asType, nesting);
@@ -1759,12 +1761,7 @@ export function createWorld(input: ResolveInput): World {
       receiver = on;
       const hit = methodOn(on.key, t.name, "i", 0);
       if (!hit || !("ids" in hit)) return null;
-      const ids = hit.ids.filter((id) => {
-        const def = defById.get(id);
-        return def ? declaredOn(def, t)?.result : undefined;
-      });
-      if (ids.length === 0) return null;
-      found = { ids, ev: hit.ev ? chain(on.ev, hit.ev) : on.ev };
+      found = { ids: hit.ids, ev: hit.ev ? chain(on.ev, hit.ev) : on.ev };
     } else {
       found = t.localDef !== undefined ? localTarget(file, t.localDef) : resultTargets[family](file, t, nesting);
       // A function outside the repository may hand its callback a value of the repository.
@@ -1774,8 +1771,20 @@ export function createWorld(input: ResolveInput): World {
       if (key && found && !t.item && !t.callback) return { key, ev: found.ev };
     }
     if (!found) return null;
+    const ids = found.ids.filter((id) => {
+      const def = defById.get(id);
+      if (!def) return false;
+      const declared = declaredOn(def, t);
+      // A callback argument only comes from an overload that declares one.
+      if (t.callback) return declared?.result !== undefined;
+      // A void or primitive result cannot be the receiver of a chained call,
+      // so dropping that overload is sound; an unreadable result stays so it
+      // leaves the chain unresolved.
+      return declared?.result?.kind !== "primitive";
+    });
+    if (ids.length === 0) return null;
     let out: TypeHit = null;
-    for (const id of found.ids) {
+    for (const id of ids) {
       const def = defById.get(id);
       const declared = def ? declaredOn(def, t) : null;
       const from = declared?.from;
