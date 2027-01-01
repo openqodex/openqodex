@@ -142,9 +142,14 @@ export function runManifest({ startedAt, settings, jobs }) {
   return { version: 3, started_at: startedAt, ...settings, rulesVersion: RULES_VERSION, planned: jobs.length, jobs: jobs.map(({ jobId, caseId, config, repeat }) => ({ jobId, caseId, config, repeat })), ended: null };
 }
 
+// Whether a saved attempt did not finish because the run itself was stopped
+// (for example SIGTERM or Ctrl-C), not because the review failed on its own.
+export const stoppedByRun = (s) => s !== null && s.status !== "complete" && typeof s.stopped === "string" && s.stopped !== "";
+
 // One job in a run folder: whether its first attempt folder exists (it
 // started), the next free attempt number, and whether the last saved sample
-// leaves a retry pending. Unsaved folders use a number but no retry (failure 10).
+// leaves a retry pending or was cut off because the run itself stopped.
+// Unsaved folders use a number but no retry (failure 10).
 export function jobState(out, job) {
   let next = 1;
   let last = null;
@@ -155,7 +160,7 @@ export function jobState(out, job) {
     const saved = existsSync(sample) ? readSample(sample) : null;
     if (saved !== null) {
       last = saved;
-      if (retryOnce(last, 0) !== null) retryFailures++;
+      if (!stoppedByRun(last) && retryOnce(last, 0) !== null) retryFailures++;
     }
     next++;
   }
@@ -163,8 +168,9 @@ export function jobState(out, job) {
   const retriesUsed = Math.max(0, retryFailures - 1);
   // A manifest job carries no reviewer; its saved sample does.
   const reviewer = job.reviewer ?? last?.reviewer ?? null;
-  const retryPending = typeof reviewer === "string" && reviewer.startsWith("model:") && last !== null && retryOnce(last, retriesUsed) !== null;
-  return { started: next > 1, saved: last !== null, done: last !== null && !retryPending, retryPending, retriesUsed, next };
+  const stopped = stoppedByRun(last);
+  const retryPending = !stopped && typeof reviewer === "string" && reviewer.startsWith("model:") && last !== null && retryOnce(last, retriesUsed) !== null;
+  return { started: next > 1, saved: last !== null, done: last !== null && !retryPending && !stopped, retryPending, retriesUsed, next };
 }
 
 function readSample(path) {
