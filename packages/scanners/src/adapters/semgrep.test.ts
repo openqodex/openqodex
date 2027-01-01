@@ -335,10 +335,10 @@ process.stdout.write(JSON.stringify({ results }));
       path.join(repo, "config.env"),
       Array.from({ length: 80 }, (_, i) => `SERVICE_TOKEN_${String(i).padStart(2, "0")}=example_placeholder_value_${"a".repeat(45)}`).join("\n") + "\n",
     );
-    // Normal 20 KB source file with one 5 KB embedded string literal must NOT be skipped
+    // Normal 8 KB source file with one 4.5 KB embedded string near the top must NOT be skipped
     fs.writeFileSync(
       path.join(repo, "with-blob.js"),
-      "const header = 'hello world';\n".repeat(400) + `const blob = "${"a".repeat(5000)}";\n` + "export function run(x) { return eval(x); }\n".repeat(100),
+      "const header = 'hello world';\n".repeat(60) + `const blob = "${"a".repeat(4500)}";\n` + "export function run(x) { return eval(x); }\n".repeat(50),
     );
 
     const scratch = makeScratch();

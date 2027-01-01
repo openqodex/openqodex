@@ -60,7 +60,8 @@ const MINIFIED_SAMPLE_BYTES = 16_384;
 const MINIFIED_MAX_WS_RATIO = 0.07;
 const MINIFIED_AVG_LINE_BYTES = 500;
 const MINIFIED_DENSE_AVG_LINE_BYTES = 200;
-const MINIFIED_LONG_LINE_BYTES = 4_096;
+const MINIFIED_LONG_LINE_BYTES = 8_192;
+const MINIFIED_LONG_LINE_SHARE = 0.75;
 
 const RULE_PACKS = ["p/default", "p/security-audit", "p/secrets"];
 
@@ -220,7 +221,7 @@ export function isMinifiedContent(sample: Buffer): boolean {
   const avgLineBytes = sample.length / (newlines + 1);
   if (avgLineBytes > MINIFIED_AVG_LINE_BYTES) return true;
   if (wsRatio < MINIFIED_MAX_WS_RATIO && avgLineBytes > MINIFIED_DENSE_AVG_LINE_BYTES) return true;
-  if (maxLine >= MINIFIED_LONG_LINE_BYTES && maxLine >= sample.length / 2) return true;
+  if (maxLine >= MINIFIED_LONG_LINE_BYTES && maxLine >= sample.length * MINIFIED_LONG_LINE_SHARE) return true;
   return false;
 }
 

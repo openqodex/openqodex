@@ -932,12 +932,13 @@ export async function runReview(o: ReviewOptions): Promise<number> {
       if (r.ended === "reviewed" && r.causes?.some((c) => !isRetryableCause(c.cause))) return false;
       return undefined;
     };
+    const incompleteSeats = result.seats.filter((s) => s.status !== "complete");
     const sideBySideRetryable =
       status !== "incomplete"
         ? undefined
         : result.seats.some((s) => s.status === "boundary")
           ? false
-          : result.seats.every((s) => seatRetryable(s) === false)
+          : incompleteSeats.length > 0 && incompleteSeats.every((s) => seatRetryable(s) === false)
             ? false
             : undefined;
     const redactedUsage = redactStored(result.usage, secrets);
