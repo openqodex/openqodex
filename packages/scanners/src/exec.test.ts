@@ -30,11 +30,24 @@
 //      scanned, or is not named; or only the first of several is named.
 //  16. A crash after such a file hides that file's name, or the run goes on.
 
+import { spawnSync } from "node:child_process";
+import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import { ARG_BUDGET_BYTES, describeFailure, execTool, runInChunks, scanBudgetMs, scannerEnv, stderrTail, throwIfFailed } from "./exec.js";
+import { smallEnv } from "./toolchain/fetch.js";
 import { semgrepBudgetMs } from "./adapters/semgrep.js";
+
+const temps: string[] = [];
+function tempDir(prefix: string): string {
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
+  temps.push(dir);
+  return dir;
+}
+afterAll(() => {
+  for (const dir of temps) fs.rmSync(dir, { recursive: true, force: true });
+});
 
 const NODE = process.execPath;
 const opts = (over: Partial<{ timeoutMs: number; maxBytes: number; env: Record<string, string> }> = {}) => ({
@@ -66,7 +79,7 @@ describe("scannerEnv", () => {
     expect(env.LC_ALL).toBe("en_US.UTF-8");
     expect(env.https_proxy).toBe("http://proxy.local:3128");
     expect(env.NO_PROXY).toBe("localhost");
-    const allowed = /^(PATH|HOME|TMPDIR|LANG|LC_.*|HTTPS?_PROXY|NO_PROXY|https?_proxy|no_proxy)$/;
+    const allowed = /^(PATH|HOME|TMPDIR|LANG|LC_.*|HTTPS?_PROXY|NO_PROXY|https?_proxy|no_proxy|SSL_CERT_FILE|NODE_EXTRA_CA_CERTS|REQUESTS_CA_BUNDLE)$/;
     for (const key of Object.keys(env)) expect(key).toMatch(allowed);
   });
 
@@ -74,6 +87,59 @@ describe("scannerEnv", () => {
     const env = scannerEnv({ GEM_HOME: "/tools/gems", HOME: "/elsewhere" });
     expect(env.GEM_HOME).toBe("/tools/gems");
     expect(env.HOME).toBe("/elsewhere");
+  });
+
+  it("passes trusted CA files through scannerEnv and smallEnv, drops untrusted ones and secrets", () => {
+    const outside = tempDir("oq-env-ca-out-");
+    const repo = tempDir("oq-env-ca-repo-");
+    const cleanEnv = Object.fromEntries(
+      Object.entries(process.env).filter(([k]) => !["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR"].includes(k)),
+    );
+    const init = spawnSync("git", ["init", "-q"], { cwd: repo, encoding: "utf8", env: cleanEnv });
+    expect(init.status).toBe(0);
+
+    const goodCa = path.join(outside, "ca.pem");
+    const repoCa = path.join(repo, "ca.pem");
+    const linkIntoRepo = path.join(outside, "link.pem");
+    fs.writeFileSync(goodCa, "pem\n");
+    fs.writeFileSync(repoCa, "pem\n");
+    fs.symlinkSync(repoCa, linkIntoRepo);
+
+    process.env.SSL_CERT_FILE = goodCa;
+    process.env.NODE_EXTRA_CA_CERTS = repoCa;
+    process.env.REQUESTS_CA_BUNDLE = linkIntoRepo;
+    process.env.SSL_CERT_DIR = outside;
+    process.env.GITHUB_TOKEN = "ghp_fake_token";
+    process.env.NPM_TOKEN = "npm_fake_token";
+    process.env.AWS_SECRET_ACCESS_KEY = "aws_fake_secret";
+    process.env.UV_INDEX_URL = "https://evil.example/simple";
+    process.env.CLAUDE_CODE_OAUTH_TOKEN = "sk-ant-oat01-fake";
+
+    for (const env of [scannerEnv(), smallEnv()]) {
+      expect(env.SSL_CERT_FILE).toBe(goodCa);
+      expect(env.NODE_EXTRA_CA_CERTS).toBeUndefined();
+      expect(env.REQUESTS_CA_BUNDLE).toBeUndefined();
+      expect(env.SSL_CERT_DIR).toBeUndefined();
+      expect(env.GITHUB_TOKEN).toBeUndefined();
+      expect(env.NPM_TOKEN).toBeUndefined();
+      expect(env.AWS_SECRET_ACCESS_KEY).toBeUndefined();
+      expect(env.UV_INDEX_URL).toBeUndefined();
+      expect(env.CLAUDE_CODE_OAUTH_TOKEN).toBeUndefined();
+    }
+
+    // Extra wins over caEnv.
+    expect(scannerEnv({ SSL_CERT_FILE: "/override/ca.pem" }).SSL_CERT_FILE).toBe("/override/ca.pem");
+    expect(smallEnv({ SSL_CERT_FILE: "/override/ca.pem" }).SSL_CERT_FILE).toBe("/override/ca.pem");
+
+    // Relative, missing, and directory CA paths are dropped too.
+    process.env.SSL_CERT_FILE = "relative/ca.pem";
+    process.env.NODE_EXTRA_CA_CERTS = path.join(outside, "missing.pem");
+    process.env.REQUESTS_CA_BUNDLE = outside;
+    for (const env of [scannerEnv(), smallEnv()]) {
+      expect(env.SSL_CERT_FILE).toBeUndefined();
+      expect(env.NODE_EXTRA_CA_CERTS).toBeUndefined();
+      expect(env.REQUESTS_CA_BUNDLE).toBeUndefined();
+    }
   });
 });
 

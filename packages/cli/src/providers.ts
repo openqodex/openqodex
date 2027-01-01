@@ -15,14 +15,16 @@
 //       models: ["deepseek/*"]       only these models; left out: any
 //       repos: ["~/work/*"]          only these repositories; left out: any
 //       allow_env_proxy: true        a proxy from the environment is allowed
-import { existsSync, lstatSync, readlinkSync, realpathSync, statSync } from "node:fs";
-import type { BigIntStats, Stats } from "node:fs";
+import { existsSync, lstatSync, readlinkSync, statSync } from "node:fs";
+import type { BigIntStats } from "node:fs";
 import { userInfo } from "node:os";
 import { delimiter, dirname, isAbsolute, join, parse, resolve, sep } from "node:path";
 import { isMap, isNode, parseDocument } from "yaml";
-import { FolderReader, NEVER_KEY_LINE, PROVIDER_MODEL, VENDOR_KEYS, neverAKey, nearestName, notSetUpLine, providerNameProblem, providerPreset, shownValue, writableByMeAlone } from "@openqodex/core";
+import { FolderReader, NEVER_KEY_LINE, PROVIDER_MODEL, VENDOR_KEYS, entryAt, inGitWorkTree, neverAKey, nearestName, notSetUpLine, providerNameProblem, providerPreset, realOr, shownValue, writableByMeAlone } from "@openqodex/core";
 import type { Id } from "@openqodex/core";
 import { openqodexHomeDir } from "./launcher.js";
+
+export { inGitWorkTree };
 
 // The folder the tool calls its home (OPENQODEX_HOME, else $HOME/.openqodex),
 // and the account's home as the operating system records it, which no
@@ -69,37 +71,6 @@ const LOOPBACK = new Set(["localhost", "127.0.0.1", "[::1]"]);
 
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 const inside = (path: string, folder: string): boolean => path === folder || path.startsWith(folder.endsWith(sep) ? folder : folder + sep);
-const realOr = (path: string): string => {
-  try {
-    return realpathSync(path);
-  } catch {
-    return resolve(path);
-  }
-};
-
-// What is at `path`: undefined when nothing is, null when a part of the
-// path above it is a file.
-function entryAt(path: string): Stats | undefined | null {
-  try {
-    return lstatSync(path, { throwIfNoEntry: false });
-  } catch (e) {
-    if ((e as NodeJS.ErrnoException).code === "ENOTDIR") return null;
-    throw e;
-  }
-}
-
-// Whether a folder from `path` up to the disk root holds a `.git` entry:
-// the repository under review, a sibling clone, a worktree, a submodule and
-// a review snapshot all do.
-export function inGitWorkTree(path: string): boolean {
-  for (const start of new Set([resolve(path), realOr(path)])) {
-    for (let at = start; ; at = dirname(at)) {
-      if (entryAt(join(at, ".git"))) return true;
-      if (dirname(at) === at) break;
-    }
-  }
-  return false;
-}
 
 // The folder provider definitions may be read from. The account's own
 // .openqodex always; a moved home (OPENQODEX_HOME or HOME) only outside

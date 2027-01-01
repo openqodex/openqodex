@@ -23,6 +23,7 @@ import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { parse as parseYaml } from "yaml";
+import { caEnv } from "@openqodex/core";
 import type { AdapterResult, ResolvedTool, RulePack, StaticFinding } from "@openqodex/core";
 import { execTool, runInChunks, isOffline, scanBudgetMs, stderrTail, throwIfFailed } from "../exec.js";
 import { safeFileArgs } from "../safe-args.js";
@@ -126,16 +127,9 @@ export async function runSemgrep(args: SemgrepRunArgs): Promise<AdapterResult> {
       targets,
       timeoutMs,
       async (chunk, left) => {
-        let stdout: string;
-        try {
-          stdout = await execSemgrep(tool, cliArgs(chunk), args.repoDir, left, timeoutMs, tmp);
-        } finally {
-          // Also when its report was cut at the limit: the smaller groups that
-          // follow must find only their own packs.
-          const packs = await consumedPacks(tmp, seen);
-          if (packs === null) rulesKnown = false;
-          else for (const p of packs) if (!rules.some((r) => r.pack === p.pack && r.sha256 === p.sha256)) rules.push(p);
-        }
+        const { stdout, packs } = await execSemgrep(tool, cliArgs(chunk), args.repoDir, left, timeoutMs, tmp, seen);
+        if (packs === null) rulesKnown = false;
+        else for (const p of packs) if (!rules.some((r) => r.pack === p.pack && r.sha256 === p.sha256)) rules.push(p);
         try {
           return parseSemgrepJson(stdout);
         } catch (err) {
@@ -162,11 +156,11 @@ export async function runSemgrep(args: SemgrepRunArgs): Promise<AdapterResult> {
 // those files, oldest first, are RULE_PACKS in order. Null when they cannot
 // be told apart (not one file per pack, two written at the same instant),
 // or one cannot be read or is not a rule pack.
-async function consumedPacks(tmp: string, seen: Set<string>): Promise<RulePack[] | null> {
+async function consumedPacks(tmp: string, seen: Set<string>): Promise<{ count: number; packs: RulePack[] | null }> {
   try {
     const names = (await fs.readdir(tmp)).filter((n) => n.startsWith("semgrep-") && n.endsWith(".rules") && !seen.has(n));
     for (const n of names) seen.add(n);
-    if (names.length !== RULE_PACKS.length) return null;
+    if (names.length !== RULE_PACKS.length) return { count: names.length, packs: null };
     const files = await Promise.all(
       names.map(async (name) => {
         const file = path.join(tmp, name);
@@ -175,11 +169,11 @@ async function consumedPacks(tmp: string, seen: Set<string>): Promise<RulePack[]
       }),
     );
     files.sort((a, b) => (a.written < b.written ? -1 : a.written > b.written ? 1 : 0));
-    if (files.some((f, i) => i > 0 && f.written === files[i - 1]!.written)) return null;
-    if (files.some((f) => f.sha256 === null)) return null;
-    return files.map((f, i) => ({ pack: RULE_PACKS[i]!, sha256: f.sha256!, bytes: f.bytes }));
+    if (files.some((f, i) => i > 0 && f.written === files[i - 1]!.written)) return { count: names.length, packs: null };
+    if (files.some((f) => f.sha256 === null)) return { count: names.length, packs: null };
+    return { count: names.length, packs: files.map((f, i) => ({ pack: RULE_PACKS[i]!, sha256: f.sha256!, bytes: f.bytes })) };
   } catch {
-    return null;
+    return { count: 0, packs: null };
   }
 }
 
@@ -256,23 +250,53 @@ function normalJson(value: unknown): string {
   return JSON.stringify(value) ?? "null";
 }
 
-async function execSemgrep(tool: ResolvedTool, cliArgs: string[], cwd: string, timeoutMs: number, budgetMs: number, tmp: string): Promise<string> {
+// Semgrep 1.94.0 with setuptools 80 prints a pkg_resources deprecation warning
+// on stderr even when --quiet suppresses all other messages. Ignore that
+// warning when deciding whether stderr reported a real error.
+function meaningfulStderr(stderr: string): string {
+  const lines = stderr.replace(/\r\n?/g, "\n").split("\n");
+  const kept: string[] = [];
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]!;
+    if (/UserWarning:\s*pkg_resources is deprecated as an API\b/.test(line)) {
+      if (i + 1 < lines.length && /^\s+(?:import|from)\s+pkg_resources\b/.test(lines[i + 1]!)) i++;
+      continue;
+    }
+    if (line.trim() !== "") kept.push(line);
+  }
+  return kept.join("\n").trim();
+}
+
+const SEMGREP_RULES_HOST_MSG = "semgrep did not get its rules from semgrep.dev. Allow that host in this environment's network settings, or check its certificate settings.";
+
+async function execSemgrep(tool: ResolvedTool, cliArgs: string[], cwd: string, timeoutMs: number, budgetMs: number, tmp: string, seen: Set<string>): Promise<{ stdout: string; packs: RulePack[] | null }> {
+  // Semgrep's Python rule download reads REQUESTS_CA_BUNDLE, not SSL_CERT_FILE.
+  const ca = caEnv();
+  const caBundle: Record<string, string> = ca.SSL_CERT_FILE !== undefined && ca.REQUESTS_CA_BUNDLE === undefined ? { REQUESTS_CA_BUNDLE: ca.SSL_CERT_FILE } : {};
   const result = await execTool(tool.path, cliArgs, {
     cwd,
     timeoutMs,
     // Semgrep prints findings as a single JSON blob on stdout; on
     // a large change with many matches the buffer must accommodate it.
     maxBytes: SEMGREP_OUTPUT_MAX_BYTES,
-    env: { ...tool.env, ...SEMGREP_ENV, TMPDIR: tmp },
+    env: { ...caBundle, ...tool.env, ...SEMGREP_ENV, TMPDIR: tmp },
   });
+  // Read new rule files before throwing, so both failure diagnostics and
+  // smaller-chunk retries see only the files written by this process.
+  const { count: newRuleFiles, packs } = await consumedPacks(tmp, seen);
+  const missingRulesSilently = newRuleFiles < RULE_PACKS.length && meaningfulStderr(result.stderr) === "";
+  if (result.failure === "timeout" && missingRulesSilently) {
+    throw new Error(`semgrep timed out after ${Math.round(budgetMs / 1000)}s; it may not have reached semgrep.dev. Allow that host in this environment's network settings, or check its certificate settings.`);
+  }
   throwIfFailed("semgrep", result, budgetMs);
   // Semgrep exit codes: 0 = clean, 1 = findings present, 2 =
   // error. We want stdout for both 0 and 1; only treat 2+ as a
   // real failure.
   if (result.exitCode !== null && result.exitCode >= 2) {
+    if (missingRulesSilently) throw new Error(SEMGREP_RULES_HOST_MSG);
     throw new Error(`semgrep exit ${result.exitCode}: ${stderrTail(result)}`);
   }
-  return result.stdout;
+  return { stdout: result.stdout, packs };
 }
 
 export const semgrep: Adapter = {
