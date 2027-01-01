@@ -253,7 +253,7 @@ Add `--project` to remove project files. `init` records what it wrote in `~/.ope
 - Each scope removes only its own files. The user-scope and project-scope rules share one path for Cursor, and one for Cline; each uninstall leaves the other scope's rule. A Cursor rule that 0.2.1 or earlier wrote is the same in both scopes, so either uninstall removes it.
 - The hook entry is removed from the settings file. Other settings stay. When `init` saved a backup and nothing else changed, the backup is put back.
 - The `openqodex` MCP server entry, or Codex's marked block, is removed while it is still as `init` wrote it. Other servers and settings stay; `mcpServers` goes only when `init` added it, and the file only when `init` created it and nothing else is left in it.
-- The local `.gitignore` files beside user-scope rules, and any legacy `.git/info/exclude` lines, are removed. They stay while a file stays at that path.
+- The `.gitignore` files `init` created beside user-scope rules are removed. From a `.gitignore` that was already there, only the line `init` added goes. Lines an earlier version added to `.git/info/exclude` are removed too. All of these stay while a rule file stays at that path.
 - In user scope, the launcher, the runtime copies and the scanners' download cache (`~/.openqodex/cache/`) are removed when no hook or MCP server entry still calls them. The git pre-push hook counts as one.
 
 Scanners stay in `~/.openqodex/tools/`. Delete that folder to remove them too. When another agent stays set up or the cache cannot be removed, the closing line also names `~/.openqodex/cache/`.
