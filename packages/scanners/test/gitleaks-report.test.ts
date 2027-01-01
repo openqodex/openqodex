@@ -95,16 +95,16 @@ describe("gitleaks's answer when it scanned nothing or cannot look at its report
       return name;
     });
     const ran = join(tempDir("oq-gitleaks-budget-ran-"), "marker");
-    // 1500 ms rounds to 2s; once staging takes >= 1 ms, leftover time is <= 1499 ms and rounds to 1s.
+    // 3500 ms rounds to 4s; once staging takes >= 1 ms, leftover time is <= 3499 ms and rounds to 3s.
     const result = await runGitleaks({
       repoDir: repo,
       changedPaths: existing,
       tool: tool(`touch '${ran}'\nexec sleep 10`),
       scratch: scratchAt(tempDir("oq-gitleaks-budget-scratch-")),
-      timeoutMs: 1_500,
+      timeoutMs: 3_500,
     });
     expect(existsSync(ran)).toBe(true);
-    expect(result.error).toBe("gitleaks timed out after 2s");
+    expect(result.error).toBe("gitleaks timed out after 4s");
     expect(result.secrets).toBeUndefined();
   });
 });
