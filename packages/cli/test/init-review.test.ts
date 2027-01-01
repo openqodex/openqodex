@@ -297,13 +297,14 @@ describe("init as a subprocess", () => {
     expect(r.stdout).toContain("First review: skipped (--no-review).");
   });
 
-  it("8, 11. with the git pre-push hook and an exclude line written, the review after init still runs, names the reviewer found and finishes", () => {
+  it("8, 11. with the git pre-push hook and a local rule ignore file written, the review after init still runs, names the reviewer found and finishes", () => {
     const s = sandbox({ "README.md": "hello\n", ...NO_DOWNLOADS });
     writeFileSync(join(s.repo, "notes.txt"), "one line\n");
     const r = cli(s, ["init", "--yes", "--agent", "claude-code", "--agent", "cursor", "--hook", "pre-push", "--no-repo"], { env: { PATH: `${standIn()}${delimiter}${agentFreePath()}` }, review: true });
     expect(r.status, r.stderr).toBe(0);
     expect(existsSync(join(s.repo, ".git/hooks/pre-push")) || globalConfigHook(s) !== null).toBe(true);
-    expect(readFileSync(join(s.repo, ".git/info/exclude"), "utf8")).toContain(".cursor");
+    expect(readFileSync(join(s.repo, ".cursor/rules/.gitignore"), "utf8")).toContain("openqodex.mdc");
+    expect(readFileSync(join(s.repo, ".git/info/exclude"), "utf8")).not.toContain(".cursor");
     expect(r.stderr).not.toContain("did not run");
     expect(r.stdout).toContain("Reviewer ready: Claude Code 9.9.9");
     const md = /^Markdown: (\/.+\/report\.md)$/m.exec(r.stdout)?.[1];

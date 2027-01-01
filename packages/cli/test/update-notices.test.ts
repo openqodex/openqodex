@@ -85,7 +85,7 @@ describe("after an update", () => {
     const s = installed(["claude-code", "cline"]);
     const skill = join(s.home, ".claude/skills/openqodex/SKILL.md");
     asOlder(s, skill, "---\nname: openqodex\ndescription: an older stub\n---\n\nRun the older procedure.\n");
-    const rule = join(s.home, "Documents/Cline/Rules/openqodex.md");
+    const rule = join(s.repo, ".clinerules/openqodex.md");
     appendFileSync(rule, "\nMy own line.\n");
     switchedFrom(s, "0.5.0");
     const launcher = `'${join(s.oqHome, "bin/openqodex")}'`;

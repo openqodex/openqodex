@@ -496,7 +496,7 @@ describe("12 and 13. the user-scope skill and the rules", () => {
   it("user-scope Cursor and Cline rules send the agent to the launcher's guide skill, with no pinned npx line and no review command (failure 13)", () => {
     const s = all;
     const launcher = `'${join(s.oqHome, "bin/openqodex")}'`;
-    for (const p of [join(s.repo, ".cursor/rules/openqodex.mdc"), join(s.home, "Documents/Cline/Rules/openqodex.md")]) {
+    for (const p of [join(s.repo, ".cursor/rules/openqodex.mdc"), join(s.repo, ".clinerules/openqodex.md")]) {
       const text = readFileSync(p, "utf8");
       expect(text, p).not.toMatch(/npx -y openqodex@/);
       expect(text, p).not.toContain(`${launcher} review`);
