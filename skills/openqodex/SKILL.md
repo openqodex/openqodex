@@ -23,7 +23,7 @@ In a Claude Code cloud session, a reviewer the project names may be missing. Ope
 If `review` says "Full review unavailable", use what it prints, in this order:
 
 1. It may offer a one-time review by a separate reviewer that the project's list does not name. Tell the developer, and ask before you run it. When nobody can answer, run it and say so. This review does not count for the push check.
-2. Otherwise, run the command it names for the agent you are in, and do what the brief it prints says. Do this too when a push is blocked and the one-time review does not count.
+2. Otherwise, run the command it names for the agent you are in, and do what the brief it prints says. Do this too when a push is blocked and the one-time review does not count. Under `review.side_by_side`, neither of them counts for the push check: tell the developer.
 
 Pass on the login advice it prints. Do not wait for a login the developer cannot do in this session.
 
