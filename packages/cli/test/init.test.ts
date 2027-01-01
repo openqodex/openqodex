@@ -651,6 +651,39 @@ describe("init, files the developer owns or edited", () => {
     expect(status(s)).toBe(startStatus);
   });
 
+  it("keeps a recorded project-scope rule in place and writes no .gitignore when user-scope init runs", () => {
+    const s = sandbox();
+    expect(cli(s, ["init", "--yes", "--project", "--hook", "none", "--agent", "cline", "--agent", "cursor"]).status).toBe(0);
+    const clineRule = readFileSync(join(s.repo, ".clinerules/openqodex.md"), "utf8");
+    const cursorRule = readFileSync(join(s.repo, ".cursor/rules/openqodex.mdc"), "utf8");
+    expect(cli(s, ["init", "--yes", "--no-repo", "--agent", "cline", "--agent", "cursor"]).status).toBe(0);
+    expect(readFileSync(join(s.repo, ".clinerules/openqodex.md"), "utf8")).toBe(clineRule);
+    expect(readFileSync(join(s.repo, ".cursor/rules/openqodex.mdc"), "utf8")).toBe(cursorRule);
+    expect(existsSync(join(s.repo, ".clinerules/.gitignore"))).toBe(false);
+    expect(existsSync(join(s.repo, ".cursor/rules/.gitignore"))).toBe(false);
+    expect(cli(s, ["init", "--uninstall", "--yes", "--agent", "cline", "--agent", "cursor"]).status).toBe(0);
+    expect(readFileSync(join(s.repo, ".clinerules/openqodex.md"), "utf8")).toBe(clineRule);
+    expect(readFileSync(join(s.repo, ".cursor/rules/openqodex.mdc"), "utf8")).toBe(cursorRule);
+  });
+
+  it("keeps a teammate's committed project-scope rule in place and writes no .gitignore when user-scope init runs", () => {
+    const mate = sandbox();
+    expect(cli(mate, ["init", "--yes", "--project", "--hook", "none", "--agent", "cline", "--agent", "cursor"]).status).toBe(0);
+    git(mate.repo, "add", "-A");
+    git(mate.repo, "commit", "-q", "-m", "team rules");
+    const teamCline = readFileSync(join(mate.repo, ".clinerules/openqodex.md"), "utf8");
+    const teamCursor = readFileSync(join(mate.repo, ".cursor/rules/openqodex.mdc"), "utf8");
+    const dev = { ...mate, home: join(mate.root, "dev home"), oqHome: join(mate.root, "dev home", ".openqodex") };
+    mkdirSync(dev.home);
+    lockTools(dev);
+    const r = cli(dev, ["init", "--yes", "--no-repo", "--agent", "cline", "--agent", "cursor"]);
+    expect(r.status, r.stderr).toBe(0);
+    expect(readFileSync(join(dev.repo, ".clinerules/openqodex.md"), "utf8")).toBe(teamCline);
+    expect(readFileSync(join(dev.repo, ".cursor/rules/openqodex.mdc"), "utf8")).toBe(teamCursor);
+    expect(existsSync(join(dev.repo, ".clinerules/.gitignore"))).toBe(false);
+    expect(existsSync(join(dev.repo, ".cursor/rules/.gitignore"))).toBe(false);
+  });
+
   it("leaves a legacy global Cline rule untouched on init and removes it on uninstall", () => {
     const s = sandbox();
     expect(cli(s, ["init", "--yes", "--no-repo", "--agent", "cline"]).status).toBe(0);
