@@ -171,6 +171,29 @@ describe("review <target>: base, head and diff", () => {
     });
   });
 
+  describe("a GitLab merge request", () => {
+    let head: string;
+    beforeAll(() => { head = pushBranch(r, "mr-seven", { "mr.txt": "from the merge request\n" }, "refs/merge-requests/7/head"); });
+    it("never fetches under --offline and says the merge request is not here", () => {
+      const out = run("target-mr-offline", r.dev, ["review", "!7", "--offline", "--base", "origin/main", ...FAST]);
+      expect(out.status).toBe(2);
+      expect(out.stderr).toContain("--offline");
+      expect(spawnSync("git", ["cat-file", "-e", `${head}^{commit}`], { cwd: r.dev }).status).not.toBe(0);
+    });
+    it("fetches the merge request's head from refs/merge-requests/<iid>/head", () => {
+      const a = agentReview("target-mr", r.dev, ["!7", "--base", "origin/main"]);
+      expect(a.manifest.target?.head_sha).toBe(head);
+      expect(changedFiles(a.brief)).toContain("mr.txt");
+    });
+    it("without glab takes the next base for a merge request number and says so", () => {
+      writeConfig(r.dev, "");
+      const out = run("target-mr-no-glab", r.dev, ["review", "--agent", "!7", ...FAST], { env: { PATH: gitOnlyPath() } });
+      expect(out.status).toBe(0);
+      expect(out.stderr).toContain("the merge request's base is not known");
+      expect(out.stderr).toContain("(from the remote's default branch)");
+    });
+  });
+
   it("refreshes a stale remote-tracking branch before the review", () => {
     const moved = pushBranch(r, "feature", { "feature.txt": "added by the branch\n", "feature2.txt": "pushed after the fetch\n" });
     expect(shaOf(r.dev, "origin/feature")).not.toBe(moved);

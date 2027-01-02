@@ -1,0 +1,29 @@
+# Reusable GitLab CI template for OpenQodex on gitlab.com and self-hosted
+# GitLab instances. Include this file or copy the job into .gitlab-ci.yml.
+# See docs/gitlab-ci.md for reviewer setup, self-hosted providers, MR comments
+# and air-gapped runner options.
+
+.openqodex:
+  image: node:22
+  variables:
+    GIT_DEPTH: 0
+    OPENQODEX_REVIEW: "auto"
+    OPENQODEX_CONFIG_FROM: "base"
+    OPENQODEX_BLOCK_ON_SEVERITY: ""
+    OPENQODEX_FAIL_ON_TOOL_ERROR: "false"
+    OPENQODEX_POST_COMMENT: "false"
+    OPENQODEX_OFFLINE: "0"
+    OPENQODEX_ALLOW_PROVIDERS: "0"
+    OPENQODEX_ARTIFACT_DIR: "openqodex-report"
+    OPENQODEX_CODEQUALITY_FILE: "gl-code-quality-report.json"
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+  script:
+    - bash scripts/gitlab-ci-review.sh
+  artifacts:
+    when: always
+    paths:
+      - "${OPENQODEX_ARTIFACT_DIR}/"
+      - "${OPENQODEX_CODEQUALITY_FILE}"
+    reports:
+      codequality: "${OPENQODEX_CODEQUALITY_FILE}"

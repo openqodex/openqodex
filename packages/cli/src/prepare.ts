@@ -50,16 +50,37 @@ export type ParsedGitHubRemote = {
   owner: string;
   name: string;
   fullName: string;
+  port?: string | null;
 };
 
-function validateRemoteParts(host: string, owner: string, rawName: string): ParsedGitHubRemote | null {
+function validateHost(host: string): string | null {
   const normalizedHost = host.toLowerCase();
+  if (!SAFE_REMOTE_PART.test(normalizedHost) || normalizedHost === ".." || normalizedHost.includes("..")) return null;
+  return normalizedHost;
+}
+
+function validateRemoteParts(host: string, owner: string, rawName: string): ParsedGitHubRemote | null {
+  const normalizedHost = validateHost(host);
+  if (normalizedHost === null) return null;
   const name = rawName.endsWith(".git") ? rawName.slice(0, -4) : rawName;
-  if (!SAFE_REMOTE_PART.test(normalizedHost) || !SAFE_REMOTE_PART.test(owner) || !SAFE_REMOTE_PART.test(name)) return null;
-  if (normalizedHost === ".." || owner === ".." || name === ".." || normalizedHost.includes("..") || owner.includes("..") || name.includes("..")) {
+  if (!SAFE_REMOTE_PART.test(owner) || !SAFE_REMOTE_PART.test(name)) return null;
+  if (owner === ".." || name === ".." || owner.includes("..") || name.includes("..")) {
     return null;
   }
   return { host: normalizedHost, owner, name, fullName: `${owner}/${name}` };
+}
+
+function validateGitLabParts(host: string, rawParts: string[], port: string | null): ParsedGitHubRemote | null {
+  const normalizedHost = validateHost(host);
+  if (normalizedHost === null || normalizedHost === "github.com") return null;
+  if (rawParts.length < 2) return null;
+  const parts = rawParts.map((part, idx) => (idx === rawParts.length - 1 && part.endsWith(".git") ? part.slice(0, -4) : part));
+  for (const part of parts) {
+    if (!SAFE_REMOTE_PART.test(part) || part === ".." || part.includes("..")) return null;
+  }
+  const owner = parts.slice(0, -1).join("/");
+  const name = parts[parts.length - 1]!;
+  return { host: normalizedHost, owner, name, fullName: `${owner}/${name}`, ...(port !== null ? { port } : {}) };
 }
 
 // Parses https://, ssh:// and git@host: remote URLs into host, owner and name.
@@ -85,6 +106,37 @@ export function parseRemoteUrl(raw: string): ParsedGitHubRemote | null {
   const scp = /^[^@\s/]+@([^:\s/]+):([^/\s]+)\/([^/\s]+?)\/?$/.exec(trimmed);
   if (scp !== null) {
     return validateRemoteParts(scp[1]!, scp[2]!, scp[3]!);
+  }
+
+  return null;
+}
+
+// Parses GitLab remote URLs (gitlab.com and self-hosted hosts), including
+// nested subgroup paths like group/subgroup/project and optional HTTPS ports.
+// Refuses github.com and local paths.
+export function parseGitLabRemoteUrl(raw: string): ParsedGitHubRemote | null {
+  const trimmed = raw.trim();
+  if (trimmed === "") return null;
+
+  if (trimmed.startsWith("https://") || trimmed.startsWith("ssh://")) {
+    let url: URL;
+    try {
+      url = new URL(trimmed);
+    } catch {
+      return null;
+    }
+    if (url.search !== "" || url.hash !== "") return null;
+    if (url.protocol === "https:" && (url.username !== "" || url.password !== "")) return null;
+    const parts = url.pathname.replace(/^\/+|\/+$/g, "").split("/").filter((p) => p !== "");
+    const port = url.protocol === "https:" && url.port !== "" ? url.port : null;
+    return validateGitLabParts(url.hostname, parts, port);
+  }
+
+  // SCP-like SSH form: git@host:group[/subgroup...]/project(.git)
+  const scp = /^[^@\s/]+@([^:\s/]+):([^\s]+?)\/?$/.exec(trimmed);
+  if (scp !== null) {
+    const parts = scp[2]!.replace(/^\/+|\/+$/g, "").split("/").filter((p) => p !== "");
+    return validateGitLabParts(scp[1]!, parts, null);
   }
 
   return null;
@@ -353,7 +405,7 @@ function resolveRepoRemoteId(dirs: GitDirs): string | null {
   const entry = state.remotes.get(remoteName);
   const rawUrl = entry?.pushurl ?? entry?.url;
   if (rawUrl === undefined) return null;
-  const parsed = parseRemoteUrl(rawUrl);
+  const parsed = parseRemoteUrl(rawUrl) ?? parseGitLabRemoteUrl(rawUrl);
   return parsed !== null ? formatRemoteNoticeId(parsed) : null;
 }
 

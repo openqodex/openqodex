@@ -109,7 +109,11 @@ async function source(q: IntentQuery, file: IntentFile | null): Promise<{ text: 
   if (file !== null && plainText(file.text).trim() !== "") return { text: file.text, source: "The file given with --intent-file" };
   if (q.target !== null) {
     if (q.pullRequest !== null && `${q.pullRequest.title}${q.pullRequest.body}`.trim() !== "") {
-      return { text: [q.pullRequest.title.trim(), q.pullRequest.body.trim()].filter(Boolean).join("\n\n"), source: `Pull request title and body${q.pullRequest.url ? `, ${q.pullRequest.url}` : ""}` };
+      const label =
+        q.target.base_source === "the merge request" || q.pullRequest.url?.includes("/-/merge_requests/")
+          ? "Merge request title and body"
+          : "Pull request title and body";
+      return { text: [q.pullRequest.title.trim(), q.pullRequest.body.trim()].filter(Boolean).join("\n\n"), source: `${label}${q.pullRequest.url ? `, ${q.pullRequest.url}` : ""}` };
     }
     return { text: await commitMessages(q.repoRoot, q.target.merge_base, q.target.head_sha), source: "Commit messages" };
   }

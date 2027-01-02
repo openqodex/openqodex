@@ -47,7 +47,8 @@ const REVIEW_HELP_EXAMPLES = [
   "  openqodex review --committed              Review only committed changes since the base",
   "  openqodex review --tracked-only           Ignore untracked files for this run",
   "  openqodex review --base main              Compare against main instead of upstream",
-  "  openqodex review '#42'                    Review pull request #42",
+  "  openqodex review '#42'                    Review GitHub pull request #42",
+  "  openqodex review '!42'                    Review GitLab merge request !42",
   "  openqodex review --all                    Risk-prioritized review of the whole repository",
 ].join("\n");
 
@@ -60,8 +61,8 @@ type CommandModule = { run: (args: string[]) => Promise<number> };
 const commands: Record<string, { summary: string; usage?: string; hidden?: true; load: () => Promise<CommandModule> }> = {
   init: { summary: "Install OpenQodex into your coding agent", load: () => import("./commands/init.js") },
   review: {
-    summary: "Review the current change, or a branch or pull request",
-    usage: "[--agent] [<branch> | #<pr> | <pr link>] [--base <ref>] [options], or --finalize [--run <id> | <path>], or --all",
+    summary: "Review the current change, or a branch, pull request or merge request",
+    usage: "[--agent] [<branch> | #<pr> | !<mr> | <pr or mr link>] [--base <ref>] [options], or --finalize [--run <id> | <path>], or --all",
     load: () => import("./commands/review.js"),
   },
   update: { summary: "Update OpenQodex now, roll back, or turn updates off", load: () => import("./commands/update.js") },
@@ -71,7 +72,7 @@ const commands: Record<string, { summary: string; usage?: string; hidden?: true;
     load: () => import("./commands/recap.js"),
   },
   comment: {
-    summary: "Post or update the local check comment on this branch's open pull request",
+    summary: "Post or update the local check comment on this branch's open pull request or merge request",
     usage: "[--remote <name>]",
     load: () => import("./commands/comment.js"),
   },

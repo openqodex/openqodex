@@ -1,6 +1,6 @@
 # OpenQodex docs
 
-OpenQodex is open source AI code review and an alternative to CodeRabbit and Greptile under Apache 2.0. Choose your review model or use your existing ChatGPT subscription through Codex, or Claude Code. It reviews each change before you push to GitHub, GitLab, Bitbucket or any other Git host, from your coding agent or your terminal. It reviews pull requests in your own CI through the GitHub Action. It works in Claude Code, Codex, Cursor, Cline and Goose.
+OpenQodex is open source AI code review and an alternative to CodeRabbit and Greptile under Apache 2.0. Choose your review model or use your existing ChatGPT subscription through Codex, or Claude Code. It reviews each change before you push to GitHub, GitLab, Bitbucket or any other Git host, from your coding agent or your terminal. It reviews pull requests and merge requests in your own CI, through the GitHub Action or GitLab CI (including self-hosted GitLab). It works in Claude Code, Codex, Cursor, Cline and Goose.
 
 These pages ship inside the npm package. `npx openqodex guide <topic>` prints one in your terminal, offline. The topic is the file name without `.md`.
 
@@ -28,6 +28,7 @@ These pages ship inside the npm package. `npx openqodex guide <topic>` prints on
 - `custom-scanners`: add any scanner by its GitHub link.
 - `agents`: what `init` writes for each coding agent.
 - `github-action`: review pull requests in your own CI, or run the scanners only.
+- `gitlab-ci`: review merge requests on `gitlab.com` and self-hosted GitLab instances, from your laptop and in GitLab CI.
 - `library`: review a change with your own model (`reviewChange`), preinstall the scanners for a server image, and import the scanners, the code graph, the lenses, the config parser and the renderers into a Node program.
 - `security`: what runs, what is sent where, and where files go.
 - `telemetry`: the anonymous usage data, every field, and how to turn it off.

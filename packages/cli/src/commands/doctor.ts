@@ -27,7 +27,7 @@ import type { Config, ReviewerEntry } from "@openqodex/core";
 import { listReadiness } from "../reviewers/list.js";
 import { SWITCHED, allowedReviewers, machineDrivers } from "../reviewers/allowed.js";
 import { personalWebOff, projectFile, retiredReviewerWarning } from "../reviewers/settings.js";
-import { invalidPrCommentWarning, parsePrCommentValue, projectKeysWarning, readUserConfig, unknownKeysWarning } from "../user-config.js";
+import { invalidGitLabHostsWarning, invalidPrCommentWarning, parseGitLabHosts, parsePrCommentValue, projectKeysWarning, readUserConfig, unknownKeysWarning } from "../user-config.js";
 import { statusLines } from "./update.js";
 import { machineProviders } from "../providers.js";
 import { CI_MARKERS, TEST_MARKERS } from "../telemetry/config.js";
@@ -147,6 +147,8 @@ export function userSettings(home: string, env: NodeJS.ProcessEnv, repo: string 
   if (misplaced !== null) warnings.push(...misplaced.split("\n"));
   const badPrComment = invalidPrCommentWarning(config);
   if (badPrComment !== null) warnings.push(badPrComment);
+  const badGitLabHosts = invalidGitLabHostsWarning(config);
+  if (badGitLabHosts !== null) warnings.push(badGitLabHosts);
   const retired = config.error === null ? retiredReviewerWarning(config, project) : null;
   if (retired !== null) warnings.push(...retired.split("\n"));
   const v = config.values;
@@ -220,7 +222,16 @@ export function userSettings(home: string, env: NodeJS.ProcessEnv, repo: string 
     providers = { key: "providers", value: "none", source: "default" };
   }
 
-  const values: Setting[] = [update, skip, prComment, telemetry, providers];
+  let gitlabHosts: Setting | null = null;
+  if (config.error === null && set(v.gitlab_hosts)) {
+    const parsedHosts = parseGitLabHosts(v.gitlab_hosts);
+    gitlabHosts =
+      parsedHosts.hosts.length > 0
+        ? { key: "gitlab_hosts", value: parsedHosts.hosts.join(", "), source: file }
+        : { key: "gitlab_hosts", value: "none", source: parsedHosts.invalid.length > 0 ? `${file}: invalid` : file };
+  }
+
+  const values: Setting[] = [update, skip, prComment, ...(gitlabHosts !== null ? [gitlabHosts] : []), telemetry, providers];
   if (SWITCHED.length > 0) {
     // The switch as a review reads it: from the trusted home only.
     const allowed = allowedReviewers();
