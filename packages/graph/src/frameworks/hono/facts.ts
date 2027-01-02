@@ -38,6 +38,7 @@ const MAX_CHAIN = 32;
 
 // The types of node that open a function scope (as the shared visitor's).
 const SCOPE_TYPES: ReadonlySet<string> = new Set([...FN_TYPES, "function_declaration", "generator_function_declaration", "method_definition"]);
+const CLASS_TYPES: ReadonlySet<string> = new Set(["class_declaration", "abstract_class_declaration", "class"]);
 
 // A value as this plugin reads it: an expression of the shared reader, or
 // `new X(...)` (`ctor` the constructor's name chain; `bases` the paths of
@@ -95,7 +96,7 @@ export function honoModule(spec: string): boolean {
   return spec === "hono" || spec.startsWith("hono/") || spec.startsWith("@hono/");
 }
 
-const TYPES: ReadonlySet<string> = new Set(["class_declaration", "catch_clause", "call_expression", "variable_declarator", "assignment_expression", "required_parameter", "optional_parameter", "import_statement", "export_statement", "return_statement"]);
+const TYPES: ReadonlySet<string> = new Set(["class_declaration", "abstract_class_declaration", "class", "catch_clause", "call_expression", "variable_declarator", "assignment_expression", "required_parameter", "optional_parameter", "import_statement", "export_statement", "return_statement"]);
 const KEEP: ReadonlySet<string> = new Set(["lexical_declaration", "variable_declaration", "variable_declarator", "function_signature", "method_signature", "abstract_method_signature", "call_signature", "construct_signature", "function_type", "constructor_type"]);
 
 const specifier = (n: Node | null | undefined): string | null => (n?.type === "string" ? n.text.slice(1, -1) : null);
@@ -175,6 +176,8 @@ export function reader(root: Node): FactReader<HonoFact> {
   let extraKeys = 0;
   let entering = 0;
   const open: { depth: number; key: number }[] = [];
+  const typeDepths: number[] = [];
+  const typeParams: Node[] = [];
   const current = (): number => (open.length > 0 ? (open[open.length - 1] as { key: number }).key : 0);
   const declare = (at: number, names: readonly string[]) => {
     if (at === 0) return;
@@ -210,7 +213,7 @@ export function reader(root: Node): FactReader<HonoFact> {
         const body = node.childForFieldName("body");
         if (body && body.type !== "statement_block") out.push({ kind: "return", ...pos(body), value: readH(body), scope: own });
       }
-    } else if (type === "class_declaration") {
+    } else if (type === "class_declaration" || type === "abstract_class_declaration") {
       const name = node.childForFieldName("name");
       const id = name ? identifierName(name.text) : null;
       if (id !== null) declare(scope, [id]);
@@ -296,7 +299,8 @@ export function reader(root: Node): FactReader<HonoFact> {
         const id = pattern?.type === "identifier" ? identifierName(pattern.text) : null;
         if (id === null || !ann) return;
         const owner = up(2);
-        const types = typeNames(ann, owner);
+        const extra = owner && !SCOPE_TYPES.has(owner.type) ? owner.childForFieldName("type_parameters") : null;
+        const types = typeNames(ann, extra ? [...typeParams, extra] : typeParams);
         // A function's parameter is in the function's own scope, the one just entered.
         if (types) out.push({ kind: "param", ...pos(node), name: id, types, scope: owner && SCOPE_TYPES.has(owner.type) ? scope : owner ? owner.startPosition.row + 1 : 0 });
         return;
@@ -321,11 +325,24 @@ export function reader(root: Node): FactReader<HonoFact> {
         lines.add(line);
       }
       const descend = shared.enter(node, type, field, depth, up, upType);
-      if (descend !== false && fn) open.push({ depth, key: entering });
+      if (descend !== false) {
+        if (fn) open.push({ depth, key: entering });
+        if (fn || CLASS_TYPES.has(type)) {
+          const params = node.childForFieldName("type_parameters");
+          if (params) {
+            typeDepths.push(depth);
+            typeParams.push(params);
+          }
+        }
+      }
       return descend;
     },
     leave(depth) {
       while (open.length > 0 && (open[open.length - 1] as { depth: number }).depth >= depth) open.pop();
+      while (typeDepths.length > 0 && (typeDepths[typeDepths.length - 1] as number) >= depth) {
+        typeDepths.pop();
+        typeParams.pop();
+      }
       shared.leave?.(depth);
     },
   };
@@ -563,34 +580,49 @@ function keepRead(facts: HonoFact[], createRouteNames: ReadonlySet<string>, crea
 }
 
 // The names a parameter's type is a union of (one for a type written as a
-// name), or null when some part of it is no name. `owner`: the function the
-// parameter is in, whose type parameters stand for their constraints.
-function typeNames(ann: Node, owner: Node | null): string[][] | null {
+// name), or null when some part of it is no name. `owners`: the
+// `type_parameters` lists of the enclosing classes and functions, outermost
+// first, whose type parameters stand for their constraints.
+function typeNames(ann: Node, owners: readonly Node[]): string[][] | null {
   const out: string[][] = [];
-  const work = [ann];
+  const work: { node: Node; top: number }[] = [{ node: ann, top: owners.length - 1 }];
   // Each constraint may name another type parameter, so the walk is bounded.
   for (let steps = 0; work.length > 0; steps++) {
     if (steps >= MAX_ITEMS) return null;
-    const n = work.pop() as Node;
+    const { node: n, top } = work.pop() as { node: Node; top: number };
     if (n.type === "union_type") {
-      work.push(...n.namedChildren);
+      for (const c of n.namedChildren) work.push({ node: c, top });
       continue;
     }
     if (n.type === "literal_type" && (n.text === "null" || n.text === "undefined")) continue;
     const name = typeName(n);
     if (!name) return null;
-    const bound = name.length === 1 ? constraintOf(owner, name[0] as string) : null;
+    const bound = name.length === 1 ? constraintOf(owners, top, name[0] as string) : null;
+    if (bound === "unknown") return null;
     if (bound) work.push(bound);
     else out.unshift(name);
   }
   return out.length > 0 ? out : null;
 }
 
-// The constraint of a function's type parameter, looked for among its first
-// MAX_ITEMS, sibling by sibling, so a long list is not read again for every parameter.
-function constraintOf(owner: Node | null, name: string): Node | null {
-  let p = owner?.childForFieldName("type_parameters")?.firstNamedChild ?? null;
-  for (let i = 0; p && i < MAX_ITEMS; i++, p = p.nextNamedSibling) if (p.childForFieldName("name")?.text === name) return p.childForFieldName("constraint")?.firstNamedChild ?? null;
+// The constraint of a type parameter, looked for in the enclosing functions
+// and classes from `top` outward, nearest first, among each list's first
+// MAX_ITEMS, sibling by sibling. Returns "unknown" when a nearer type
+// parameter has no constraint (shadowing outer scopes and file-level names)
+// or when a nearer list is truncated past MAX_ITEMS or MAX_SCOPE_CHAIN.
+function constraintOf(owners: readonly Node[], top: number, name: string): { node: Node; top: number } | "unknown" | null {
+  for (let at = top, depth = 0; at >= 0; at--, depth++) {
+    if (depth >= MAX_SCOPE_CHAIN) return "unknown";
+    let p = (owners[at] as Node).firstNamedChild;
+    for (let i = 0; p; i++, p = p.nextNamedSibling) {
+      if (i >= MAX_ITEMS) return "unknown";
+      const id = p.childForFieldName("name");
+      if (id && identifierName(id.text) === name) {
+        const bound = p.childForFieldName("constraint")?.firstNamedChild ?? null;
+        return bound ? { node: bound, top: at } : "unknown";
+      }
+    }
+  }
   return null;
 }
 

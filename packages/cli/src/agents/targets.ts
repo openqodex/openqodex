@@ -1,7 +1,7 @@
 // What `init` writes for each agent, in which scope. The paths and their
 // sources are listed in templates/README.md; this file follows it exactly.
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { lstatSync, readFileSync } from "node:fs";
 import { join, sep } from "node:path";
 import { assetPath } from "../assets.js";
 import { AGENT_NAMES, type AgentId } from "./detect.js";
@@ -294,10 +294,20 @@ export function legacyGlobalSectionTarget(agent: AgentId, home: string): Target 
       return sectionTarget(agent, "Claude Code global instructions", [claudeHome(home), "CLAUDE.md"].join(sep), false);
     case "codex":
       return sectionTarget(agent, "Codex global instructions", [codexHome(home), "AGENTS.md"].join(sep), false);
+    case "cline":
+      return fileTarget(agent, "Cline global rule", join(home, "Documents", "Cline", "Rules", "openqodex.md"), "", false, true);
     case "goose":
       return sectionTarget(agent, "Goose global hints", [gooseHome(home), ".goosehints"].join(sep), false);
     default:
       return null;
+  }
+}
+
+function isRegularFile(path: string): boolean {
+  try {
+    return lstatSync(path).isFile();
+  } catch {
+    return false;
   }
 }
 
@@ -324,7 +334,7 @@ export function targetsFor(args: {
   // What the developer adds by hand where init writes no MCP file.
   const mcpNotes: string[] = [];
   const user = scope === "user";
-  // Project scope always needs the repo; user scope needs it only for the Cursor rule.
+  // Project scope always needs the repo; user scope needs it only for the Cursor and Cline rules.
   const base = user ? home : repoRoot;
   if (base === null) return { targets, skipped: [`${agent}: run init --project inside a git repository`], mcpNotes };
   const at = (...p: string[]): string => join(base, ...p);
@@ -420,18 +430,16 @@ export function targetsFor(args: {
       targets.push(mcpJson(at(".cursor", "mcp.json"), { type: "stdio", ...server }));
       break;
     }
-    case "cline":
+    case "cline": {
       targets.push(skillTarget("Cline skill", at(".cline", "skills", "openqodex", "SKILL.md")));
-      targets.push(
-        fileTarget(
-          agent,
-          "Cline rule",
-          user ? at("Documents", "Cline", "Rules", "openqodex.md") : at(".clinerules", "openqodex.md"),
-          user ? userRule("cline/openqodex-user.md", runner) : fill(template("cline", "openqodex.md"), version),
-          !user,
-          user,
-        ),
-      );
+      // Per-repository rule folder so a fresh install writes no machine-wide rule file.
+      const rule = user ? userRule("cline/openqodex-user.md", runner) : fill(template("cline", "openqodex.md"), version);
+      if (repoRoot === null) skipped.push("Cline rule: run openqodex init inside a git repository to add it there");
+      else if (isRegularFile(join(repoRoot, ".clinerules"))) {
+        skipped.push("Cline rule: skipped because .clinerules in this repository is a file, not a folder");
+      }
+      // A user-scope rule calls the launcher, so the launcher stays while it is installed.
+      else targets.push(fileTarget(agent, "Cline rule", join(repoRoot, ".clinerules", "openqodex.md"), rule, true, user));
       // https://docs.cline.bot/mcp/configuring-mcp-servers names the CLI's
       // file, ~/.cline/data/settings/cline_mcp_settings.json, and no project
       // file; the VS Code extension's file is not documented there, so the
@@ -442,6 +450,7 @@ export function targetsFor(args: {
         mcpNotes.push(`${mcpLabel}: ${why}. Add it in Cline's "Configure MCP Servers": "${MCP_SERVER}": ${JSON.stringify(server)}`);
       }
       break;
+    }
     case "goose": {
       // Only files Goose alone reads: a path another agent's setup writes
       // (.agents/skills, AGENTS.md) would be removed by its uninstall.

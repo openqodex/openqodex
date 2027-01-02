@@ -5,6 +5,7 @@
 # change can reach: scripts/gate-select.mjs reads the changed paths against
 # origin/main and prints what it picked and why. A change outside the
 # packages, a missing origin/main or an empty change runs every unit test;
+# a docs page or root document runs only the unit tests that read them;
 # --all runs every unit test whatever changed.
 # The three tiers: this one; the real programs (pnpm gate --full, every step,
 # without the cases that call a real model); the real model (pnpm gate:model).

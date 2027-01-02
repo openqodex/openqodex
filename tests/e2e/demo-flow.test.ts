@@ -66,18 +66,26 @@ beforeAll(() => {
 describe("init", () => {
   it("writes every user-scope agent file into the home folder", () => {
     expect(init.status).toBe(0);
-    for (const file of [".claude/skills/openqodex/SKILL.md", ".claude/settings.json", ".agents/skills/openqodex/SKILL.md", ".codex/hooks.json", ".cursor/skills/openqodex/SKILL.md", ".cline/skills/openqodex/SKILL.md", "Documents/Cline/Rules/openqodex.md"]) {
+    for (const file of [".claude/skills/openqodex/SKILL.md", ".claude/settings.json", ".agents/skills/openqodex/SKILL.md", ".codex/hooks.json", ".cursor/skills/openqodex/SKILL.md", ".cline/skills/openqodex/SKILL.md"]) {
       expect(readFileSync(join(home, file), "utf8").length, file).toBeGreaterThan(0);
     }
   });
   it("run a second time changes no file in the home folder", () => {
     expect(homeAfterSecondInit).toEqual(homeAfterFirstInit);
   });
-  // User scope puts the Cursor rule in the repo, hidden by .git/info/exclude
-  // (templates/README.md, Cursor), and the team review section in CLAUDE.md
-  // and AGENTS.md, which git status shows so the developer commits them.
-  it("adds the git-excluded Cursor rule and the two visible team files, and leaves the index unchanged", () => {
-    expect(changedFiles(snaps.start.files, snaps.init.files)).toEqual([".cursor/rules/openqodex.mdc", "AGENTS.md", "CLAUDE.md"]);
+  // User scope puts the Cursor and Cline rules in the repo, hidden by a
+  // local .gitignore in each rule folder (templates/README.md, Cursor and
+  // Cline), and the team review section in CLAUDE.md and AGENTS.md, which git
+  // status shows so the developer commits them.
+  it("adds the git-ignored Cursor and Cline rules and the two visible team files, and leaves the index unchanged", () => {
+    expect(changedFiles(snaps.start.files, snaps.init.files)).toEqual([
+      ".clinerules/.gitignore",
+      ".clinerules/openqodex.md",
+      ".cursor/rules/.gitignore",
+      ".cursor/rules/openqodex.mdc",
+      "AGENTS.md",
+      "CLAUDE.md",
+    ]);
     expect(snaps.init.index).toBe(snaps.start.index);
     const lines = (status: string) => status.split("\n").filter(Boolean).sort();
     expect(lines(snaps.init.status)).toEqual([...lines(snaps.start.status), "?? AGENTS.md", "?? CLAUDE.md"].sort());

@@ -159,8 +159,13 @@ export function describeFailure(name: string, result: ExecResult, timeoutMs: num
   }
 }
 
+// Thrown when one file in a chunk broke the run (for example its report passed
+// the output limit, or the tool panicked on it), so `runInChunks` halves the
+// chunk down to the files that failed and keeps the findings from the rest.
+export class SplitChunkError extends Error {}
+
 // Thrown when a process printed more than its limit, so its report was cut.
-export class OutputLimitError extends Error {}
+export class OutputLimitError extends SplitChunkError {}
 
 // Throws when a run left nothing to read. Output past the limit gets an error
 // of its own, which `runInChunks` answers with smaller groups.
@@ -230,14 +235,20 @@ export function splitArgs(files: string[], budgetBytes: number): string[][] {
   return chunks;
 }
 
+// Maximum single-file crash isolations before `runInChunks` stops splitting
+// further multi-file chunks, so a broken tool that always exits with a
+// SplitChunkError fails quickly instead of running ~2n processes up to the
+// full timeout.
+const MAX_SPLIT_CRASHES = 4;
+
 // Runs `step` once per chunk of `files`, one after another, under the
 // scanner's one timeout: each step gets the milliseconds still left. The
 // findings of every chunk are merged in order; a failed step fails the run.
 // `completed`, when given, retains completed chunks even when a later one fails.
-// How much a scanner prints is known only once it has run, so a chunk that
-// fails with OutputLimitError is halved and rerun, down to one file. A file
-// that passes the limit alone does not stop the files after it: the run
-// scans them, then fails naming every such file.
+// A chunk that fails with SplitChunkError (output past the limit, or a crash on
+// one file) is halved and rerun, down to one file. A file that fails alone does
+// not stop the files after it: the run scans them, then fails naming each
+// failed file grouped by its own reason.
 export async function runInChunks<T>(
   name: string,
   files: string[],
@@ -248,28 +259,38 @@ export async function runInChunks<T>(
   const deadline = Date.now() + timeoutMs;
   const out: T[] = completed ?? [];
   const chunks = splitArgs(files, ARG_BUDGET_BYTES);
-  const tooLong: string[] = [];
-  let limitReason = "";
-  const named = (): string => `${limitReason} for ${tooLong.join(", ")}`;
+  const failedByReason = new Map<string, string[]>();
+  let sawOutputLimit = false;
+  let crashFiles = 0;
+  const named = (): string =>
+    [...failedByReason.entries()].map(([reason, failedFiles]) => `${reason} for ${failedFiles.join(", ")}`).join("; ");
   for (let chunk = chunks.shift(); chunk; chunk = chunks.shift()) {
     try {
       const left = deadline - Date.now();
       if (left <= 0) throw new Error(`${name} timed out after ${Math.round(timeoutMs / 1000)}s`);
       for (const item of await step(chunk, left)) out.push(item);
     } catch (err) {
-      if (!(err instanceof OutputLimitError)) {
-        if (tooLong.length === 0) throw err;
+      if (!(err instanceof SplitChunkError)) {
+        if (failedByReason.size === 0) throw err;
         throw new Error(`${err instanceof Error ? err.message : String(err)}; ${named()}`);
       }
-      limitReason = err.message;
+      const isOutputLimit = err instanceof OutputLimitError;
       if (chunk.length === 1) {
-        tooLong.push(chunk[0]!);
+        if (isOutputLimit) sawOutputLimit = true;
+        else crashFiles += 1;
+        const list = failedByReason.get(err.message);
+        if (list) list.push(chunk[0]!);
+        else failedByReason.set(err.message, [chunk[0]!]);
+      } else if (!isOutputLimit && crashFiles >= MAX_SPLIT_CRASHES) {
+        const remaining = chunk.length + chunks.reduce((n, c) => n + c.length, 0);
+        const prefix = failedByReason.has(err.message) ? "" : `${err.message}; `;
+        throw new Error(`${prefix}${named()}; stopped isolating crashes after ${crashFiles} failed files (${remaining} remaining)`);
       } else {
         const half = Math.ceil(chunk.length / 2);
         chunks.unshift(chunk.slice(0, half), chunk.slice(half));
       }
     }
   }
-  if (tooLong.length > 0) throw new OutputLimitError(named());
+  if (failedByReason.size > 0) throw sawOutputLimit ? new OutputLimitError(named()) : new SplitChunkError(named());
   return out;
 }

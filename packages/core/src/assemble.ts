@@ -6,7 +6,7 @@
 //
 // It reads no file, calls no model and changes nothing it is given. The order
 // the candidates come in does not matter.
-import { checkSubmission, findingKey, findingRules, GLOBAL_CONFIDENCE_FLOOR, MAX_OBSERVATIONS, POSSIBLE_CONFIDENCE_FLOOR, ruleProblem, verdictFor } from "./finalize.js";
+import { candidateFinding, checkSubmission, findingKey, findingRules, GLOBAL_CONFIDENCE_FLOOR, MAX_OBSERVATIONS, POSSIBLE_CONFIDENCE_FLOOR, ruleProblem, verdictFor } from "./finalize.js";
 import type { LedgerEvent } from "./ledger.js";
 import { repeatNotes } from "./render/common.js";
 import { severityRank } from "./severity.js";
@@ -74,6 +74,9 @@ export type StagedAssemblyResult =
   | {
       ok: true;
       report: Report;
+      // What `report.below_threshold` counts, as SubmissionCheck's `hidden`. One
+      // with origin "scanner" is a hit no verifier could check.
+      hidden: ReportFinding[];
       // The findings and the scanners' candidates, so a replay without a model
       // reaches the same verdict.
       submission: SubmissionV2;
@@ -334,7 +337,7 @@ function claim(shown: readonly Group[]): void {
 }
 
 // The report's lists of confirmed candidates, each as groups in print order.
-function listsOf(items: readonly Item[], rules: Rules): { findings: Group[]; observations: Group[]; possible: Group[]; lowConfidence: Report["low_confidence"]; belowThreshold: number } {
+function listsOf(items: readonly Item[], rules: Rules): { findings: Group[]; observations: Group[]; possible: Group[]; lowConfidence: Report["low_confidence"]; belowThreshold: Group[] } {
   const counted = groupsWith(items, "counted");
   const byBest = (a: Group, b: Group): number => bySeverity(a.best!.entry, b.best!.entry);
   // A scanner's observation under the severity threshold is not listed, unless
@@ -379,7 +382,7 @@ function listsOf(items: readonly Item[], rules: Rules): { findings: Group[]; obs
       // wording: session
       ...(observationLines.has(i) ? { reason: "observation under the floor" } : {}),
     })),
-    belowThreshold: counted.filter((g) => !g.shownAs && (g.tier === "finding" ? !g.into : !g.listed)).length,
+    belowThreshold: counted.filter((g) => !g.shownAs && (g.tier === "finding" ? !g.into : !g.listed)),
   };
 }
 
@@ -559,7 +562,7 @@ export function assembleStagedReport(input: StagedAssemblyInput): StagedAssembly
   const unresolvedIn = new Map<string, string>();
   const notReviewed: Candidate[] = [];
   const unchecked: string[] = [];
-  let hiddenUnchecked = 0;
+  const hiddenUnchecked: ReportFinding[] = [];
   const trace = (c: FindCandidate, source: string | null, reason: string): void => {
     lowConfidence.push({ title: rules.redact(c.title), file_path: rules.redact(c.file_path), confidence: c.confidence, floor: Math.max(rules.floorOf(source), POSSIBLE_CONFIDENCE_FLOOR), reason });
   };
@@ -569,7 +572,7 @@ export function assembleStagedReport(input: StagedAssemblyInput): StagedAssembly
       if (c.kind === "finder") trace(c.candidate, sourceOf(c), "not verified");
       else if (isolated && !rules.shown({ severity: c.candidate.reviewSeverity, candidate: c.id })) {
         places.set(c.id, hidden("below_threshold"));
-        hiddenUnchecked++;
+        hiddenUnchecked.push(rules.redact(candidateFinding(c.candidate)));
         continue;
       } else {
         notReviewed.push(c.candidate);
@@ -604,6 +607,7 @@ export function assembleStagedReport(input: StagedAssemblyInput): StagedAssembly
     };
   };
   const notes = [...input.notes, ...unchecked, ...input.coverageNotes];
+  const underThreshold = [...belowThreshold.map((g) => printed(g, { ...g.best!.entry, severity: severityOf(g) })), ...hiddenUnchecked];
   return {
     ok: true,
     report: {
@@ -612,7 +616,7 @@ export function assembleStagedReport(input: StagedAssemblyInput): StagedAssembly
       verdict: input.incomplete ? "incomplete" : verdictFor(config.blockOnSeverity, [...findings.map(severityOf), ...notReviewed.map((c) => c.reviewSeverity)]),
       findings: findings.map((g) => printed(g, { ...g.best!.entry, severity: severityOf(g) })),
       possible: [...possible.map((g) => printed(g, g.keeper!.entry)), ...unresolved].sort(bySeverity),
-      below_threshold: belowThreshold + hiddenUnchecked,
+      below_threshold: underThreshold.length,
       low_confidence: [...lowConfidence, ...input.dropped.map(({ title, file_path, confidence, reason }) => ({ title, file_path, confidence, floor: confidenceFloor ?? GLOBAL_CONFIDENCE_FLOOR, reason }))],
       not_reviewed: notReviewed,
       observations: observations.slice(0, MAX_OBSERVATIONS).map((g) => printed(g, g.best!.entry)),
@@ -620,6 +624,7 @@ export function assembleStagedReport(input: StagedAssemblyInput): StagedAssembly
       ...(older.length ? { pre_existing: older.map((g) => printed(g, g.keeper!.entry)) } : {}),
       ...(notes.length ? { notes } : {}),
     },
+    hidden: underThreshold,
     // Without observations and what was folded away. A survivor keeps the
     // severity it was raised to, so a replay blocks too. It never blocks on a
     // problem this change is not known to have caused: a scanner's candidate

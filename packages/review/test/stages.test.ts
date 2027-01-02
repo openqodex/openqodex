@@ -533,6 +533,7 @@ it("hides a counted minor finding that only a major observation sharing its key 
   expect(observations).toEqual([]);
   // The hidden minor finding and the nitpick on line 2, as a replay counts them.
   expect(r.report.below_threshold).toBe(2);
+  expect(r.hidden.map((f) => [f.title, f.severity])).toEqual([["Shared", "minor"], ["Claim 2", "nitpick"]]);
   expect(r.report.verdict).toBe("passed");
 });
 it("lets a stopped session leave the budget queue while another session holds the lock", async () => {
@@ -2365,6 +2366,7 @@ describe("Issue #612: exact-location finder folding and nearby co-location", () 
     expect(r.report.findings.map((item) => item.title)).toEqual(["Repo rule break"]);
     expect(r.report.observations?.map((item) => item.title)).toEqual(["Scanner major observation", "Finder info note"]);
     expect(r.report.below_threshold).toBe(2);
+    expect(r.hidden.map((f) => f.title).sort()).toEqual(["Scanner info lint", "Scanner minor lint"]);
     expect(r.verdicts.find((v) => v.id === "c1")?.outcome).toBe("below_threshold");
     expect(r.verdicts.find((v) => v.id === "c2")?.outcome).toBe("below_threshold");
     expect(r.verdicts.find((v) => v.id === "c3")?.outcome).toBe("observation");
@@ -2513,6 +2515,7 @@ it("completes cleanly when 1 isolated minor or below-threshold scanner lint item
   expect(rNit.report.verdict).toBe("passed");
   expect(rNit.report.not_reviewed).toEqual([]);
   expect(rNit.report.below_threshold).toBe(1);
+  expect(rNit.hidden.map((f) => [f.origin, f.candidate])).toEqual([["scanner", "c1"]]);
   expect(rNit.verdicts.find((v) => v.id === "c1")?.outcome).toBe("below_threshold");
 });
 

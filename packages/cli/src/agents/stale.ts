@@ -17,6 +17,7 @@ import { loadRecord, type InstallRecord } from "./record.js";
 import { clineCliData, targetsFor, type Target } from "./targets.js";
 
 const CURSOR_RULE = join(".cursor", "rules", "openqodex.mdc");
+const CLINE_RULE = join(".clinerules", "openqodex.md");
 
 function recorded(record: InstallRecord, t: Target): boolean {
   switch (t.kind) {
@@ -50,8 +51,11 @@ export function staleOwned(home: string, oqHome: string): Stale {
   const launcher = launcherPath(oqHome);
   const runner = launcherRunner(launcher);
   const clineCli = existsSync(clineCliData(home));
-  // A user-scope Cursor rule lives in a repository: the record names it.
-  const cursorRepos = record.files.filter((f) => f.usesLauncher && f.path.endsWith(`${sep}${CURSOR_RULE}`)).map((f) => dirname(dirname(dirname(f.path))));
+  // User-scope Cursor and Cline rules live in repositories: the record names them.
+  const ruleRepos: { agent: "cursor" | "cline"; suffix: string; repos: string[] }[] = [
+    { agent: "cursor", suffix: CURSOR_RULE, repos: record.files.filter((f) => f.usesLauncher && f.path.endsWith(`${sep}${CURSOR_RULE}`)).map((f) => dirname(dirname(dirname(f.path)))) },
+    { agent: "cline", suffix: CLINE_RULE, repos: record.files.filter((f) => f.usesLauncher && f.path.endsWith(`${sep}${CLINE_RULE}`)).map((f) => dirname(dirname(f.path))) },
+  ];
   // Each target with the guard init would write it through: the home's own
   // folders for the home's files, and for a repository's rule the guard of
   // that repository, which refuses a link the repository holds.
@@ -61,15 +65,17 @@ export function staleOwned(home: string, oqHome: string): Stale {
   for (const agent of AGENTS) {
     for (const target of targetsFor({ agent, scope: "user", home, repoRoot: null, version: __OPENQODEX_VERSION__, runner, launcher, clineCli }).targets) planned.push({ target, guard: homeOnly, repo: null });
   }
-  for (const repoRoot of cursorRepos) {
-    let guard: Guard;
-    try {
-      guard = new Guard({ repoRoot, gitFolders: [], roots });
-    } catch {
-      continue;
+  for (const { agent, suffix, repos } of ruleRepos) {
+    for (const repoRoot of repos) {
+      let guard: Guard;
+      try {
+        guard = new Guard({ repoRoot, gitFolders: [], roots });
+      } catch {
+        continue;
+      }
+      const rule = targetsFor({ agent, scope: "user", home, repoRoot, version: __OPENQODEX_VERSION__, runner, launcher, clineCli }).targets.filter((t) => t.kind === "file" && t.path.endsWith(suffix));
+      for (const target of rule) planned.push({ target, guard, repo: repoRoot });
     }
-    const rule = targetsFor({ agent: "cursor", scope: "user", home, repoRoot, version: __OPENQODEX_VERSION__, runner, launcher, clineCli }).targets.filter((t) => t.kind === "file" && t.path.endsWith(CURSOR_RULE));
-    for (const target of rule) planned.push({ target, guard, repo: repoRoot });
   }
   const copy = structuredClone(record);
   const stale: string[] = [];

@@ -85,9 +85,9 @@ Both are meant to be committed, so the whole team shares them. An existing `cust
 
 ## User scope and project scope
 
-The default is user scope. `init` installs machine-wide pieces (launcher, skill, code graph server, push gate) into your home folder. Each piece stays silent in repositories without a project config. Run `openqodex init` inside each repository you want to opt in. A rule file it must put inside a repository is added to `.git/info/exclude`, so it does not show in `git status`. The two repo folder files and the team section above are the exception: they are meant to be committed.
+The default is user scope. `init` installs machine-wide pieces (launcher, skill, code graph server, push gate) into your home folder. Each piece stays silent in repositories without a project config. Run `openqodex init` inside each repository you want to opt in. A rule file it puts inside a repository is kept out of commits by a local `.gitignore` beside it, without writing inside `.git`, so it does not show in `git status`. The two repo folder files and the team section above are the exception: they are meant to be committed.
 
-`--project` writes the files into the repository instead, for a team to commit. Run it inside a git repository.
+`--project` writes the files into the repository instead, for a team to commit. Run it inside a git repository. If a user-scope `init` ran there first, `--project` removes the ignore rule it wrote for the Cursor or Cline rule, so the team can commit the file. A user-scope `init` leaves a project-scope Cursor or Cline rule that is already in the repository as it is.
 
 In either scope, `init` decides each write from where the path really lands, never from its spelling. It walks the path as the system does, one name at a time, links followed and `.` and `..` taken after them. It refuses the file, with one line, when a link on the way lies in the repository's work tree, whatever the scope (an agent folder you set inside the repository with `CLAUDE_CONFIG_DIR` or `CODEX_HOME` included), or when the path lands outside every folder `init` writes: the repository, its git folders, your home folder, the agents' own folders and `~/.openqodex`, each folder known by its identity on disk (device and inode), so neither case nor Unicode spelling changes the answer. A link outside the repository is yours and is followed, such as a dotfiles link of `~/.claude/settings.json` into a folder in your home. `init` writes through the folder it checked: a temp file created only if nothing is there, written, synced, renamed, and then checked to be the file it wrote in the folder it checked. Its own files in `~/.openqodex` (its record, the launcher, the runtime copies) are written and removed the same way, and a removal never follows a link.
 
@@ -163,7 +163,7 @@ Codex runs a new hook only after you trust it. Open Codex, run `/hooks`, and tru
 | What | User scope | Project scope |
 |---|---|---|
 | Skill | `~/.cursor/skills/openqodex/SKILL.md` | `.agents/skills/openqodex/SKILL.md` |
-| Rule | `.cursor/rules/openqodex.mdc` in the repository, excluded from git | `.cursor/rules/openqodex.mdc` |
+| Rule | `.cursor/rules/openqodex.mdc` in the repository, ignored by `.cursor/rules/.gitignore` | `.cursor/rules/openqodex.mdc` |
 | Code graph MCP server | merged into `~/.cursor/mcp.json` | merged into `.cursor/mcp.json` |
 
 Cursor has no rule file in the home folder, so the rule always goes in the repository. In user scope, run `init` inside each repository where you want the rule. The rule applies to every chat, carries the instruction section, and tells Cursor to run `review` before any `git push`. The review itself needs another reviewer, such as Claude Code or Codex: `cursor-agent` cannot be held to reading only, so it is not a reviewer.
@@ -175,10 +175,10 @@ OpenQodex writes no Cursor hook. The rule asks Cursor to review, but nothing sto
 | What | User scope | Project scope |
 |---|---|---|
 | Skill | `~/.cline/skills/openqodex/SKILL.md` | `.cline/skills/openqodex/SKILL.md` |
-| Rule | `~/Documents/Cline/Rules/openqodex.md` | `.clinerules/openqodex.md` |
+| Rule | `.clinerules/openqodex.md` in the repository, ignored by `.clinerules/.gitignore` (legacy `~/Documents/Cline/Rules/openqodex.md` removed by `--uninstall`) | `.clinerules/openqodex.md` |
 | Code graph MCP server | merged into `~/.cline/data/settings/cline_mcp_settings.json` when `~/.cline/data` is there | none |
 
-OpenQodex writes no Cline hook. The rule carries the instruction section and asks Cline to review before any `git push`.
+When `.clinerules` in the repository is a file and not a folder, `init` skips the rule, says so, and installs the rest. OpenQodex writes no Cline hook. The rule carries the instruction section and asks Cline to review before any `git push`.
 
 ## Goose
 
@@ -252,10 +252,10 @@ Add `--project` to remove project files. `init` records what it wrote in `~/.ope
 - In the repository you run it in: the git pre-push hook, when it is still the one OpenQodex wrote, and the `.openqodex/config.yaml` and `.openqodex/custom-instructions.md` that `init` created, when they are unchanged and not committed. These stay while another agent stays set up in either scope, and so does the hook choice. The plan lists them as kept and names those agents. An agent in the other scope counts only when this machine's install record holds it. A user-scope agent counts for a repository only after a user-scope `init` ran there.
 - In user scope, the team section and the `--no-repo` and `--no-mcp` choices stay while another agent stays set up in user scope.
 - An agent counts as set up while one of its own files is as OpenQodex wrote it. In project scope that includes a file some version ships, as a teammate's `init` wrote it. A file you edited, a foreign file or a folder at that path does not count.
-- Each scope removes only its own files. The user-scope and project-scope Cursor rules share one path; each uninstall leaves the other one. A Cursor rule that 0.2.1 or earlier wrote is the same in both scopes, so either uninstall removes it.
+- Each scope removes only its own files. The user-scope and project-scope rules share one path for Cursor, and one for Cline; each uninstall leaves the other scope's rule. A Cursor rule that 0.2.1 or earlier wrote is the same in both scopes, so either uninstall removes it.
 - The hook entry is removed from the settings file. Other settings stay. When `init` saved a backup and nothing else changed, the backup is put back.
 - The `openqodex` MCP server entry, or Codex's marked block, is removed while it is still as `init` wrote it. Other servers and settings stay; `mcpServers` goes only when `init` added it, and the file only when `init` created it and nothing else is left in it.
-- The `.git/info/exclude` lines are removed. A line stays while a file stays at its path.
+- The `.gitignore` files `init` created beside user-scope rules are removed. From a `.gitignore` that was already there, only the line `init` added goes. Lines an earlier version added to `.git/info/exclude` are removed too. All of these stay while a rule file stays at that path.
 - In user scope, the launcher, the runtime copies and the scanners' download cache (`~/.openqodex/cache/`) are removed when no hook or MCP server entry still calls them. The git pre-push hook counts as one.
 
 Scanners stay in `~/.openqodex/tools/`. Delete that folder to remove them too. When another agent stays set up or the cache cannot be removed, the closing line also names `~/.openqodex/cache/`.

@@ -258,6 +258,12 @@ it("12. keeps the other places the primary's finding named when the second revie
   expect(merged.findings).toEqual([{ ...finding, severity: "major", notes: ["Also at line 9", "Also at src/caller.ts:5"] }]);
 });
 
+it("13. does not list the line where a finding stands as a repeat of it", () => {
+  const finding = { origin: "agent" as const, severity: "minor" as const, category: "bug" as const, confidence: 0.9, file_path: "src/math.ts", line_number: 2, line_end: 9, title: SUBTRACTION.title, description: "d", suggested_change: null, source: "semgrep", candidate: "C1", notes: [] };
+  const merged = mergeFindings({ name: "primary", findings: [finding] }, { name: "second", findings: [{ ...finding, notes: ["Also at lines 2, 8", "Also at src/caller.ts:2"] }] });
+  expect(merged.findings).toEqual([{ ...finding, notes: ["Also at line 8", "Also at src/caller.ts:2"] }]);
+});
+
 it("11. merges one defect the two reviewers title differently on overlapping lines, and keeps lines apart that do not overlap", () => {
   const finding = { origin: "agent" as const, severity: "minor" as const, category: "bug" as const, confidence: 0.9, file_path: "src/math.ts", line_number: 2, line_end: 3, title: SUBTRACTION.title, description: "d", suggested_change: null, source: null, candidate: null, notes: [] };
   const merged = mergeFindings({ name: "primary", findings: [finding] }, { name: "second", findings: [{ ...finding, line_number: 3, title: "add returns a minus b", severity: "major" }, { ...finding, line_number: 5, line_end: 5, title: "Unused import" }] });

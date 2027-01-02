@@ -22,7 +22,7 @@
 //                  record says so in `missing`, the primary's findings stay);
 //                  any other failure leaves the review as the primary made it
 //                  and is named in the notes and the record
-import { findingKey, mergedParts, repeatNotes, repeatPlaces, sameDefect, severityRank, shortenedMissing, uncounted, verdictFor } from "@openqodex/core";
+import { findingKey, mergedParts, namesPlaces, repeatNotes, repeatPlaces, sameDefect, severityRank, shortenedMissing, uncounted, verdictFor } from "@openqodex/core";
 import type { Candidate, Config, Disagreement, ModelCompletionRecord, Report, ReportFinding, SeatStatus } from "@openqodex/core";
 import type { Conversation } from "./conversation.js";
 import { modelSession } from "./model-loop.js";
@@ -93,10 +93,26 @@ function joinVersions(was: ReportFinding, f: ReportFinding): ReportFinding {
   const left = later ? was : f;
   const named = atEachPlace(kept);
   // Two that cite one candidate are at one place, whatever line each gives it.
-  const more = atEachPlace(left).slice(sameCandidate(kept, left) ? 1 : 0).filter((at) => !named.some((n) => overlap(n, at)));
+  // A place inside a candidate's lines is one of its own (see placesOf).
+  const among = kept.candidate !== null ? named.slice(1) : named;
+  const more = atEachPlace(left).slice(sameCandidate(kept, left) ? 1 : 0).filter((at) => !among.some((n) => overlap(n, at)));
   const beside = new Set(more.filter((at) => at.file_path === kept.file_path).map((at) => at.line_number));
   const elsewhere = new Set(more.filter((at) => at.file_path !== kept.file_path).map((at) => `${at.file_path}:${at.line_number}`));
   return { ...kept, severity, notes: [...kept.notes, ...repeatNotes([...beside], [...elsewhere])] };
+}
+
+// A joined finding as the report shows it. One version can name as a repeat the
+// line where the other stands; the report gives that place already. Only here,
+// for joining still needs the note to tell which findings are at that line.
+function withoutOwnPlace(f: ReportFinding): ReportFinding {
+  const own = (at: { file_path: string; line_number: number }): boolean => at.file_path === f.file_path && at.line_number === f.line_number;
+  if (!repeatPlaces(f).some(own)) return f;
+  const notes = f.notes.flatMap((note) => {
+    if (!namesPlaces(note)) return [note];
+    const others = repeatPlaces({ ...f, notes: [note] }).filter((at) => !own(at));
+    return repeatNotes(others.filter((at) => at.file_path === f.file_path).map((at) => at.line_number), others.filter((at) => at.file_path !== f.file_path).map((at) => `${at.file_path}:${at.line_number}`));
+  });
+  return { ...f, notes };
 }
 
 // The two answers' findings as one list, the primary's first, each with the
@@ -125,7 +141,7 @@ export function mergeFindings(primary: { name: string; findings: ReportFinding[]
       same.finding = joinVersions(same.finding, f);
     }
   }
-  return { findings: merged.map((m) => m.finding), foundBy: merged.map((m) => m.foundBy), alone: merged.slice(primary.findings.length).map((m) => m.finding) };
+  return { findings: merged.map((m) => (m.foundBy.length > 1 ? withoutOwnPlace(m.finding) : m.finding)), foundBy: merged.map((m) => m.foundBy), alone: merged.slice(primary.findings.length).map((m) => m.finding) };
 }
 
 // The primary's possible issues once the second reviewer's findings join:
@@ -192,9 +208,13 @@ export function withSecondReviewer(record: ModelCompletionRecord, disagreements:
 // place.
 // Two findings of different seats a few lines apart that did not join are
 // both kept, and the later one carries a note naming the other.
+// Findings the severity threshold hides join by the same rules, and only
+// their number reaches the report: one that another seat shows is not hidden.
 
 // One seat's report, or null when it gave no answer that passed the checks.
-export type SeatReport = { index: number; name: string; status: SeatStatus; report: Report | null };
+// `hidden`: the findings its `below_threshold` counts. One with origin
+// "scanner" is a scanner's hit the seat could not check, so it raised nothing.
+export type SeatReport = { index: number; name: string; status: SeatStatus; report: Report | null; hidden: readonly ReportFinding[] };
 
 // A seat's line: how many merged findings it raised, how many of those no
 // other seat raised, and whether its report joined the merge.
@@ -210,10 +230,11 @@ const current = (g: Group): Group => (g.into ? current(g.into) : g);
 // which stood there as its seat gave it, for joining changes lines and words.
 type Place = { group: Group; at: ReportFinding; stands: boolean; keys: string[] };
 // Where the group stands, then every other place of its items, with all its
-// lines: a note keeps only the first.
+// lines: a note keeps only the first. One that cites a candidate is no defect
+// by overlap, so a repeat inside its lines is a place of its own.
 const placesOf = (group: Group): Place[] => [
   { group, at: group.finding, stands: true, keys: [group.finding, ...group.versions.map((v) => v.item).filter((item) => overlap(item, group.finding))].map(findingKey) },
-  ...group.versions.flatMap(({ item }) => atEachPlace(item).map((at) => ({ group, at, stands: at === item, keys: [findingKey(at)] }))).filter(({ at }) => !overlap(at, group.finding)),
+  ...group.versions.flatMap(({ item }) => atEachPlace(item).map((at) => ({ group, at, stands: at === item, keys: [findingKey(at)] }))).filter(({ at }) => !overlap(at, group.finding) || (at.candidate === null && group.finding.candidate !== null)),
 ];
 
 const sameCandidate = (a: ReportFinding, b: ReportFinding): boolean => a.candidate !== null && a.candidate === b.candidate;
@@ -273,15 +294,53 @@ function joinSeats(lists: { seat: number; name: string; items: readonly ReportFi
   return groups;
 }
 
-// Every source each merged item's group joined, which its representative
-// alone may not carry.
-const groupSources = new WeakMap<ReportFinding, Set<string>>();
+// What each merged item's group joined that its representative alone may not
+// carry: every source, and every place of its items with all its lines, for a
+// note keeps only the first and does not say whether an item stands there. A
+// place counts too when joining widened the lines that stand up to it, as long
+// as it goes on beyond them, and always when they cite a candidate, for those
+// match no finding by overlap; an item that cites a candidate stands with them.
+type Named = Pick<Place, "at" | "stands">;
+const joinedOf = new WeakMap<ReportFinding, { sources: Set<string>; places: Named[] }>();
+const goesBeyond = (at: ReportFinding, f: ReportFinding): boolean => !overlap(at, f) || (at.candidate === null && (f.candidate !== null || at.line_number < f.line_number || at.line_end > f.line_end));
+const placesBeyond = (g: Group): Named[] => g.versions.flatMap(({ item }) => atEachPlace(item).map((at) => ({ at, stands: at === item }))).filter(({ at }) => goesBeyond(at, g.finding));
 const named = (groups: Group[]): ReportFinding[] =>
   groups.map((g) => {
-    const f = { ...g.finding, found_by: [...new Set([...g.versions].sort((a, b) => a.seat - b.seat).map((v) => v.name))] };
-    groupSources.set(f, new Set(sourcesOf(g)));
+    const f = { ...(g.versions.length > 1 ? withoutOwnPlace(g.finding) : g.finding), found_by: [...new Set([...g.versions].sort((a, b) => a.seat - b.seat).map((v) => v.name))] };
+    joinedOf.set(f, { sources: new Set(sourcesOf(g)), places: placesBeyond(g) });
     return f;
   });
+
+// Two items that are the same finding, two merged ones that may be one defect
+// by overlap alone, and two that one seat raised both of.
+const sameItem = (a: ReportFinding, b: ReportFinding): boolean => sameCandidate(a, b) || findingKey(a) === findingKey(b);
+const mayBeOne = (a: ReportFinding, b: ReportFinding): boolean => oneDefect(a, b) && sourcesFit(a, b);
+const sourcesFit = (a: ReportFinding, b: ReportFinding): boolean => new Set([...(joinedOf.get(a)?.sources ?? []), ...(joinedOf.get(b)?.sources ?? [])]).size <= 1;
+const shareSeat = (a: ReportFinding, b: ReportFinding): boolean => (a.found_by ?? []).some((n) => (b.found_by ?? []).includes(n));
+
+// The places of `f`, by number, where it is one with `item` by `same`: 0 where
+// it stands, then each one that goes beyond its own lines where it names a
+// repeat of its mistake. An item of one of the two stands there, as in
+// joinSeats. Seats may give one candidate different categories, so a repeat is
+// compared in each category an item named it in, with the lines it has there;
+// the category of `f` says nothing of a repeat that only another item names.
+const placesApart = (f: ReportFinding): Named[][] => {
+  const joined = joinedOf.get(f)?.places ?? [];
+  const repeats = atEachPlace(f).filter((at) => !overlap(at, f));
+  // No note is outside the lines of `f` for one that they were widened up to:
+  // it has the lines of the items there that reach out of them, and no others.
+  for (const { at } of joined) if (overlap(at, f) && !repeats.some((r) => overlap(r, at))) repeats.push(at);
+  return [[{ at: f, stands: true }], ...repeats.map((at) => {
+    const items = joined.filter((p) => overlap(p.at, at) && (!overlap(at, f) || overlap(p.at, f)));
+    const places = items.length > 0 ? items : [{ at, stands: false }];
+    return [...new Set(places.map((p) => p.at.category))].map((category) => {
+      const there = places.filter((p) => p.at.category === category);
+      return { at: { ...at, category, line_number: Math.min(...there.map((p) => p.at.line_number)), line_end: Math.max(...there.map((p) => p.at.line_end)) }, stands: there.some((p) => p.stands) };
+    });
+  })];
+};
+const placesMet = (f: ReportFinding, item: ReportFinding, same: (a: ReportFinding, b: ReportFinding) => boolean): number[] =>
+  placesApart(f).flatMap((ps, i) => (placesApart(item).some((qs) => ps.some((p) => qs.some((q) => (p.stands || q.stands) && same(p.at, q.at)))) ? [i] : []));
 
 // Whether `item` of `items` is one of the merged findings: the same
 // candidate, the same key, or one defect with exactly one of them when
@@ -290,10 +349,9 @@ const named = (groups: Group[]): ReportFinding[] =>
 // source between them and no seat raised both: a seat that kept the two
 // apart said they differ.
 const amongFindings = (item: ReportFinding, items: readonly ReportFinding[], findings: readonly ReportFinding[]): boolean => {
-  if (findings.some((f) => sameCandidate(f, item) || findingKey(f) === findingKey(item))) return true;
-  const agree = (a: ReportFinding, b: ReportFinding) => oneDefect(a, b) && new Set([...(groupSources.get(a) ?? []), ...(groupSources.get(b) ?? [])]).size <= 1;
-  const near = findings.filter((f) => agree(f, item));
-  return near.length === 1 && items.filter((i) => agree(near[0]!, i)).length === 1 && !(near[0]!.found_by ?? []).some((n) => (item.found_by ?? []).includes(n));
+  if (findings.some((f) => sameItem(f, item))) return true;
+  const near = findings.filter((f) => mayBeOne(f, item));
+  return near.length === 1 && items.filter((i) => mayBeOne(near[0]!, i)).length === 1 && !shareSeat(near[0]!, item);
 };
 
 // The notes of findings of different seats that may be one defect: the
@@ -304,10 +362,10 @@ function noteNeighbours(findings: ReportFinding[]): ReportFinding[] {
       .filter((e) => near(e, f) && !(e.found_by ?? []).some((n) => (f.found_by ?? []).includes(n)))
       .map((e) => `May be the same defect as "${e.title}" at ${e.file_path}:${e.line_number}, found by ${(e.found_by ?? []).join(", ")}.`);
     if (notes.length === 0) return f;
-    // The copy keeps the sources its group joined.
+    // The copy keeps what its group joined.
     const noted = { ...f, notes: [...f.notes, ...notes] };
-    const sources = groupSources.get(f);
-    if (sources) groupSources.set(noted, sources);
+    const joined = joinedOf.get(f);
+    if (joined) joinedOf.set(noted, joined);
     return noted;
   });
 }
@@ -326,7 +384,8 @@ const OBSERVATION_CAP = 12;
 export function mergeSeats(seats: readonly SeatReport[], opts: { config: Config; base: Report; required?: readonly Candidate[] }): { report: Report; complete: boolean; tallies: SeatTally[] } {
   const ordered = [...seats].sort((a, b) => a.index - b.index);
   const joined = ordered.filter((s): s is SeatReport & { report: Report } => s.report !== null && s.status !== "boundary");
-  const lists = (pick: (r: Report) => readonly ReportFinding[] | undefined) => joinSeats(joined.map((s) => ({ seat: s.index, name: s.name, items: pick(s.report) ?? [] })));
+  const join = (pick: (s: SeatReport & { report: Report }) => readonly ReportFinding[] | undefined) => joinSeats(joined.map((s) => ({ seat: s.index, name: s.name, items: pick(s) ?? [] })));
+  const lists = (pick: (r: Report) => readonly ReportFinding[] | undefined) => join((s) => pick(s.report));
   const findings = noteNeighbours(named(lists((r) => r.findings)));
   const possibleAll = named(lists((r) => r.possible));
   const possible = possibleAll.filter((p) => !amongFindings(p, possibleAll, findings));
@@ -340,11 +399,32 @@ export function mergeSeats(seats: readonly SeatReport[], opts: { config: Config;
   // An older issue that another seat calls this change's is that finding.
   const olderAll = named(lists((r) => r.pre_existing));
   const older = olderAll.filter((o) => !amongFindings(o, olderAll, findings)).sort(bySeverity);
+  // Hidden by every seat that found it. A scanner's hit one seat could not
+  // check is not hidden once another seat dropped it. A finding one seat
+  // hides and another shows, there or as a repeat of its mistake, is shown:
+  // it is left out before the seats' lists are joined, because a join widens
+  // lines and may take in a neighbour. What is left is shown by overlap when
+  // every shown item it overlaps, in any list, is one defect with it and with
+  // each other: one defect can be a possible issue and an observation at once.
+  const droppedIds = new Set(joined.flatMap((s) => s.report.dropped.map((d) => d.candidate.id)));
+  const hides = (s: SeatReport) => s.hidden.filter((h) => h.origin !== "scanner" || !droppedIds.has(h.candidate!));
+  const listed = (r: Report) => [...r.findings, ...r.possible, ...(r.observations ?? []), ...(r.pre_existing ?? [])];
+  const shownElsewhere = (h: ReportFinding) =>
+    joined.some((s) => listed(s.report).some((f) => placesMet(f, h, sameItem).length > 0) && joined.some((t) => t !== s && hides(t).some((x) => sameItem(x, h))));
+  const hiddenAll = named(join((s) => hides(s).filter((h) => !shownElsewhere(h))));
+  const shown = [...findings, ...possible, ...allObservations, ...older];
+  const met = (f: ReportFinding, item: ReportFinding) => (sourcesFit(f, item) ? placesMet(f, item, oneDefect) : []);
+  const hidden = hiddenAll.filter((h) => {
+    const near = shown.filter((f) => met(f, h).length > 0);
+    const oneDefectAll = near.every((a, i) => !shareSeat(a, h) && near.slice(i + 1).every((b) => met(a, b).length > 0 && !shareSeat(a, b)));
+    const alone = near.every((f) => met(f, h).some((place) => hiddenAll.every((x) => x === h || !met(f, x).includes(place))));
+    return near.length === 0 || !oneDefectAll || !alone;
+  });
 
   // Each candidate, as each seat disposed of it.
   const raisedBy = new Map<string, string[]>();
   for (const s of joined) {
-    const cited = new Set([...s.report.findings, ...s.report.possible, ...(s.report.observations ?? []), ...(s.report.pre_existing ?? []), ...s.report.outside_change].map((f) => f.candidate).filter((c): c is string => c !== null));
+    const cited = new Set([...s.report.findings, ...s.report.possible, ...(s.report.observations ?? []), ...(s.report.pre_existing ?? []), ...s.report.outside_change, ...s.hidden.filter((h) => h.origin !== "scanner")].map((f) => f.candidate).filter((c): c is string => c !== null));
     for (const c of cited) raisedBy.set(c, [...(raisedBy.get(c) ?? []), s.name]);
   }
   const dropped: Report["dropped"] = [];
@@ -388,7 +468,7 @@ export function mergeSeats(seats: readonly SeatReport[], opts: { config: Config;
     verdict,
     findings,
     possible,
-    below_threshold: joined.reduce((n, s) => Math.max(n, s.report.below_threshold), 0),
+    below_threshold: hidden.length,
     outside_change: outside,
     low_confidence: [...lowConfidence.values()],
     not_reviewed: notReviewed,

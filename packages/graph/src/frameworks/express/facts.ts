@@ -36,8 +36,11 @@ export type ExpressFact =
   // `top`: declared at module level; `exported`: under an export statement;
   // `decl`: how the name got the value (a declaration, or an assignment).
   | (FrameworkFactBase & { kind: "value"; name: string; value: Expr; scope: number; top: boolean; exported: boolean; decl: "const" | "let" | "var" | "assign" })
-  // `module.exports = x` (name "default") or `module.exports.n = x`, `exports.n = x`.
-  | (FrameworkFactBase & { kind: "cjs-export"; name: string; value: Expr; bare?: true })
+  // `module.exports = x` (name "default"), `module.exports.n = x` (`member`),
+  // or `exports.n = x` (`bare`). `onModule`: a statement of the file itself,
+  // so the write always runs. `methods`: static method or accessor names on
+  // an object assigned to `module.exports`.
+  | (FrameworkFactBase & { kind: "cjs-export"; name: string; value: Expr; bare?: true; member?: true; onModule?: true; methods?: string[] })
   // A parameter of a function with a type written as a name: `(app: Express)`.
   | (FrameworkFactBase & { kind: "param"; name: string; type: string[]; scope: number })
   // A top-level function and how many parameters it takes.
@@ -73,7 +76,7 @@ const TEST_FNS = new Set(["describe", "it", "test", "suite"]);
 // scopedVisitor; an import or a re-export for the module it names), and
 // those of the ancestors it reads as nodes: what holds a variable
 // declarator, and what holds a parameter list.
-const TYPES: ReadonlySet<string> = new Set(["class_declaration", "catch_clause", "call_expression", "variable_declarator", "assignment_expression", "required_parameter", "optional_parameter", "import_statement", "export_statement"]);
+const TYPES: ReadonlySet<string> = new Set(["class_declaration", "catch_clause", "call_expression", "variable_declarator", "assignment_expression", "augmented_assignment_expression", "required_parameter", "optional_parameter", "import_statement", "export_statement"]);
 const KEEP: ReadonlySet<string> = new Set(["lexical_declaration", "variable_declaration", "function_signature", "method_signature", "abstract_method_signature", "call_signature", "construct_signature", "function_type", "constructor_type"]);
 
 // The modules whose values make an application, a router or a test agent.
@@ -225,9 +228,14 @@ export function reader(root: Node): FactReader<ExpressFact> {
     }
     switch (type) {
       case "import_statement":
-      case "export_statement":
+      case "export_statement": {
         if (!namesModule && MODULES.has(specifier(node.childForFieldName("source")) ?? "")) namesModule = true;
+        // `export default "/z"` is kept as the exported constant `default`, a name no binding can have.
+        const given = type === "export_statement" && node.children.some((c) => c.type === "default") ? node.childForFieldName("value") : null;
+        const value = given && !hasError(node) ? readExpr(given) : null;
+        if (value?.t === "str" || value?.t === "dyn") out.push({ kind: "value", ...pos(node), name: "default", value, scope: 0, top: true, exported: true, decl: "const" });
         return;
+      }
       case "call_expression": {
         // A call the parser had to repair (a missing parenthesis) is no fact.
         if (hasError(node)) return;
@@ -281,21 +289,28 @@ export function reader(root: Node): FactReader<ExpressFact> {
         out.push({ kind: "value", ...pos(node), name: id, value: readArg(value), scope, top, exported: exported(upType), decl });
         return;
       }
-      case "assignment_expression": {
+      case "assignment_expression":
+      case "augmented_assignment_expression": {
         const left = node.childForFieldName("left");
         const right = node.childForFieldName("right");
         if (!left || !right || hasError(node)) return;
+        const target = cjsTarget(left);
+        if (target) {
+          const augmented = type === "augmented_assignment_expression";
+          // `onModule`: a statement of the file itself, so the write always runs.
+          const always = !augmented && upType(1) === "expression_statement" && upType(2) === "program";
+          if (target.whole) {
+            const extra = augmented ? { value: { t: "other" as const, ...pos(right) } } : exportsValue(right);
+            out.push({ kind: "cjs-export", ...pos(node), name: "default", ...extra, ...(always ? { onModule: true as const } : {}) });
+          } else {
+            const value = augmented || target.name === "" ? { t: "other" as const, ...pos(right) } : readExpr(right);
+            out.push({ kind: "cjs-export", ...pos(node), name: target.name, value, ...(target.member ? { member: true as const } : { bare: true as const }), ...(always ? { onModule: true as const } : {}) });
+          }
+          return;
+        }
+        if (type === "augmented_assignment_expression") return;
         const path = namePath(left);
-        if (!path) return;
-        if (path[0] === "module" && path[1] === "exports") {
-          out.push({ kind: "cjs-export", ...pos(node), name: path.length === 2 ? "default" : (path[2] as string), value: exportsValue(right) });
-          return;
-        }
-        if (path[0] === "exports" && path.length === 2) {
-          out.push({ kind: "cjs-export", ...pos(node), name: path[1] as string, value: readExpr(right), bare: true });
-          return;
-        }
-        if (path.length === 1) {
+        if (path && path.length === 1) {
           out.push({ kind: "value", ...pos(node), name: path[0] as string, value: readArg(right), scope, top: scope === 0, exported: false, decl: "assign" });
         }
         return;
@@ -364,7 +379,8 @@ export function reader(root: Node): FactReader<ExpressFact> {
 // binding the path reads. Every other literal, in a handler, an option, a
 // header, a value, an object's key or an export, is kept as `other`, and a
 // test block keeps no title. A top-level exported path-shaped `const` also
-// keeps its text so importing files can resolve its mount or route prefix.
+// keeps its text so importing files can resolve its mount or route prefix, and
+// so does a path-shaped string a CommonJS export or `export default` gives.
 // A computed string in such a path, or given to a name, and any other string
 // given to a name no path reads, are kept as a computed string with no text.
 const unread = (e: Expr): Expr => ({ t: "other", line: e.line, column: e.column });
@@ -372,23 +388,65 @@ const unread = (e: Expr): Expr => ({ t: "other", line: e.line, column: e.column 
 // string (a mount path, never a middleware), with no text of it.
 const computed = (e: Expr): Expr => ({ t: "dyn", parts: null, line: e.line, column: e.column });
 
-// The value given to `module.exports`. An object's spreads, computed keys
-// and methods are counted in its `more`: each may write a member the
-// object also names, so no member it names is taken as the last write.
-function exportsValue(right: Node): Expr {
+// A CommonJS export target on the left of `=` or `+=`: `module.exports`
+// (whole), `module.exports.n` or `module.exports["n"]` (member), `exports.n`
+// or `exports["n"]` (bare), or a computed subscript on either (name "").
+function cjsTarget(left: Node): { name: string; whole?: true; member?: true; bare?: true } | null {
+  let target: Node | null = left;
+  for (let steps = 0; target?.type === "parenthesized_expression" && steps < 8; steps++) target = target.firstNamedChild;
+  if (!target) return null;
+  if (target.type === "subscript_expression") {
+    const obj = namePath(target.childForFieldName("object"));
+    if (!obj) return null;
+    const isMod = obj.length === 2 && obj[0] === "module" && obj[1] === "exports";
+    const isBare = obj.length === 1 && obj[0] === "exports";
+    if (!isMod && !isBare) return null;
+    const key = stringValue(target.childForFieldName("index"));
+    const name = key !== null && key !== "" && eitherSegmentText(key) === key ? key : "";
+    return isMod ? { name, member: true } : { name, bare: true };
+  }
+  const path = namePath(target);
+  if (!path) return null;
+  if (path[0] === "module" && path[1] === "exports") {
+    if (path.length === 2) return { name: "default", whole: true };
+    if (path.length === 3) return { name: path[2] as string, member: true };
+    return null;
+  }
+  if (path[0] === "exports" && path.length === 2) return { name: path[1] as string, bare: true };
+  return null;
+}
+
+// The value given to `module.exports`. An object's spreads, computed keys,
+// methods and accessors are checked: a method or accessor with a static name
+// is kept in `methods` (up to MAX_ITEMS) so resolve sees it compete with
+// later writes to that name; spreads, computed keys, computed or non-segment
+// method names and overflow are counted in `more`.
+function exportsValue(right: Node): { value: Expr; methods?: string[] } {
   const v = readExpr(right);
-  if (v.t !== "object" || right.type !== "object") return v;
-  // A method with a static name writes only that member: it competes only with a member of the same name.
+  // `module.exports = ({ ... })`: the members are counted in the object the wrappers hold.
+  let object: Node | null = right;
+  for (let steps = 0; object && WRAPPERS.has(object.type) && steps < 8; steps++) object = object.firstNamedChild;
+  if (v.t !== "object" || object?.type !== "object") return { value: v };
   const named = new Set(v.props.map((p) => p.key));
-  const hidden = right.namedChildren.filter((c) => {
-    if (c.type === "spread_element") return true;
-    if (c.type === "pair") return c.childForFieldName("key")?.type === "computed_property_name";
-    if (c.type !== "method_definition") return false;
-    const name = c.childForFieldName("name");
-    const key = name?.type === "property_identifier" ? name.text : name?.type === "string" ? stringValue(name) : null;
-    return key === null || named.has(key);
-  }).length;
-  return hidden > 0 ? { ...v, more: (v.more ?? 0) + hidden } : v;
+  const methods = new Set<string>();
+  let hidden = 0;
+  for (const c of object.namedChildren) {
+    if (c.type === "spread_element") hidden++;
+    else if (c.type === "pair") {
+      if (c.childForFieldName("key")?.type === "computed_property_name") hidden++;
+    } else if (c.type === "method_definition") {
+      const name = c.childForFieldName("name");
+      const key = name?.type === "property_identifier" ? identifierName(name.text) : name?.type === "string" ? stringValue(name) : null;
+      if (key === null || eitherSegmentText(key) !== key) hidden++;
+      else {
+        if (named.has(key)) hidden++;
+        if (methods.size < MAX_ITEMS) methods.add(key);
+        else if (!methods.has(key)) hidden++;
+      }
+    }
+  }
+  const value = hidden > 0 ? { ...v, more: (v.more ?? 0) + hidden } : v;
+  return methods.size > 0 ? { value, methods: [...methods] } : { value };
 }
 // The calls whose first argument is a path or a prefix.
 const PATH_FIRST = new Set<string>([...HTTP_METHODS, "del", "use", "route"]);
@@ -454,6 +512,8 @@ function keepRead(facts: ExpressFact[]): ExpressFact[] {
         return names(e);
     }
   };
+  // What a CommonJS file exports: a path-shaped string keeps its text, as an exported constant does.
+  const shared = (e: Expr): Expr => (e.t === "str" ? (sharedPathText(e.v) === null ? computed(e) : e) : e.t === "dyn" ? computed(e) : names(e));
   // An expression read only for its names and calls: no literal in it,
   // except the path a `route(...)` call in a chain is given; an object
   // keeps no key.
@@ -491,7 +551,7 @@ function keepRead(facts: ExpressFact[]): ExpressFact[] {
         return f.value.t === "str" ? f : f.value.t === "dyn" ? { ...f, value: computed(f.value) } : { ...f, value: names(f.value) };
       case "cjs-export":
         // An object keeps the names it exports (`module.exports = { users }`), by the rule that keeps a path piece.
-        return { ...f, value: f.value.t === "object" ? { ...f.value, props: f.value.props.map((p) => ({ key: eitherSegmentText(p.key) === p.key ? p.key : "", value: names(p.value) })) } : names(f.value) };
+        return { ...f, value: f.value.t === "object" ? { ...f.value, props: f.value.props.map((p) => ({ key: eitherSegmentText(p.key) === p.key ? p.key : "", value: shared(p.value) })) } : shared(f.value) };
       case "test-block":
         return { ...f, name: null };
       default:
@@ -502,15 +562,24 @@ function keepRead(facts: ExpressFact[]): ExpressFact[] {
     const k = key(l.name, binding(l.name, l.at));
     (used.get(k) ?? used.set(k, new Set()).get(k))?.add(ledForm(l.lead, constantIn(l.at)));
   }
+  const cjsRefs = new Set<string>();
+  for (const f of facts) {
+    if (f.kind !== "cjs-export") continue;
+    if (f.value.t === "ref" && f.value.path.length === 1) cjsRefs.add(f.value.path[0] as string);
+    else if (f.value.t === "object") {
+      for (const p of f.value.props) if (p.value.t === "ref" && p.value.path.length === 1) cjsRefs.add(p.value.path[0] as string);
+    }
+  }
   // A string is kept for a binding a path reads, in the form that path reads it
-  // in, or for a top-level exported const whose text has a shared path shape.
+  // in, or for a top-level exported const (or one referenced by a CommonJS
+  // export) whose text has a shared path shape.
   return out.map((f) => {
     if (f.kind !== "value" || f.value.t !== "str") return f;
     const str = f.value;
     const forms = used.get(key(f.name, binding(f.name, f.scope)));
     const v = forms
       ? ([...forms].map((form) => (form === "path" ? eitherPathText : eitherSegmentText)(str.v)).find((x) => x !== null) ?? null)
-      : f.top && f.exported && f.decl === "const"
+      : f.top && (f.exported || cjsRefs.has(f.name)) && f.decl === "const"
         ? sharedPathText(str.v)
         : null;
     return { ...f, value: v === null ? computed(str) : { ...str, v } };
@@ -557,7 +626,14 @@ export function isExpressFact(v: unknown): v is ExpressFact {
     case "value":
       return typeof f.name === "string" && isExpr(f.value) && Number.isInteger(f.scope) && typeof f.top === "boolean" && typeof f.exported === "boolean" && (f.decl === "const" || f.decl === "let" || f.decl === "var" || f.decl === "assign");
     case "cjs-export":
-      return typeof f.name === "string" && isExpr(f.value);
+      return (
+        typeof f.name === "string" &&
+        isExpr(f.value) &&
+        (f.bare === undefined || f.bare === true) &&
+        (f.member === undefined || f.member === true) &&
+        (f.onModule === undefined || f.onModule === true) &&
+        (f.methods === undefined || (strings(f.methods) && f.methods.length <= MAX_ITEMS))
+      );
     case "param":
       return typeof f.name === "string" && strings(f.type) && Number.isInteger(f.scope);
     case "function":

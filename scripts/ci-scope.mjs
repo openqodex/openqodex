@@ -45,17 +45,21 @@ const RISKY_PATTERNS = [
   /^packages\/cli\/src\/commands\/trust[^/]*$/,
 ];
 
-const DOC_ONLY_ROOT_MD = new Set([
+export const DOC_ONLY_ROOT_MD = new Set([
   "README.md",
   "AGENTS.md",
   "CONTRIBUTING.md",
   "SECURITY.md",
   "CHANGELOG.md",
+  "CODE_OF_CONDUCT.md",
 ]);
 
+export function isRepoDocPath(filePath) {
+  return DOC_ONLY_ROOT_MD.has(filePath) || /^docs\/.+\.(md|mdx|txt)$/.test(filePath);
+}
+
 function isNonShippedDoc(filePath) {
-  if (DOC_ONLY_ROOT_MD.has(filePath)) return true;
-  if (/^docs\/.+\.(md|txt)$/.test(filePath)) return true;
+  if (isRepoDocPath(filePath)) return true;
   if (/^\.changeset\/[^/]+\.md$/.test(filePath)) return true;
   return false;
 }

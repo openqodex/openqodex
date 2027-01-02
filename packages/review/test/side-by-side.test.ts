@@ -57,6 +57,8 @@
 //  18. The mode a side by side review ran in (--stages) is missing from its
 //      merged report, so the push receipt never says it and a review in
 //      another mode than review.stages counts for a push.
+//  25. The findings a seat hides below the threshold are lost on the way to
+//      the merge, in one step, by key or in stages (issue 536).
 import { execFileSync } from "node:child_process";
 import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -81,8 +83,8 @@ afterAll(removeTempDirs);
 
 const LIMIT = reviewerError("You've hit your usage limit. Upgrade to Pro or try again later.");
 
-type Found = { line: number; title: string; severity?: string; category?: string };
-const v2 = (f: Found) => ({ severity: f.severity ?? "minor", category: f.category ?? "bug", confidence: 0.9, file_path: "code.txt", line_number: f.line, title: f.title, problem: `${f.title}.`, consequence: "It breaks.", fix: "Fix it." });
+type Found = { line: number; title: string; severity?: string; category?: string; file_path?: string; source?: string; candidate?: string };
+const v2 = (f: Found) => ({ severity: f.severity ?? "minor", category: f.category ?? "bug", confidence: 0.9, file_path: "code.txt", line_number: f.line, title: f.title, problem: `${f.title}.`, consequence: "It breaks.", fix: "Fix it.", ...(f.candidate ? { file_path: f.file_path, source: f.source, candidate: f.candidate } : {}) });
 
 // A shared log of what happened, in order, across every seat.
 type Log = string[];
@@ -126,7 +128,7 @@ function tool(name: string, log: Log, how: { findings?: Found[]; limit?: boolean
           if (how.staged) {
             const read = (file: string, line: number) => readFileSync(join(opts.snapshotDir, file), "utf8").split("\n")[line - 1] ?? "";
             log.push(`answer ${name}`);
-            return { finalText: reviewAnswer(text, how.staged.map((f) => ({ file: "code.txt", line: f.line, title: f.title })), read), calls: [], usage, sessionId: null, failure: null };
+            return { finalText: reviewAnswer(text, how.staged.map((f) => ({ file: "code.txt", line: f.line, title: f.title, severity: f.severity })), read), calls: [], usage, sessionId: null, failure: null };
           }
           if (how.write) writeFileSync(join(opts.snapshotDir, "planted.txt"), "x\n");
           const id = /`change_id`: `([0-9a-f]{12})`/.exec(text)?.[1] ?? "missing";
@@ -142,7 +144,7 @@ function tool(name: string, log: Log, how: { findings?: Found[]; limit?: boolean
   return driver;
 }
 
-async function review(opts: { sql?: boolean; wide?: boolean; seats: ReviewerEntry[]; standIns?: ReviewerEntry[]; drivers: ReviewerDriver[]; keyed?: Record<string, ModelReviewer>; blockOn?: "major"; log?: Log; stages?: boolean; timeoutMs?: number; sessionConcurrency?: number; fallback?: boolean; noKey?: string[]; host?: string; mode?: ReviewModeInput; onEvent?: (event: ReviewEvent) => void; intent?: ReviewDeps["intent"] }) {
+async function review(opts: { sql?: boolean; wide?: boolean; seats: ReviewerEntry[]; standIns?: ReviewerEntry[]; drivers: ReviewerDriver[]; keyed?: Record<string, ModelReviewer>; blockOn?: "major"; threshold?: "minor"; log?: Log; stages?: boolean; timeoutMs?: number; sessionConcurrency?: number; fallback?: boolean; noKey?: string[]; host?: string; mode?: ReviewModeInput; onEvent?: (event: ReviewEvent) => void; intent?: ReviewDeps["intent"] }) {
   const dir = tempDir("oq-sbs-repo-");
   const git = (...args: string[]) => execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@openqodex.invalid", "-c", "commit.gpgsign=false", ...args], { cwd: dir, encoding: "utf8" }).trim();
   git("init", "-q", "-b", "main");
@@ -173,7 +175,7 @@ async function review(opts: { sql?: boolean; wide?: boolean; seats: ReviewerEntr
     return { ok: true, reviewer, host, baseUrl: `https://${host}/v1`, keyEnv: opts.noKey?.includes(entry.provider) ? null : `${entry.provider.toUpperCase()}_KEY`, fallback: opts.fallback ?? false };
   };
   const result: ReviewCoreResult = await runReviewCore(
-    { repoRoot: dir, config: makeConfig({ stages: opts.stages ?? false, ...(opts.blockOn ? { blockOnSeverity: opts.blockOn } : {}) }), scope: {}, target: head, only: [opts.sql ? "sqllint" : "osv-scanner"], noGraph: true, reviewer: opts.standIns ?? "auto", sideBySide: opts.seats, web: false, timeoutMs: opts.timeoutMs ?? 30_000, ...(opts.sessionConcurrency !== undefined ? { sessionConcurrency: opts.sessionConcurrency } : {}), runtimeVersion: "0.0.0-test", ...(opts.mode ? { mode: opts.mode } : {}) },
+    { repoRoot: dir, config: makeConfig({ stages: opts.stages ?? false, ...(opts.blockOn ? { blockOnSeverity: opts.blockOn } : {}), ...(opts.threshold ? { severityThreshold: opts.threshold } : {}) }), scope: {}, target: head, only: [opts.sql ? "sqllint" : "osv-scanner"], noGraph: true, reviewer: opts.standIns ?? "auto", sideBySide: opts.seats, web: false, timeoutMs: opts.timeoutMs ?? 30_000, ...(opts.sessionConcurrency !== undefined ? { sessionConcurrency: opts.sessionConcurrency } : {}), runtimeVersion: "0.0.0-test", ...(opts.mode ? { mode: opts.mode } : {}) },
     {
       drivers: opts.drivers,
       snapshots: server.snapshots,
@@ -880,4 +882,34 @@ describe("reviewers side by side in the review core", () => {
       "Finding by cursor",
     ]);
   }, 60_000);
+
+  const nitpick = (line: number, title: string): Found => ({ line, title, severity: "nitpick" });
+
+  it.each([["in one step", false], ["in stages", true]] as const)("25. %s, two login tools hiding one finding both found and three found by one alone count four", async (_mode, stages) => {
+    const both = nitpick(3, "Hidden by both");
+    const how = (found: Found[]) => (stages ? { staged: found } : { findings: found });
+    const claude = tool("claude", [], how([both, nitpick(12, "Hidden by claude"), nitpick(27, "Shown by codex")]));
+    const codex = tool("codex", [], how([both, nitpick(8, "Hidden by codex too"), nitpick(20, "Hidden by codex"), { ...nitpick(27, "Shown by codex"), severity: "minor" }]));
+    const { result } = await review({ seats: [{ tool: "claude" }, { tool: "codex" }], drivers: [claude, codex], threshold: "minor", stages });
+    const r = sideBySide(result);
+    expect(r.report.seats!.map((s) => s.status)).toEqual(["complete", "complete"]);
+    expect(r.seats.map((s) => (s.result as { report: { below_threshold: number } }).report.below_threshold)).toEqual([3, 3]);
+    expect(r.report.findings.map((f) => [f.title, f.found_by])).toEqual([["Shown by codex", ["codex"]]]);
+    expect(r.report.below_threshold).toBe(4);
+    expect(JSON.stringify(r.report)).not.toContain("Hidden by");
+  });
+
+  it("25. a scanner's hit a login tool raises below the threshold and a keyed seat drops is one disagreement, and each seat's hidden finding counts", async () => {
+    const hit = { ...nitpick(1, "Hidden hit"), file_path: "q.sql", source: "sqllint:function-default-public-execute", candidate: "c1" };
+    const claude = tool("claude", [], { findings: [hit] });
+    // The stand-in model drops every candidate its brief names.
+    const stub = fixtureModel({ model: "stub-model", findings: [{ severity: "nitpick", category: "bug", confidence: 0.9, file_path: "code.txt", line_number: 20, title: "Hidden by the model", problem: "It is wrong.", consequence: "It breaks.", fix: "Fix it.", source: null, candidate: null }] });
+    const { result } = await review({ sql: true, seats: [{ tool: "claude" }, { provider: "stub", model: "stub-model" }], drivers: [claude], keyed: { stub }, threshold: "minor" });
+    const r = sideBySide(result);
+    expect(r.report.seats!.map((s) => s.status)).toEqual(["complete", "complete"]);
+    expect(r.report.below_threshold).toBe(2);
+    expect(r.report.disagreements).toEqual([{ candidate: "c1", token: hit.source, raisedBy: "claude", droppedBy: "stub:stub-model", reason: "The function is internal and never exposed." }]);
+    expect(r.report.dropped).toEqual([]);
+    expect(JSON.stringify(r.report)).not.toContain("Hidden");
+  });
 });
