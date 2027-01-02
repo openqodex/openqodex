@@ -460,6 +460,8 @@ export type ReviewCoreResult =
       verdicts?: VerdictRecord[];
       // Staged only: every step of every candidate, in order.
       ledger?: LedgerRecord;
+      // Staged only: structured incomplete causes recorded by the stages.
+      causes?: StagedCause[];
       context?: NonNullable<RunManifest["context"]>;
       // A staged review no finder or verifier answered: its summary is
       // written, but it gave no answer.
@@ -1657,7 +1659,7 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
         const completion = redactStored(completionRecord({ change, reviewer, snapshot: { tree: prep.tree, before, after }, candidates: { total: stagedRun.required, disposed: stagedRun.disposed }, ...(stagedRun.isolatedUnchecked ? { isolatedUnchecked: stagedRun.isolatedUnchecked } : {}), coverage, trace: stagedRun.trace, submissionErrors: [], wholeRepo: false, missing: stagedRun.missing, traced, tools, ...(stagedBreached ? { boundary: true } : {}) }), p.secrets);
         report.completion = completion;
         if (completion.status !== "complete") report.verdict = "incomplete";
-        return { ended: "reviewed", report, completion, display: buildDisplay({ change: full, secrets: p.secrets }), submission: stagedRun.submission, trace: redactStored(stagedRun.trace, p.secrets), change: full, secrets: p.secrets, whole: false, target: prep.target ?? null, usage: redactStored(withEarlier(ctx, stagedRun.usage), p.secrets), rounds: redactStored(stagedRun.rounds, p.secrets), verdicts: redactStored(stagedRun.verdicts, p.secrets), ledger: redactStored(stagedRun.ledger, p.secrets), ...(context ? { context: context.manifest } : {}), ...(stagedRun.answered ? {} : { unanswered: true as const }) };
+        return { ended: "reviewed", report, completion, display: buildDisplay({ change: full, secrets: p.secrets }), submission: stagedRun.submission, trace: redactStored(stagedRun.trace, p.secrets), change: full, secrets: p.secrets, whole: false, target: prep.target ?? null, usage: redactStored(withEarlier(ctx, stagedRun.usage), p.secrets), rounds: redactStored(stagedRun.rounds, p.secrets), verdicts: redactStored(stagedRun.verdicts, p.secrets), ledger: redactStored(stagedRun.ledger, p.secrets), causes: stagedRun.causes, ...(context ? { context: context.manifest } : {}), ...(stagedRun.answered ? {} : { unanswered: true as const }) };
       }
       let modelTalk: ModelSession | null = null;
       // An agent's usage is recorded round by round as its turns come back;

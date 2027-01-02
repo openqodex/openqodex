@@ -251,6 +251,17 @@ function itemsOf(confirmed: readonly Pick<Item, "candidate" | "verdict" | "recon
     item.duplicateOf.group.linked.add(item.group);
   }
   showOpenCauses(items, rules);
+  // A finding-tier possible issue passing the severity threshold wins over an
+  // observation sharing its key when no counted finding holds the key.
+  for (const group of groups.values()) {
+    const hasProblem = group.items.some((i) => i.weight === "counted" && !isObservation(i) && !openCause(i.verdict));
+    if (hasProblem || !group.items.some((i) => !isObservation(i) && i.weight === "possible" && rules.shown(i.entry))) continue;
+    for (const item of group.items) {
+      if (!item.note || item.weight === "disabled") continue;
+      item.note = false;
+      item.weight = "low";
+    }
+  }
   // The lead the reconciler chose stands for every place of a repeated mistake.
   // So it is as severe as the worst of them before the severity threshold is
   // asked, or a trifle would leave each of its copies listed on its own.
@@ -279,7 +290,12 @@ function itemsOf(confirmed: readonly Pick<Item, "candidate" | "verdict" | "recon
 
 // Folds each group into the first shown one its duplicates lead to, however
 // many steps away.
-function foldDuplicates(items: readonly Item[], shownObservations: ReadonlySet<Group>): void {
+function foldDuplicates(items: readonly Item[], rules: Rules, shownObservations: ReadonlySet<Group>): void {
+  for (const item of items) {
+    item.group.into = undefined;
+    item.group.raised = undefined;
+    item.group.superseded = false;
+  }
   const folds = new Map<Group, Item>();
   for (const item of items) {
     const { group } = item;
@@ -292,7 +308,11 @@ function foldDuplicates(items: readonly Item[], shownObservations: ReadonlySet<G
       seen.add(at);
       at = at.duplicateOf;
       // Only an observation folds into one: a finding is never hidden by it.
-      const shown = isObservation(at) ? isObservation(item) && shownObservations.has(at.group) : at.group.tier === "finding";
+      // A finding counts as shown only when its own finding-tier severity clears
+      // the threshold (not lifted only by an observation sharing its key).
+      const shown = isObservation(at)
+        ? isObservation(item) && shownObservations.has(at.group)
+        : at.group.tier === "finding" && rules.shown({ ...at.group.best!.entry, severity: severityOf(at.group) });
       if (shown && at.group !== group) into = at;
     }
     if (into) folds.set(group, into);
@@ -341,15 +361,30 @@ function listsOf(items: readonly Item[], rules: Rules): { findings: Group[]; obs
   const counted = groupsWith(items, "counted");
   const byBest = (a: Group, b: Group): number => bySeverity(a.best!.entry, b.best!.entry);
   // A scanner's observation under the severity threshold is not listed, unless
-  // it breaks a written rule.
-  const observed = counted.filter((g) => g.tier === "observation" && (g.listed || !isScannerOrigin(g.best!.entry) || g.best!.entry.rule)).sort(byBest);
-  foldDuplicates(items, new Set(observed.slice(0, MAX_OBSERVATIONS)));
+  // it breaks a written rule. Of two equal ones, the one the severity threshold
+  // lists comes first.
+  const byObserved = (a: Group, b: Group): number => byBest(a, b) || Number(b.listed) - Number(a.listed);
+  const observed = counted.filter((g) => g.tier === "observation" && (g.listed || !isScannerOrigin(g.best!.entry) || g.best!.entry.rule)).sort(byObserved);
+  // Folding or superseding earlier observations can shift later ones into the
+  // top MAX_OBSERVATIONS; re-fold until every surviving top observation is an
+  // eligible fold target, so no duplicate observation is shown twice.
+  const shownObservations = new Set(observed.slice(0, MAX_OBSERVATIONS));
+  let observations: Group[];
+  for (;;) {
+    foldDuplicates(items, rules, shownObservations);
+    observations = observed.filter((g) => !g.into && !g.superseded);
+    let grew = false;
+    for (const group of observations.slice(0, MAX_OBSERVATIONS)) {
+      if (shownObservations.has(group)) continue;
+      shownObservations.add(group);
+      grew = true;
+    }
+    if (!grew) break;
+  }
 
   // A finding that only an observation in its place made severe enough is not
   // listed either.
   const findings = counted.filter((g) => g.tier === "finding" && !g.into && rules.shown({ ...g.best!.entry, severity: severityOf(g) }));
-  // Of two equal ones, the one the severity threshold lists comes first.
-  const observations = observed.filter((g) => !g.into && !g.superseded).sort((a, b) => byBest(a, b) || Number(b.listed) - Number(a.listed));
   for (const group of findings) group.shownAs = "finding";
   for (const [i, group] of observations.entries()) group.shownAs = i < MAX_OBSERVATIONS ? "observation" : "omitted";
   claim([...findings, ...observations]);

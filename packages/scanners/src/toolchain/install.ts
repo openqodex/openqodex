@@ -15,7 +15,9 @@ import {
   mkdirSync,
   mkdtempSync,
   openSync,
+  readdirSync,
   readFileSync,
+  readlinkSync,
   readSync,
   realpathSync,
   renameSync,
@@ -25,14 +27,15 @@ import {
   writeFileSync,
 } from "node:fs";
 import { homedir } from "node:os";
-import { basename, delimiter, dirname, join } from "node:path";
-import type { ResolvedTool } from "@openqodex/core";
+import { basename, delimiter, dirname, join, resolve, sep } from "node:path";
+import { FolderReader, Guard, type ResolvedTool } from "@openqodex/core";
 import { InstallError, downloadVerified, extractArchive, isRegularFileInside, run, smallEnv, which } from "./fetch.js";
 import {
   binaryPath,
   currentPlatform,
   homePlace,
   loadToolchain,
+  lockedFolder,
   lockFile,
   markerPath,
   openqodexHome,
@@ -535,7 +538,187 @@ export function publishVersion(
     if (isInstalled(root, tool, recipe)) return discard("already_installed");
     throw error;
   }
+  pruneOldVersions(root, tool, basename(final), token);
   return "published";
+}
+
+const VERSION_ENTRY = /^[0-9][0-9A-Za-z.+-]*$/;
+const MAX_MANIFEST_BYTES = 2 * 1024 * 1024;
+const MAX_LOCK_BYTES = 4 * 1024 * 1024;
+
+function isPlainName(name: string): boolean {
+  return name !== "" && name !== "." && name !== ".." && !name.includes("/") && !name.includes("\\") && !name.includes(sep);
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isRegularFile(path: string): boolean {
+  try {
+    return lstatSync(path).isFile();
+  } catch {
+    return false;
+  }
+}
+
+// Version folder names under <root>/<tool>/ that must stay: the version just
+// published plus every version pinned by a kept OpenQodex runtime under
+// <home>/runtime/<version>/. Returns null when the kept runtimes cannot be
+// read safely, so callers never delete versions blindly.
+function pinnedVersions(root: string, tool: string, currentFolder: string): Set<string> | null {
+  const keep = new Set<string>([currentFolder]);
+  if (basename(root) !== "tools") return keep;
+  const home = dirname(root);
+  let reader: FolderReader;
+  try {
+    reader = new FolderReader(home);
+  } catch {
+    return null;
+  }
+  const runtimeEntry = reader.entry(["runtime"]);
+  if (!runtimeEntry.ok) return runtimeEntry.why === "missing" ? keep : null;
+  if (!runtimeEntry.stat.isDirectory()) return null;
+  const listed = reader.list(["runtime"]);
+  if (listed === null) return null;
+
+  const runtimeGone = (name: string): boolean => {
+    const res = reader.entry(["runtime", name]);
+    return !res.ok && res.why === "missing";
+  };
+
+  const platform = currentPlatform();
+  for (const name of listed.names) {
+    if (name === "current" || name.startsWith(".") || /\.tmp-\d+$/.test(name)) continue;
+    if (!VERSION_ENTRY.test(name)) continue;
+    const entry = reader.entry(["runtime", name]);
+    if (!entry.ok) {
+      if (entry.why === "missing") continue;
+      return null;
+    }
+    if (entry.stat.isSymbolicLink()) return null;
+    if (!entry.stat.isDirectory()) continue;
+
+    const pkgRes = reader.read(["runtime", name, "package.json"], MAX_MANIFEST_BYTES);
+    if (!pkgRes.ok) {
+      if (pkgRes.why === "missing" && runtimeGone(name)) continue;
+      return null;
+    }
+    let pkg: unknown;
+    try {
+      pkg = JSON.parse(pkgRes.data.toString("utf8"));
+    } catch {
+      return null;
+    }
+    if (!isPlainRecord(pkg)) return null;
+    if (pkg.name !== "openqodex") continue;
+
+    const tableRes = reader.read(["runtime", name, "toolchain.json"], MAX_MANIFEST_BYTES);
+    if (!tableRes.ok) {
+      if (tableRes.why === "missing" && runtimeGone(name)) continue;
+      return null;
+    }
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(tableRes.data.toString("utf8"));
+    } catch {
+      return null;
+    }
+    if (!isPlainRecord(parsed) || parsed.schema !== 1 || !isPlainRecord(parsed.tools)) return null;
+    const recipe = parsed.tools[tool];
+    if (recipe === undefined) continue;
+    if (!isPlainRecord(recipe) || typeof recipe.version !== "string" || recipe.version === "" || typeof recipe.method !== "string") {
+      return null;
+    }
+    if (recipe.method === "github-release") {
+      keep.add(recipe.version);
+    } else if (recipe.method === "uv" || recipe.method === "gem") {
+      const locksEntry = reader.entry(["runtime", name, "locks"]);
+      if (!locksEntry.ok) {
+        if (locksEntry.why === "missing" && runtimeGone(name)) continue;
+        return null;
+      }
+      if (!locksEntry.stat.isDirectory()) return null;
+      if (platform === null) {
+        keep.add(lockedFolder(recipe.version, null));
+      } else {
+        const lockRes = reader.read(["runtime", name, "locks", `${tool}-${platform}.txt`], MAX_LOCK_BYTES);
+        if (lockRes.ok) {
+          keep.add(lockedFolder(recipe.version, lockRes.data.toString("utf8")));
+        } else if (lockRes.why === "missing") {
+          if (runtimeGone(name)) continue;
+          keep.add(lockedFolder(recipe.version, null));
+        } else {
+          return null;
+        }
+      }
+    } else {
+      return null;
+    }
+  }
+  return keep;
+}
+
+// Removes old installed versions of `tool` under `<root>/<tool>/` that no
+// kept runtime pins. Never touches non-version entries (locks, staging,
+// in-flight builds, logs, foreign folders or symlinks) or other scanners.
+// Never throws: a cleanup failure must not break a successful install.
+function pruneOldVersions(root: string, tool: string, currentFolder: string, token: string): void {
+  try {
+    if (!isPlainName(tool) || !isPlainName(currentFolder)) return;
+    if (!holdsLock(root, tool, token)) return;
+    const absRoot = resolve(root);
+    const keep = pinnedVersions(absRoot, tool, currentFolder);
+    if (keep === null) return;
+
+    const dir = toolDir(absRoot, tool);
+    const guardRoot = basename(absRoot) === "tools" ? dirname(absRoot) : absRoot;
+    const guard = new Guard({ repoRoot: null, gitFolders: [], roots: [guardRoot], noLinks: true });
+
+    // Refuse if tools/ or tools/<tool>/ is a symlink before listing or deleting.
+    if (guard.check(join(dir, currentFolder), false).stat === null) return;
+
+    const entries = readdirSync(dir);
+    // Collect .build-* targets still referenced by any kept version symlink,
+    // so an unpinned symlink pointing at the same target never deletes it.
+    const keptTargets = new Set<string>();
+    for (const name of entries) {
+      if (!keep.has(name)) continue;
+      const st = lstatSync(join(dir, name), { throwIfNoEntry: false });
+      if (st === undefined || !st.isSymbolicLink()) continue;
+      const target = readlinkSync(join(dir, name));
+      if (isPlainName(target) && target.startsWith(".build-")) keptTargets.add(target);
+    }
+
+    for (const name of entries) {
+      if (keep.has(name) || !VERSION_ENTRY.test(name)) continue;
+      if (!holdsLock(root, tool, token)) return;
+      const entryPath = join(dir, name);
+      try {
+        const st = lstatSync(entryPath);
+        if (st.isDirectory()) {
+          if (!isRegularFile(join(entryPath, ".installed"))) continue;
+          guard.removeTree(entryPath);
+        } else if (st.isSymbolicLink()) {
+          const target = readlinkSync(entryPath);
+          if (!isPlainName(target) || !target.startsWith(".build-")) continue;
+          const targetPath = join(dir, target);
+          const targetStat = lstatSync(targetPath, { throwIfNoEntry: false });
+          if (targetStat === undefined) {
+            guard.remove(entryPath);
+            continue;
+          }
+          if (!targetStat.isDirectory() || !isRegularFile(join(targetPath, ".installed"))) continue;
+          guard.remove(entryPath);
+          if (!keptTargets.has(target)) guard.removeTree(targetPath);
+        }
+      } catch {
+        // leave this entry and try the next one; cleanup never fails an install
+      }
+    }
+  } catch {
+    // cleanup failure never breaks a successful scanner install
+  }
 }
 
 function isSymlink(path: string): boolean {

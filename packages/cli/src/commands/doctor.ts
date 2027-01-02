@@ -14,11 +14,12 @@ import { promisify } from "node:util";
 import { statSync } from "node:fs";
 import { userInfo } from "node:os";
 import { join, relative, resolve } from "node:path";
-import { OpenQodexError, REVIEWER_SPECS, autoOrderText, canonicalJson, entryLabel, findRepoRoot, highEffortNote, loadConfig, telemetryValue } from "@openqodex/core";
+import { OpenQodexError, REVIEWER_SPECS, autoOrderText, canonicalJson, entryLabel, findRepoRoot, getChange, highEffortNote, loadConfig, telemetryValue } from "@openqodex/core";
 import type { ToolStatus } from "@openqodex/core";
 import { checkScanners, choiceLine, downloadsFor, installTools, openqodexHome, repoInventory, selectScanners, toolchainHash, toolsDir, toolStatuses, trustState } from "@openqodex/scanners";
 import type { PreinstallResult, ScannerChoice } from "@openqodex/scanners";
 import { EXIT_OK, EXIT_TOOL_FAILED } from "../exit-codes.js";
+import { removeDiffs } from "../pipeline.js";
 import { parseFlags } from "../flags.js";
 import { progress } from "../pipeline.js";
 import type { ReviewerDriver } from "@openqodex/review";
@@ -70,6 +71,9 @@ type Report = {
   update: string[];
   // Whether the anonymous usage data is on here, and the switch that decided.
   telemetry: { on: boolean; why: string };
+  // With --check-change or --base: how many changed files remain after
+  // review.paths.exclude, or null when the change could not be measured.
+  change?: { files: number } | null;
   // With --require-all: every scanner checked after the install.
   required?: PreinstallResult;
 };
@@ -272,6 +276,10 @@ function text(r: Report, configFile?: string | null): string {
   for (const w of r.settings.warnings) lines.push(`  ${w}`);
   lines.push("", "Updates", ...r.update.map((l) => `  ${l}`));
   lines.push("", `telemetry   ${r.telemetry.on ? "on" : `off (${r.telemetry.why})`}`);
+  if (r.change !== undefined) {
+    const summary = r.change === null ? "could not be measured" : `${r.change.files} ${r.change.files === 1 ? "file" : "files"}`;
+    lines.push(`change      ${summary}`);
+  }
   if (r.required) {
     const ready = r.required.tools.filter((t) => t.ok).length;
     lines.push("", "Required scanners", r.required.ok ? `  all ${ready} ready, each tool reported its check case` : `  ${ready} ready, ${r.required.missing.length} missing (listed on stderr)`);
@@ -289,7 +297,12 @@ function text(r: Report, configFile?: string | null): string {
 }
 
 export async function run(args: string[]): Promise<number> {
-  const { global, bools, values } = parseFlags(args, { bools: ["--install", "--all-scanners", "--json", "--require-all"] });
+  const { global, bools, values } = parseFlags(args, {
+    bools: ["--install", "--all-scanners", "--json", "--require-all", "--check-change"],
+    values: ["--base"],
+  });
+  const base = values.get("--base");
+  const checkChange = bools.has("--check-change") || base !== undefined;
   if (bools.has("--install") && global.noInstall) {
     throw new OpenQodexError("--install cannot be used with --offline or --no-install");
   }
@@ -320,6 +333,7 @@ export async function run(args: string[]): Promise<number> {
   const custom: Report["custom"] = [];
   let reviewers: Report["reviewers"] = null;
   let choices: ScannerChoice[] | null = null;
+  let change: { files: number } | null | undefined = checkChange ? null : undefined;
   if (repo !== null) {
     try {
       const loaded = loadConfig(repo, global.config, { runtimeVersion: __OPENQODEX_VERSION__ });
@@ -329,6 +343,23 @@ export async function run(args: string[]): Promise<number> {
       configLine = loaded.path === null ? "no config, defaults in use" : `ok, ${n} custom scanner${n === 1 ? "" : "s"}`;
       reviewers = await reviewerRows(loaded.config, machineDrivers(), repo);
       if (loaded.warnings.length > 0) configLine += ` (${loaded.warnings.join("; ")})`;
+      if (checkChange) {
+        try {
+          const inspected = await getChange({
+            repoRoot: repo,
+            scope: base !== undefined ? { base } : {},
+            exclude: loaded.config.exclude,
+            defaultBase: loaded.config.defaultBase,
+          });
+          try {
+            change = { files: inspected.files.length };
+          } finally {
+            removeDiffs(inspected);
+          }
+        } catch {
+          change = null;
+        }
+      }
       for (const row of n > 0 ? trustState(repo, loaded.config) : []) {
         const trust =
           row.state === "trusted"
@@ -371,6 +402,7 @@ export async function run(args: string[]): Promise<number> {
     settings: userSettings(openqodexHome(), process.env, repo),
     update: statusLines(openqodexHome()),
     telemetry: telemetryStatus(args),
+    ...(change !== undefined ? { change } : {}),
     ...(required ? { required } : {}),
   };
   process.stdout.write(bools.has("--json") ? `${JSON.stringify(report, null, 2)}\n` : text(report, configFile));

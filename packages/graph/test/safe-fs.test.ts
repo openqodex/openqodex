@@ -22,11 +22,13 @@ it.each([
   ["invalid argument type", { args: [{ name: 1 }] }],
   ["negative parameter index", { param: -1 }],
   ["fractional parameter index", { param: 0.5 }],
+  ["unknown kind", { kind: "other" }],
 ])("refuses cached Java types with %s", async (_name, invalid) => {
   const parser = await parserFor("java");
-  const tree = parser.parse("class Box { Repo get() { return null; } }");
+  const tree = parser.parse("class Box { Repo get() { return null; } void reset() {} int size() { return 0; } }");
   if (!tree) throw new Error("no tree");
   const facts = extract(tree, "java");
+  expect(isFileFacts(facts)).toBe(true);
   const result = facts.defs.find((d) => d.name === "get")?.results?.[0];
   expect(result).toBeDefined();
   Object.assign(result as object, invalid);

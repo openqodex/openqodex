@@ -31,6 +31,17 @@ export function scannerConcurrency(
   return Math.min(byCores, byMemory);
 }
 
+// Maximum worker jobs a multi-threaded scanner (such as Semgrep `-j`) should
+// spawn while `scannerConcurrency()` scanners run in parallel.
+export function scannerJobs(
+  cores: number = availableParallelism(),
+  totalMemoryBytes: number = totalmem(),
+): number {
+  const safeCores = Number.isFinite(cores) && cores > 0 ? Math.floor(cores) : 1;
+  const slots = scannerConcurrency(safeCores, totalMemoryBytes);
+  return Math.max(1, Math.floor(safeCores / slots));
+}
+
 // Maximum concurrent AI reviewer sessions on a developer laptop:
 // 3 on <= 8.5 GiB machines, 4 above 8.5 GiB.
 export function reviewSessionConcurrency(

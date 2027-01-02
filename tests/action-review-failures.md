@@ -61,3 +61,7 @@ Added with keyed providers (C9):
 Added with side by side reviewers (C10):
 
 40. A config that names only review.side_by_side reads as one with no list, so the job forces Claude Code alone on it.
+
+Added with issue 48:
+
+42. The Action installs Claude Code before checking whether the change has any reviewable files left, so an empty or fully excluded change wastes the download or fails under `review: required` when Claude Code cannot be installed.

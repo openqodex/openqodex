@@ -154,7 +154,11 @@ export function mergeFindings(primary: { name: string; findings: ReportFinding[]
 // the change (`pre_existing`) leave by the same rule.
 export function possibleAfterSecond(possible: ReportFinding[], merged: { findings: ReportFinding[]; alone: ReportFinding[] }): ReportFinding[] {
   const keys = new Set(merged.findings.map(findingKey));
-  return uncounted(possible, merged.alone, sameDefect, mergedParts).filter((f) => !keys.has(findingKey(f)));
+  const hasKey = (f: ReportFinding): boolean => {
+    const raw = mergedParts.get(f);
+    return raw ? raw.every((q) => keys.has(findingKey(q))) : keys.has(findingKey(f));
+  };
+  return uncounted(possible, merged.alone, sameDefect, mergedParts).filter((f) => !hasKey(f));
 }
 
 // Each candidate one reviewer raised and the other dropped, in the order

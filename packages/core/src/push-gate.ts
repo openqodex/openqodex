@@ -88,6 +88,10 @@ export type GateReceipt = {
   // max severity from counted findings and unchecked scanner candidates.
   // Omitted when serializing it would exceed the 64 KB receipt cap.
   reviewed_entries?: ReviewedEntry[];
+  // Incomplete receipts only: whether rerunning the review with the same
+  // inputs may finish it. Absent on complete/legacy receipts and older
+  // incomplete receipts written before this field existed.
+  retryable?: boolean;
 };
 
 // The project's reviewer policy: its review.reviewers, review.side_by_side
@@ -201,6 +205,33 @@ function buildReviewedEntries(change: Pick<Change, "entries">, report: Report): 
   });
 }
 
+const NON_RETRYABLE_MISSING = [
+  /^(?:the second reviewer: )?budget refused before |^the budget refused/,
+  /secret the scanners found/,
+  /MAX_BRIEF_BYTES/,
+  /^no reviewer process was started by openqodex$/,
+  /^the snapshot changed while the reviewer read it$/,
+  /^the reviewer (?:read outside the snapshot|used a tool it was not given|asked for a path outside the review's scopes|returned a tool call the brain did not define|left its boundary)/,
+];
+
+function isIncompleteRetryable(report: Report): boolean | undefined {
+  const c = report.completion;
+  if (c === undefined) return undefined;
+  if (c.boundary === true) return false;
+  if (c.snapshot !== undefined && (c.snapshot.after === null || c.snapshot.after !== c.snapshot.before)) return false;
+  if (c.reviewer === null) return false;
+  if (report.seats?.some((s) => s.status === "boundary")) return false;
+  if (c.contract === "openqodex-model-review-1") {
+    if (Array.isArray(c.attempts) && c.attempts.some((a) => a.outcome === "refused" && !a.optional)) return false;
+    if (Array.isArray(c.second?.attempts) && c.second.attempts.some((a) => a.outcome === "refused" && !a.optional)) return false;
+  }
+  if (c.coverage?.unread?.some((h) => Boolean(h.note))) return false;
+  for (const line of c.missing ?? []) {
+    if (NON_RETRYABLE_MISSING.some((re) => re.test(line))) return false;
+  }
+  return true;
+}
+
 // The receipt of a finished run. `dir`: the run folder, relative to the
 // repository. `html`: the absolute path of its report.html. `config`: the
 // config the review ran under, for its reviewer and review policy hashes.
@@ -210,15 +241,19 @@ export function gateReceipt(
   dir: string,
   html?: string,
   config?: Config,
-  opts?: { change?: Pick<Change, "entries">; policyInstructions?: ReviewPolicyInstructions; toolVersion?: string },
+  opts?: { change?: Pick<Change, "entries">; policyInstructions?: ReviewPolicyInstructions; toolVersion?: string; retryable?: boolean },
 ): GateReceipt {
   const severities = countedSeverities(report);
   const missing = report.completion?.missing ?? [];
-  const firstMissing = /^\d+ changed (?:range was|ranges were) not examined$/.test(missing[0] ?? "") ? missing.slice(0, 2).join("; ") : missing[0] ?? null;
   const finished = report.seats?.filter((s) => s.status === "complete").length ?? 0;
   const asked = report.seats?.length ?? 0;
   const rp = config !== undefined ? receiptPolicy(report, config) : undefined;
   const reviewedEntries = opts?.change ? buildReviewedEntries(opts.change, report) : undefined;
+  const retryable = kind === "incomplete" ? (opts?.retryable ?? isIncompleteRetryable(report)) : undefined;
+  const nonRetryableLine = retryable === false ? missing.find((line) => NON_RETRYABLE_MISSING.some((re) => re.test(line))) : undefined;
+  const firstMissing =
+    nonRetryableLine ??
+    (/^\d+ changed (?:range was|ranges were) not examined$/.test(missing[0] ?? "") ? missing.slice(0, 2).join("; ") : missing[0] ?? null);
   return {
     version: 1,
     change_id: report.change_id,
@@ -240,6 +275,7 @@ export function gateReceipt(
     ...(finished < asked ? { seats_finished: finished, seats_asked: asked } : {}),
     ...(report.review_mode !== undefined ? { mode: report.review_mode.mode } : {}),
     ...(reviewedEntries !== undefined ? { reviewed_entries: reviewedEntries } : {}),
+    ...(retryable !== undefined ? { retryable } : {}),
   };
 }
 
@@ -373,10 +409,16 @@ export function checkPush(args: {
   const policyOff = reviewerPolicyOff || fullPolicyOff;
 
   if (receipt !== null && contentMatches && receipt.kind === "incomplete" && !policyOff) {
+    const nextStep =
+      receipt.retryable === true
+        ? `A rerun may help: ${reviewStep}.`
+        : receipt.retryable === false
+          ? "A rerun will not help until this is fixed."
+          : `To finish it, ${reviewStep}.`;
     return {
       decision: "abstain",
       reason: "incomplete",
-      message: `OpenQodex: the last review of this change was incomplete${receipt.missing ? ` (${receipt.missing})` : ""}, so it does not block. To finish it, ${reviewStep}. Report: ${receipt.html ?? receipt.report}`,
+      message: `OpenQodex: the last review of this change was incomplete${receipt.missing ? ` (${receipt.missing})` : ""}, so it does not block. ${nextStep} Report: ${receipt.html ?? receipt.report}`,
     };
   }
 

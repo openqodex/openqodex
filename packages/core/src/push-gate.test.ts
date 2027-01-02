@@ -31,6 +31,8 @@
 // 15. Push-check messages print bare `openqodex review` instead of the passed
 //     runner, say "before pushing" while the push continues, or exceed 20 words
 //     per sentence on warn and block lines.
+// 16. An incomplete review's push line fails to say whether rerunning can help,
+//     or breaks older receipts that omit retryable.
 import { describe, expect, it } from "vitest";
 import { DEFAULT_CONFIG, parseConfig } from "./config.js";
 import { finalizeReview } from "./finalize.js";
@@ -287,6 +289,80 @@ it("15. uses the given runner in push-check messages, says the push goes on or s
       expect(words.length, sentence).toBeLessThanOrEqual(20);
     }
   }
+});
+
+describe("16. incomplete review retryability in receipts and push messages", () => {
+  const incompleteWith = (completion: Record<string, unknown>): GateReceipt =>
+    gateReceipt(
+      { ...judged(null), verdict: "incomplete", findings: [], completion: { status: "incomplete", ...completion } as unknown as Report["completion"] },
+      "incomplete",
+      DIR,
+      HTML,
+    );
+
+  it("records retryable: true for retryable causes, omits it on complete/legacy receipts, and says a rerun may help", () => {
+    expect("retryable" in complete(null)).toBe(false);
+    expect("retryable" in legacy(null)).toBe(false);
+
+    const timedOut = incompleteWith({ missing: ["the reviewer timed out and was stopped"] });
+    expect(timedOut.retryable).toBe(true);
+    const d = checkPush({ currentChangeId: change.id, receipt: timedOut, config: makeConfig({ blockOnSeverity: "critical" }) });
+    expect(d.decision).toBe("abstain");
+    expect(d.reason).toBe("incomplete");
+    expect(d.message).toContain("A rerun may help: run openqodex review.");
+    expect(d.message).toContain(`Report: ${HTML}`);
+    expect(d.message).not.toMatch(/[\u2014!]/);
+    const sentences = d.message!.split(/(?<=\.)\s+/).filter(Boolean);
+    expect(sentences[1]!.trim().split(/\s+/).length, sentences[1]).toBeLessThanOrEqual(20);
+  });
+
+  it("records retryable: false for non-retryable causes and says a rerun will not help until fixed", () => {
+    const cases: [string, Record<string, unknown>][] = [
+      ["boundary_breach", { boundary: true, missing: ["the reviewer left its boundary"] }],
+      ["snapshot_changed", { snapshot: { change_id: change.id, tree: null, before: "a", after: "b" }, missing: ["the snapshot changed while the reviewer read it"] }],
+      ["budget_refused", { missing: ["budget refused before finder call 1"] }],
+      ["brief_too_big", { missing: ["its rendered brief exceeds MAX_BRIEF_BYTES"] }],
+      ["brief_too_big_unread_note", { coverage: { hunks: 1, covered: 0, unread: [{ path: "a.ts", start: 1, end: 2, deletion: false, note: "too big" }], files_read: [], files_not_read: [] }, missing: ["1 changed range was not examined"] }],
+      ["secret_in_change", { missing: ["a secret the scanners found was in a changed line"] }],
+      ["reviewer_unavailable", { reviewer: null, missing: ["no reviewer process was started by openqodex"] }],
+    ];
+    for (const [label, comp] of cases) {
+      const receipt = incompleteWith(comp);
+      expect(receipt.retryable, label).toBe(false);
+      const d = checkPush({ currentChangeId: change.id, receipt, config: makeConfig({ blockOnSeverity: "critical" }) });
+      expect(d.decision, label).toBe("abstain");
+      expect(d.reason, label).toBe("incomplete");
+      expect(d.message, label).toContain("A rerun will not help until this is fixed.");
+      expect(d.message, label).not.toContain("A rerun may help");
+      expect(d.message, label).toContain(`Report: ${HTML}`);
+      expect(d.message, label).not.toMatch(/[\u2014!]/);
+      const sentences = d.message!.split(/(?<=\.)\s+/).filter(Boolean);
+      expect(sentences[1]!.trim().split(/\s+/).length, `${label}: ${sentences[1]}`).toBeLessThanOrEqual(20);
+    }
+  });
+
+  it("names the first non-retryable cause in receipt.missing when a retryable line came earlier", () => {
+    const receipt = incompleteWith({
+      missing: ["the reviewer timed out and was stopped", "budget refused before finder call 2"],
+    });
+    expect(receipt.retryable).toBe(false);
+    expect(receipt.missing).toBe("budget refused before finder call 2");
+    const d = checkPush({ currentChangeId: change.id, receipt, config: makeConfig({ blockOnSeverity: "critical" }) });
+    expect(d.message).toContain("budget refused before finder call 2");
+    expect(d.message).toContain("A rerun will not help until this is fixed.");
+  });
+
+  it("keeps backwards compatibility for older incomplete receipts without a retryable field", () => {
+    const legacyIncomplete = { ...incomplete() };
+    delete legacyIncomplete.retryable;
+    const d = checkPush({ currentChangeId: change.id, receipt: legacyIncomplete, config: makeConfig({ blockOnSeverity: "critical" }) });
+    expect(d.decision).toBe("abstain");
+    expect(d.reason).toBe("incomplete");
+    expect(d.message).toContain("was incomplete");
+    expect(d.message).toContain("To finish it, run openqodex review.");
+    expect(d.message).not.toContain("A rerun may help");
+    expect(d.message).not.toContain("A rerun will not help");
+  });
 });
 
 describe("reviewPolicyHash and reviewed_entries push matching", () => {

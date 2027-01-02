@@ -197,10 +197,10 @@ describe("6. a taskkill that fails", () => {
       killGroup(child, "win32");
       stopped = await Promise.race([gone.then(() => true), new Promise<boolean>((done) => setTimeout(() => done(false), 5_000))]);
     } finally {
+      if (!stopped) child.kill("SIGKILL");
       vi.unstubAllEnvs();
       write.mockRestore();
     }
-    if (!stopped) child.kill("SIGKILL");
     expect(stopped).toBe(true);
     expect(err).toMatch(new RegExp(`^openqodex: taskkill could not stop the reviewer \\(process ${child.pid}\\): .+; the reviewer alone was stopped, and programs it started may still run\n$`));
   });

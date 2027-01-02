@@ -23,7 +23,7 @@ import { totalmem } from "node:os";
 import { basename, join, relative, resolve, sep } from "node:path";
 import { OpenQodexError, STATE_DIR, buildDisplay, diffReportFindings, gateReceipt, getChange, isLedgerRecord, openReportDir, reviewPolicyHash, reviewerPolicy, phaseClock, redactSecrets, renderUnavailableHtml, resolveInstructionRef, unchangedUntrackedPaths, writeLatest, writeReportFiles } from "@openqodex/core";
 import type { Change, ChangeScope, Config, Display, HtmlUsage, Latest, LedgerRecord, ModelCompletionRecord, Report, ReviewerEntry, ReviewerSessionRecord, RunTarget, Severity } from "@openqodex/core";
-import { AUTO_LIMITS, DEPTH_ENV, TIMED_OUT, closeModelReview, openaiChatReviewer, redactStored, reviewerOrder, runReviewCore } from "@openqodex/review";
+import { AUTO_LIMITS, DEPTH_ENV, TIMED_OUT, closeModelReview, incompleteDetail, isRetryableCause, openaiChatReviewer, redactStored, reviewerOrder, runReviewCore } from "@openqodex/review";
 import { ANTIGRAVITY_DEFAULT_MODEL, REVIEWER_NAMES, defaultReviewerEffort, entryName, loadConfig, passedLines, reviewerLabel, reviewerSpec, seatNames } from "@openqodex/core";
 import { machineProviders, resolveProvider, untrustedHomeLines } from "./providers.js";
 import type { CheckpointReviewer, CorrectionRound, ReviewCoreResult, ReviewDeps, ReviewerDriver, ReviewModeInput, StagedCheckpoint } from "@openqodex/review";
@@ -737,7 +737,7 @@ export async function runReview(o: ReviewOptions): Promise<number> {
   // report: report.json, report.md, report.html and the rest, the push
   // hooks' record and the one openqodex findings reads. False when
   // report.html could not be written.
-  const writeOutputs = (report: Report, display: Display | null, status: "complete" | "incomplete", extra: Record<string, string>, change: Pick<Change, "id" | "entries">, whole: boolean, target: RunTarget | null, runUsage?: HtmlUsage | null): { ok: boolean; out: ReturnType<typeof reviewOutputs> } => {
+  const writeOutputs = (report: Report, display: Display | null, status: "complete" | "incomplete", extra: Record<string, string>, change: Pick<Change, "id" | "entries">, whole: boolean, target: RunTarget | null, runUsage?: HtmlUsage | null, retryable?: boolean): { ok: boolean; out: ReturnType<typeof reviewOutputs> } => {
     const dir = (folder as RunFolder | null)!.dir;
     const shown = (folder as RunFolder | null)!.shown;
     const out = reviewOutputs({ report, display, dir, redact, version: __OPENQODEX_VERSION__, usage: runUsage ?? null, history: repoHistory });
@@ -820,6 +820,7 @@ export async function runReview(o: ReviewOptions): Promise<number> {
               // checks report "the last review was incomplete" instead of a
               // spurious policy mismatch.
               ...(status !== "incomplete" ? { policyInstructions: { instructionsHash: resolvedInstructionsHash, only, skip } } : {}),
+              ...(status === "incomplete" && retryable !== undefined ? { retryable } : {}),
               toolVersion: __OPENQODEX_VERSION__,
             }),
           );
@@ -924,8 +925,29 @@ export async function runReview(o: ReviewOptions): Promise<number> {
     writeVerdicts([]);
     writeLedger(undefined);
     noteReviewer({ ...leadNote, seats: seatList(result.seats) });
+    const seatRetryable = (seat: SeatRun): boolean | undefined => {
+      if (seat.status === "boundary" || seat.status === "unavailable") return false;
+      const r = seat.result;
+      if (r.ended === "model-reviewed") return incompleteDetail({ evidence: r.evidence, calls: r.usage.calls, staged: r.causes }).retryable;
+      if (r.ended === "reviewed") {
+        if (r.causes?.some((c) => !isRetryableCause(c.cause)) || r.completion.coverage.unread.some((h) => Boolean(h.note))) return false;
+        return seat.status === "incomplete" || seat.status === "timed_out" || seat.status === "failed" ? true : undefined;
+      }
+      return seat.status === "timed_out" || seat.status === "failed" ? true : undefined;
+    };
+    const incompleteSeats = result.seats.filter((s) => s.status !== "complete");
+    const sideBySideRetryable =
+      status !== "incomplete"
+        ? undefined
+        : result.seats.some((s) => s.status === "boundary")
+          ? false
+          : incompleteSeats.length > 0 && incompleteSeats.every((s) => seatRetryable(s) === false)
+            ? false
+            : incompleteSeats.some((s) => seatRetryable(s) === true)
+              ? true
+              : undefined;
     const redactedUsage = redactStored(result.usage, secrets);
-    const written = writeOutputs(report, result.display, status, { "usage.json": `${JSON.stringify(redactedUsage, null, 2)}\n` }, result.change, result.whole, result.target, redactedUsage);
+    const written = writeOutputs(report, result.display, status, { "usage.json": `${JSON.stringify(redactedUsage, null, 2)}\n` }, result.change, result.whole, result.target, redactedUsage, sideBySideRetryable);
     if (!written.ok) return EXIT_TOOL_FAILED;
     emitReview(written.out.report, o.flags, repoRoot, written.out.paths);
     emitCommentNoticeOnce();
@@ -992,12 +1014,14 @@ export async function runReview(o: ReviewOptions): Promise<number> {
     let trace: unknown;
     let whole: boolean;
     let target: RunTarget | null;
+    let retryable: boolean | undefined;
     const { change } = result;
     if (result.ended === "model-reviewed") {
       const closed = closeModelReview(result, { config, name: result.evidence.model });
       keyedClosed = closed;
       report = closed.report;
       status = closed.completion.status;
+      if (status === "incomplete") retryable = incompleteDetail({ evidence: result.evidence, calls: result.usage.calls, staged: result.causes }).retryable;
       display = buildDisplay({ change, secrets });
       trace = result.evidence.toolLog;
       whole = false;
@@ -1020,6 +1044,7 @@ export async function runReview(o: ReviewOptions): Promise<number> {
       report = picked === null ? result.report : { ...result.report, notes: [...(result.report.notes ?? []), `Reviewer list: none set for this project, so the automatic order picked ${picked}. Run \`openqodex init\` to pin the reviewers for the whole team.`] };
       noteReviewer({ started: served !== null, driver: served?.driver, version: served?.version, model: served?.model, effort: served?.effort, ...(report.sent_to?.length ? { sent_to: report.sent_to } : {}), ...(report.keyless?.length ? { keyless: report.keyless } : {}), ...(served?.passed?.length ? { passed: passedLines(served.passed) } : {}), sessions: served?.sessions });
       status = completion.status;
+      if (status === "incomplete" && result.causes?.some((c) => !isRetryableCause(c.cause))) retryable = false;
       display = result.display;
       trace = result.trace;
       whole = result.whole;
@@ -1031,7 +1056,7 @@ export async function runReview(o: ReviewOptions): Promise<number> {
       "usage.json": `${JSON.stringify(redactedUsage, null, 2)}\n`,
       "submission.json": `${JSON.stringify(redactStored(result.submission, secrets), null, 2)}\n`,
       "trace.json": `${JSON.stringify(redactStored(trace, secrets), null, 2)}\n`,
-    }, change, whole, target, redactedUsage);
+    }, change, whole, target, redactedUsage, retryable);
     if (!written.ok) return EXIT_TOOL_FAILED;
     const { out } = written;
     const breachedRun =

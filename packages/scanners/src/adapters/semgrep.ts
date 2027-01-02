@@ -23,26 +23,47 @@ import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { parse as parseYaml } from "yaml";
+import { scannerJobs } from "@openqodex/core";
 import type { AdapterResult, ResolvedTool, RulePack, StaticFinding } from "@openqodex/core";
 import { execTool, runInChunks, isOffline, scanBudgetMs, stderrTail, throwIfFailed } from "../exec.js";
 import { safeFileArgs } from "../safe-args.js";
 import type { Scratch } from "../scratch.js";
 import type { Adapter } from "./index.js";
+import { scanRepoFileChunks } from "./read.js";
 
 const SEMGREP_TIMEOUT_MS = 60_000;
 const SEMGREP_PER_FILE_TIMEOUT_MS = 100;
 const SEMGREP_MAX_TIMEOUT_MS = 15 * 60_000;
+// Cap files per chunk so large scans checkpoint partial findings across chunks
+// and OutputLimitError halving converges quickly, while normal diffs stay in
+// one process.
+export const SEMGREP_MAX_FILES_PER_CHUNK = 1_000;
 
 export function semgrepBudgetMs(fileCount: number): number {
   return scanBudgetMs(SEMGREP_TIMEOUT_MS, fileCount, SEMGREP_PER_FILE_TIMEOUT_MS, SEMGREP_MAX_TIMEOUT_MS);
 }
 // Per-rule timeout. Semgrep's --timeout flag caps a single rule's
-// run against a single file. With many files and many rules, the
-// total scan budget is bounded by semgrepBudgetMs above.
-const SEMGREP_PER_RULE_TIMEOUT_SEC = 30;
+// run against a single file. Kept at 10s (2x Semgrep's 5s default) so one
+// pathological file burns at most 30s (with --timeout-threshold=3) instead of
+// 90s while leaving headroom for slower runners.
+const SEMGREP_PER_RULE_TIMEOUT_SEC = 10;
 // semgrep skips a larger file, so a suppression comment in one hides nothing.
 export const SEMGREP_MAX_TARGET_BYTES = 1_000_000;
 const SEMGREP_OUTPUT_MAX_BYTES = 8 * 1024 * 1024;
+// Minified-file exclusion thresholds. Pinned Semgrep 1.94.0 (pysemgrep) does
+// not support --exclude-minified-files (it exits 2 with "No such option"), so
+// runSemgrep skips minified bundles before invoking Semgrep using a
+// language-agnostic raw-byte scan of the full file (up to
+// SEMGREP_MAX_TARGET_BYTES), stopping early as soon as ordinary hand-written
+// code lines appear.
+const MINIFIED_MIN_BYTES = 4_096;
+const MINIFIED_CHUNK_BYTES = 16_384;
+const MINIFIED_MAX_WS_RATIO = 0.07;
+const MINIFIED_AVG_LINE_BYTES = 500;
+const MINIFIED_DENSE_AVG_LINE_BYTES = 200;
+const MINIFIED_ORDINARY_LINE_MAX_BYTES = 200;
+const MINIFIED_MAX_ORDINARY_CODE_LINES = 3;
+const MINIFIED_MAX_HIGH_BYTE_RATIO = 0.25;
 
 const RULE_PACKS = ["p/default", "p/security-audit", "p/secrets"];
 
@@ -73,21 +94,42 @@ export async function runSemgrep(args: SemgrepRunArgs): Promise<AdapterResult> {
   // Drop flag-shaped paths (argv smuggling via a file named, say,
   // "--config=https://attacker/rules.yaml", which would make semgrep load
   // remote rules); the "--" terminator below is defense in depth.
-  const targets = safeFileArgs(args.changedPaths);
-  if (targets.length === 0) return { findings: [], error: null };
+  const safeTargets = safeFileArgs(args.changedPaths);
+  if (safeTargets.length === 0) return { findings: [], error: null };
   const skipped = offlineReason();
   if (skipped) return { findings: [], error: null, skipped };
   if (!args.tool) return { findings: [], error: "not installed" };
 
-  const cliArgs = (files: string[]): string[] => [
+  const started = Date.now();
+  const initialScaled = semgrepBudgetMs(safeTargets.length);
+  const totalBudgetMs = args.timeoutMs !== undefined ? Math.min(initialScaled, Math.max(1, args.timeoutMs)) : initialScaled;
+  const deadlineAt = started + totalBudgetMs;
+
+  const { kept: targets, skippedMinified } = await filterMinifiedTargets(args.repoDir, safeTargets, deadlineAt);
+  const minifiedNote = skippedMinified > 0 ? `skipped ${skippedMinified} minified ${skippedMinified === 1 ? "file" : "files"}` : undefined;
+  if (targets.length === 0) {
+    return { findings: [], error: null, ...(minifiedNote ? { skipped: minifiedNote } : {}) };
+  }
+  const remainingBeforeRun = deadlineAt - Date.now();
+  if (remainingBeforeRun <= 0) {
+    const msg = `timed out after ${Math.round(totalBudgetMs / 1000)} s`;
+    return { findings: [], error: minifiedNote ? `${msg}; ${minifiedNote}` : msg, failed: true };
+  }
+
+  const jobs = scannerJobs();
+  const cliArgs = (files: string[], cachedPacks: string[] | null): string[] => [
     "scan",
-    ...RULE_PACKS.flatMap((p) => ["--config", p]),
+    ...(cachedPacks !== null
+      ? [...cachedPacks.flatMap((p) => ["--config", p]), "--no-rewrite-rule-ids"]
+      : RULE_PACKS.flatMap((p) => ["--config", p])),
     "--json",
     "--quiet",
     "--metrics",
     "off",
     "--disable-version-check",
     "--no-git-ignore",
+    "-j",
+    String(jobs),
     "--timeout",
     String(SEMGREP_PER_RULE_TIMEOUT_SEC),
     "--max-target-bytes",
@@ -99,8 +141,9 @@ export async function runSemgrep(args: SemgrepRunArgs): Promise<AdapterResult> {
   // Semgrep writes each rule pack to its temp folder as semgrep-*.rules and
   // never removes them, about 2.7 MB a scan. It gets a folder of its own,
   // which mkdtemp makes readable by this user only, removed after the scan
-  // whatever the exit. The packs each process consumed are read from it
-  // first (consumedPacks).
+  // whatever the exit. Chunk 1 fetches the registry packs and saves them to
+  // tmp; once validated, those local files are moved into tmp/packs and reused
+  // with --no-rewrite-rule-ids on all subsequent chunks and halved sub-chunks.
   let tmp: string;
   try {
     tmp = await fs.mkdtemp(path.join(args.scratch.temp, "openqodex-semgrep-"));
@@ -109,32 +152,47 @@ export async function runSemgrep(args: SemgrepRunArgs): Promise<AdapterResult> {
     return { findings: [], error: `mkdtemp: ${message.slice(0, 200)}` };
   }
 
-  // One process per chunk of files, so a whole-repo file list stays under
-  // the argument limit; the findings of every chunk are merged. Each process
-  // fetches the packs again, so the record holds every version a chunk
-  // consumed, and is left out once one chunk's packs cannot be told apart.
+  // One process per chunk of files, bounded by both argument bytes and
+  // SEMGREP_MAX_FILES_PER_CHUNK; the findings of every chunk are merged.
+  // Once chunk 1 fetches and validates the registry packs, later chunks reuse
+  // those local files instead of hitting semgrep.dev again.
   const tool = args.tool;
   const scaled = semgrepBudgetMs(targets.length);
-  const timeoutMs = args.timeoutMs !== undefined ? Math.min(scaled, Math.max(1, args.timeoutMs)) : scaled;
+  const remainingMs = deadlineAt - Date.now();
+  if (remainingMs <= 0) {
+    await fs.rm(tmp, { recursive: true, force: true }).catch(() => undefined);
+    const msg = `timed out after ${Math.round(totalBudgetMs / 1000)} s`;
+    return { findings: [], error: minifiedNote ? `${msg}; ${minifiedNote}` : msg, failed: true };
+  }
+  const timeoutMs = Math.min(scaled, remainingMs);
   const rules: RulePack[] = [];
   const seen = new Set<string>();
   const completed: StaticFinding[] = [];
   let rulesKnown = true;
+  let cachedRuleFiles: string[] | null = null;
   try {
     const findings = await runInChunks(
       "semgrep",
       targets,
       timeoutMs,
       async (chunk, left) => {
+        const usedCache = cachedRuleFiles !== null;
         let stdout: string;
         try {
-          stdout = await execSemgrep(tool, cliArgs(chunk), args.repoDir, left, timeoutMs, tmp);
+          stdout = await execSemgrep(tool, cliArgs(chunk, cachedRuleFiles), args.repoDir, left, timeoutMs, tmp);
         } finally {
-          // Also when its report was cut at the limit: the smaller groups that
-          // follow must find only their own packs.
-          const packs = await consumedPacks(tmp, seen);
-          if (packs === null) rulesKnown = false;
-          else for (const p of packs) if (!rules.some((r) => r.pack === p.pack && r.sha256 === p.sha256)) rules.push(p);
+          if (usedCache) {
+            // Semgrep still writes a temp copy per --config on local reuse;
+            // drop those copies so tmp stays bounded across many chunks.
+            await cleanupTempRuleCopies(tmp);
+          } else {
+            // Also when chunk 1 hit OutputLimitError: semgrep already wrote
+            // the downloaded packs to tmp, so halved sub-chunks can reuse them.
+            const consumed = await consumedPacks(tmp, seen);
+            if (consumed.rules === null) rulesKnown = false;
+            else for (const p of consumed.rules) if (!rules.some((r) => r.pack === p.pack && r.sha256 === p.sha256)) rules.push(p);
+            if (consumed.files !== null) cachedRuleFiles = await cacheRuleFiles(tmp, consumed.files);
+          }
         }
         try {
           return parseSemgrepJson(stdout);
@@ -144,13 +202,183 @@ export async function runSemgrep(args: SemgrepRunArgs): Promise<AdapterResult> {
         }
       },
       completed,
+      { maxFilesPerChunk: SEMGREP_MAX_FILES_PER_CHUNK },
     );
-    return { findings, error: null, ...(rulesKnown ? { rules } : {}) };
+    return { findings, error: null, ...(rulesKnown ? { rules } : {}), ...(minifiedNote ? { note: minifiedNote } : {}) };
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
-    return { findings: completed, error: message, failed: true };
+    return { findings: completed, error: minifiedNote ? `${message}; ${minifiedNote}` : message, failed: true };
   } finally {
     await fs.rm(tmp, { recursive: true, force: true }).catch(() => undefined);
+  }
+}
+
+// Streaming language-agnostic minified-file detector over raw file bytes.
+// Rejects small files (< 4 KB), binary or predominantly non-ASCII data, and
+// any file containing more than MINIFIED_MAX_ORDINARY_CODE_LINES ordinary-length
+// non-comment lines (so a hand-written source file with one or more large
+// inline strings or data blobs is never skipped, even in the middle of a large
+// file). Comment banner lines (starting with //, /*, *, or #) are not counted
+// as ordinary code lines so a minified bundle with a license header is still
+// caught.
+function createMinifiedDetector(): { feed: (chunk: Buffer) => boolean; isMinified: () => boolean } {
+  let totalBytes = 0;
+  let highBytes = 0;
+  let hasNul = false;
+  let codeBytes = 0;
+  let codeWhitespace = 0;
+  let codeLines = 0;
+  let ordinaryCodeLines = 0;
+
+  // Per-line tracking across chunk boundaries.
+  let lineBytes = 0;
+  let lineWhitespace = 0;
+  let firstNonWs = -1;
+  let secondNonWs = -1;
+
+  const finishLine = (): boolean => {
+    if (lineBytes > 0 && firstNonWs !== -1) {
+      const isComment =
+        firstNonWs === 0x23 /* # */ ||
+        firstNonWs === 0x2a /* * */ ||
+        (firstNonWs === 0x2f /* / */ && (secondNonWs === 0x2f || secondNonWs === 0x2a));
+      if (!isComment) {
+        codeLines++;
+        codeBytes += lineBytes;
+        codeWhitespace += lineWhitespace;
+        if (lineBytes <= MINIFIED_ORDINARY_LINE_MAX_BYTES) {
+          ordinaryCodeLines++;
+          if (ordinaryCodeLines > MINIFIED_MAX_ORDINARY_CODE_LINES) return false;
+        }
+      }
+    }
+    lineBytes = 0;
+    lineWhitespace = 0;
+    firstNonWs = -1;
+    secondNonWs = -1;
+    return true;
+  };
+
+  return {
+    feed(chunk: Buffer): boolean {
+      totalBytes += chunk.length;
+      for (let i = 0; i < chunk.length; i++) {
+        const b = chunk[i]!;
+        if (b === 0x00) {
+          hasNul = true;
+          return false;
+        }
+        if (b >= 0x80) highBytes++;
+        if (b === 0x0a) {
+          if (!finishLine()) return false;
+          continue;
+        }
+        lineBytes++;
+        if (b === 0x20 || b === 0x09 || b === 0x0d) {
+          lineWhitespace++;
+        } else if (firstNonWs === -1) {
+          firstNonWs = b;
+        } else if (secondNonWs === -1) {
+          secondNonWs = b;
+        }
+      }
+      return true;
+    },
+    isMinified(): boolean {
+      if (hasNul || totalBytes < MINIFIED_MIN_BYTES) return false;
+      if (!finishLine()) return false;
+      if (highBytes / totalBytes > MINIFIED_MAX_HIGH_BYTE_RATIO) return false;
+      if (codeBytes < MINIFIED_MIN_BYTES || codeLines === 0) return false;
+      if (ordinaryCodeLines > MINIFIED_MAX_ORDINARY_CODE_LINES) return false;
+      const avgCodeLineBytes = codeBytes / codeLines;
+      const wsRatio = codeWhitespace / codeBytes;
+      if (avgCodeLineBytes > MINIFIED_AVG_LINE_BYTES) return true;
+      if (wsRatio < MINIFIED_MAX_WS_RATIO && avgCodeLineBytes > MINIFIED_DENSE_AVG_LINE_BYTES) return true;
+      return false;
+    },
+  };
+}
+
+export function isMinifiedContent(sample: Buffer): boolean {
+  const detector = createMinifiedDetector();
+  if (!detector.feed(sample)) return false;
+  return detector.isMinified();
+}
+
+export async function isMinifiedFile(realRepo: string, repoDir: string, rel: string, deadlineAt?: number): Promise<boolean> {
+  if (deadlineAt !== undefined && Date.now() >= deadlineAt) return false;
+  const normalized = path.normalize(rel);
+  if (path.isAbsolute(normalized) || normalized === ".." || normalized.startsWith(`..${path.sep}`)) return false;
+  try {
+    const stat = await fs.lstat(path.join(repoDir, normalized));
+    if (!stat.isFile() || stat.size < MINIFIED_MIN_BYTES || stat.size > SEMGREP_MAX_TARGET_BYTES) return false;
+  } catch {
+    return false;
+  }
+  const detector = createMinifiedDetector();
+  const scanned = await scanRepoFileChunks(
+    realRepo,
+    repoDir,
+    rel,
+    SEMGREP_MAX_TARGET_BYTES,
+    MINIFIED_CHUNK_BYTES,
+    (chunk) => detector.feed(chunk),
+    deadlineAt,
+  );
+  if (scanned === null || scanned.stopped) return false;
+  return detector.isMinified();
+}
+
+async function filterMinifiedTargets(
+  repoDir: string,
+  targets: string[],
+  deadlineAt: number,
+): Promise<{ kept: string[]; skippedMinified: number }> {
+  let realRepo: string;
+  try {
+    realRepo = await fs.realpath(repoDir);
+  } catch {
+    return { kept: targets, skippedMinified: 0 };
+  }
+  const kept: string[] = [];
+  let skippedMinified = 0;
+  for (let i = 0; i < targets.length; i++) {
+    if (Date.now() >= deadlineAt) {
+      for (let j = i; j < targets.length; j++) kept.push(targets[j]!);
+      break;
+    }
+    const rel = targets[i]!;
+    if (await isMinifiedFile(realRepo, repoDir, rel, deadlineAt)) skippedMinified++;
+    else kept.push(rel);
+  }
+  return { kept, skippedMinified };
+}
+
+// Moves validated rule pack files into tmp/packs so later chunks can pass them
+// with --config while cleanupTempRuleCopies removes fresh semgrep-*.rules
+// copies from tmp.
+async function cacheRuleFiles(tmp: string, files: string[]): Promise<string[] | null> {
+  try {
+    const packsDir = path.join(tmp, "packs");
+    await fs.mkdir(packsDir, { recursive: true, mode: 0o700 });
+    const cached: string[] = [];
+    for (let i = 0; i < files.length; i++) {
+      const dest = path.join(packsDir, `pack-${i}.rules`);
+      await fs.rename(files[i]!, dest);
+      cached.push(dest);
+    }
+    return cached;
+  } catch {
+    return null;
+  }
+}
+
+async function cleanupTempRuleCopies(tmp: string): Promise<void> {
+  try {
+    const names = (await fs.readdir(tmp)).filter((n) => n.startsWith("semgrep-") && n.endsWith(".rules"));
+    await Promise.all(names.map((n) => fs.unlink(path.join(tmp, n)).catch(() => undefined)));
+  } catch {
+    // Best effort; the outer finally removes tmp completely.
   }
 }
 
@@ -159,27 +387,37 @@ export async function runSemgrep(args: SemgrepRunArgs): Promise<AdapterResult> {
 // another in the order given, and writes each, as the text it then parses,
 // to a new semgrep-<random>.rules file before it fetches the next
 // (config_resolver.py: Config.from_config_list, parse_config_string). So
-// those files, oldest first, are RULE_PACKS in order. Null when they cannot
-// be told apart (not one file per pack, two written at the same instant),
-// or one cannot be read or is not a rule pack.
-async function consumedPacks(tmp: string, seen: Set<string>): Promise<RulePack[] | null> {
+// those files, oldest first, are RULE_PACKS in order. `files` is non-null when
+// all RULE_PACKS.length entries are validated non-empty regular rule files;
+// `rules` is additionally null when two share an mtime and cannot be ordered.
+async function consumedPacks(tmp: string, seen: Set<string>): Promise<{ rules: RulePack[] | null; files: string[] | null }> {
   try {
     const names = (await fs.readdir(tmp)).filter((n) => n.startsWith("semgrep-") && n.endsWith(".rules") && !seen.has(n));
     for (const n of names) seen.add(n);
-    if (names.length !== RULE_PACKS.length) return null;
+    if (names.length !== RULE_PACKS.length) return { rules: null, files: null };
     const files = await Promise.all(
       names.map(async (name) => {
         const file = path.join(tmp, name);
-        const [stat, bytes] = await Promise.all([fs.stat(file, { bigint: true }), fs.readFile(file)]);
-        return { written: stat.mtimeNs, sha256: rulePackHash(bytes), bytes: bytes.length };
+        const stat = await fs.lstat(file, { bigint: true });
+        if (!stat.isFile()) return null;
+        const bytes = await fs.readFile(file);
+        if (bytes.length === 0) return null;
+        const sha256 = rulePackHash(bytes);
+        if (sha256 === null) return null;
+        return { file, written: stat.mtimeNs, sha256, bytes: bytes.length };
       }),
     );
-    files.sort((a, b) => (a.written < b.written ? -1 : a.written > b.written ? 1 : 0));
-    if (files.some((f, i) => i > 0 && f.written === files[i - 1]!.written)) return null;
-    if (files.some((f) => f.sha256 === null)) return null;
-    return files.map((f, i) => ({ pack: RULE_PACKS[i]!, sha256: f.sha256!, bytes: f.bytes }));
+    if (files.some((f) => f === null)) return { rules: null, files: null };
+    const valid = files as { file: string; written: bigint; sha256: string; bytes: number }[];
+    valid.sort((a, b) => (a.written < b.written ? -1 : a.written > b.written ? 1 : 0));
+    const orderedPaths = valid.map((f) => f.file);
+    const hasOrderTie = valid.some((f, i) => i > 0 && f.written === valid[i - 1]!.written);
+    const rules = hasOrderTie
+      ? null
+      : valid.map((f, i) => ({ pack: RULE_PACKS[i]!, sha256: f.sha256, bytes: f.bytes }));
+    return { rules, files: orderedPaths };
   } catch {
-    return null;
+    return { rules: null, files: null };
   }
 }
 

@@ -163,6 +163,93 @@ describe("java result candidates with external arguments", () => {
   });
 });
 
+describe("java overload result types", () => {
+  // Failure (#256): an overload whose result type the graph cannot read (an
+  // unbounded type parameter, an unreadable generic qualifier, or a primitive
+  // array) was dropped as if void or primitive, letting a chained call bind
+  // certain to another overload's return type.
+  const chainWith = (overload: string, call = "x.find(1).go();") => ({
+    "A.java": lines(
+      "class Repo { void go() {} }",
+      "class Outer<T> { class Inner { void go() {} } }",
+      "class Store {",
+      "  Repo find(String s) { return null; }",
+      `  ${overload}`,
+      "}",
+      "class Use {",
+      `  void run(Store x) { ${call} } // CHAIN`,
+      "}",
+    ),
+  });
+
+  it.each([
+    ["an unbounded type parameter", "<T> T find(int i) { return null; }"],
+    ["an unreadable qualified generic type", "Outer<String>.Inner find(int i) { return null; }"],
+    ["a primitive array", "int[] find(int i) { return null; }"],
+    ["trailing array dimensions on a primitive", "int find(int i)[] { return null; }"],
+  ])("leaves a chained call unresolved when a same-named overload has %s result", async (_label, overload) => {
+    const files = chainWith(overload);
+    const g = await graphOf(files);
+    const site = at(files, "A.java", "CHAIN");
+    expect(callSites(g, symbol(g, "A.java", "go", "Repo"))).not.toContain(site);
+    expect(unknownsAt(g, site).some((u) => u.name === "go" && u.cause === "no-receiver-type")).toBe(true);
+  });
+
+  it.each([
+    ["void", "void find(int i) {}"],
+    ["primitive int", "int find(int i) { return 0; }"],
+    ["primitive boolean", "boolean find(int i) { return false; }"],
+    ["primitive double", "double find(int i) { return 0.0; }"],
+  ])("binds the valid overload cleanly when a same-named overload returns %s", async (_label, overload) => {
+    const files = chainWith(overload, 'x.find("a").go();');
+    const g = await graphOf(files);
+    const site = at(files, "A.java", "CHAIN");
+    expect(tiers(g, symbol(g, "A.java", "go", "Repo"))).toEqual([`${site} certain`]);
+    expect(unknownsAt(g, site).some((u) => u.name === "go")).toBe(false);
+  });
+
+  it("handles bare and static chained calls the same way for void, primitive and unreadable overloads", async () => {
+    const files = {
+      "A.java": lines(
+        "class Repo { void go() {} }",
+        "class BareOk {",
+        "  Repo find(String s) { return null; }",
+        "  void find(int i) {}",
+        '  void run() { find("a").go(); } // BARE_OK',
+        "}",
+        "class BareBad {",
+        "  Repo find(String s) { return null; }",
+        "  <T> T find(int i) { return null; }",
+        "  void run() { find(1).go(); } // BARE_BAD",
+        "}",
+        "class StaticOk {",
+        "  static Repo find(String s) { return null; }",
+        "  static int find(int i) { return 0; }",
+        "}",
+        "class StaticBad {",
+        "  static Repo find(String s) { return null; }",
+        "  static <T> T find(int i) { return null; }",
+        "}",
+        "class Use {",
+        "  void run() {",
+        '    StaticOk.find("a").go(); // STATIC_OK',
+        "    StaticBad.find(1).go(); // STATIC_BAD",
+        "  }",
+        "}",
+      ),
+    };
+    const g = await graphOf(files);
+    const repoGo = symbol(g, "A.java", "go", "Repo");
+    const bareOk = at(files, "A.java", "BARE_OK");
+    const bareBad = at(files, "A.java", "BARE_BAD");
+    const staticOk = at(files, "A.java", "STATIC_OK");
+    const staticBad = at(files, "A.java", "STATIC_BAD");
+    expect(tiers(g, repoGo)).toEqual([`${bareOk} certain`, `${staticOk} certain`].sort());
+    expect(unknownsAt(g, bareBad).some((u) => u.name === "go" && u.cause === "no-receiver-type")).toBe(true);
+    expect(unknownsAt(g, staticBad).some((u) => u.name === "go" && u.cause === "no-receiver-type")).toBe(true);
+  });
+});
+
 describe("java tie rule", () => {
   const util = (n: number) => lines("package a.b;", "", "public class Util {", "    public static int v() {", `        return ${n};`, "    }", "}");
   const caller = (cls: string) => lines("package app;", "", "import a.b.Util;", "", `public class ${cls} {`, "    int go() {", "        return Util.v(); // CALL", "    }", "}");

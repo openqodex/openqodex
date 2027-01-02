@@ -262,4 +262,114 @@ if (process.env.TENANT) rename();
     expect(a.patterns).not.toContain("/z/a");
     expect(a.gaps.map((g) => g.cause)).toContain("dynamic");
   });
+
+  // Issue 451 remaining Express edge cases: ESM importing from CJS with
+  // conditional or mutable bindings, and top-level for-of / catch shadowing
+  // process or String.
+  it("treats a conditional CJS module.exports string as a dynamic default prefix from ESM", async () => {
+    const a = await read({
+      "package.json": PKG,
+      "config.js": `const x = "/z";\nif (process.env.T) module.exports = x;\n`,
+      "r.ts": esRouter,
+      "app.ts": esApp(`import prefix from "./config";`),
+    });
+    expect(a.patterns).not.toContain("/z/a");
+    expect(a.patterns).not.toContain("/a");
+    expect(a.gaps.map((g) => g.cause)).toContain("dynamic");
+  });
+
+  const esmMutableOrConditionalCjs: [string, string][] = [
+    ["mutable let exported by CJS object and reassigned", `let prefix = "/z";\nmodule.exports = { prefix };\nprefix = "/w";\n`],
+    ["uninitialized let exported by CJS object and assigned later", `let prefix;\nmodule.exports = { prefix };\nprefix = "/z";\n`],
+    ["conditional CJS object export of const", `const prefix = "/z";\nif (process.env.T) module.exports = { prefix };\n`],
+  ];
+  it.each(esmMutableOrConditionalCjs)("treats a mutable or conditional CJS named string export imported in ESM as a dynamic mount prefix: %s", async (_name, config) => {
+    const a = await read({
+      "package.json": PKG,
+      "config.js": config,
+      "r.ts": esRouter,
+      "app.ts": esApp(`import { prefix } from "./config";`),
+    });
+    expect(a.patterns).not.toContain("/z/a");
+    expect(a.patterns).not.toContain("/a");
+    expect(a.gaps.map((g) => g.cause)).toContain("dynamic");
+  });
+
+  it("keeps an outer module const prefix when a block-scoped for-of loop reuses the same name", async () => {
+    const a = await read({
+      "package.json": PKG,
+      "r.ts": esRouter,
+      "app.ts": [
+        `import express from "express";`,
+        `import { router } from "./r";`,
+        `const app = express();`,
+        `const prefix = "/api";`,
+        `for (const prefix of ["/other"]) {`,
+        `  void prefix;`,
+        `}`,
+        `app.use(prefix, router);`,
+        "",
+      ].join("\n"),
+    });
+    expect(a.patterns).toEqual(["/api/a"]);
+    expect(a.gaps.filter((g) => g.affects.includes("mounts"))).toEqual([]);
+  });
+
+  it("records a write when a for-of loop assigns an existing variable without a declaration keyword", async () => {
+    const a = await read({
+      "package.json": PKG,
+      "r.ts": esRouter,
+      "app.ts": [
+        `import express from "express";`,
+        `import { router } from "./r";`,
+        `const app = express();`,
+        `let prefix = "/a";`,
+        `for (prefix of ["/b", "/c"]) {`,
+        `  app.use(prefix, router);`,
+        `}`,
+        "",
+      ].join("\n"),
+    });
+    expect(a.patterns).not.toContain("/a/a");
+    expect(a.gaps.map((g) => g.cause)).toContain("dynamic");
+  });
+
+  it("does not treat top-level for-of binding of process as global process.env", async () => {
+    const a = await read({
+      "package.json": PKG,
+      "r.ts": esRouter,
+      "app.ts": [
+        `import express from "express";`,
+        `import { router } from "./r";`,
+        `const app = express();`,
+        `const xs = [{ env: { X: (_req: unknown, _res: unknown, next: () => void) => next() } }];`,
+        `for (const process of xs) {`,
+        `  app.use(process.env.X, router);`,
+        `}`,
+        "",
+      ].join("\n"),
+    });
+    expect(a.patterns).toEqual(["/a"]);
+    expect(a.gaps.filter((g) => g.affects.includes("mounts"))).toEqual([]);
+  });
+
+  it("does not treat top-level catch binding of String as global String()", async () => {
+    const a = await read({
+      "package.json": PKG,
+      "r.ts": esRouter,
+      "app.ts": [
+        `import express from "express";`,
+        `import { router } from "./r";`,
+        `const app = express();`,
+        `try {`,
+        `  throw new Error("x");`,
+        `} catch (String) {`,
+        `  app.use((String as (x: unknown) => unknown)(router), router);`,
+        `}`,
+        "",
+      ].join("\n"),
+    });
+    expect(a.patterns).toEqual(["/a"]);
+    expect(a.gaps.filter((g) => g.affects.includes("mounts"))).toEqual([]);
+  });
 });

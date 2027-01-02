@@ -1886,4 +1886,54 @@ describe("trustworthy push receipts: scratch files, excluded files, policy bindi
     expect(read?.change_id).toBe(changeId);
     expect(read?.reviewed_entries).toBeUndefined();
   });
+
+  it("pre-push hook distinguishes retryable, non-retryable, and legacy incomplete receipts", async () => {
+    const s = setupRemoteRepo(BLOCK_YAML);
+    const branch = git(s.repo, "symbolic-ref", "--short", "HEAD").trim();
+    const baseSha = git(s.repo, "rev-parse", "HEAD").trim();
+    writeFileSync(join(s.repo, "app.ts"), "export const x = 2;\n");
+    commitAll(s.repo);
+    const headSha = git(s.repo, "rev-parse", "HEAD").trim();
+
+    const cfg = loadConfig(s.repo).config;
+    const change = await getChange({ repoRoot: s.repo, scope: { base: baseSha }, exclude: cfg.exclude, defaultBase: cfg.defaultBase });
+    const dir = openReportDir(s.repo, change.shortId);
+    const html = join(dir, "report.html");
+    const makeIncompleteReport = (completion: Record<string, unknown>): Report => ({
+      ...scanReport({ change, scan: { candidates: [], scanners: [], fixturesDropped: 0, secretFingerprints: [] }, config: cfg }),
+      kind: "review",
+      verdict: "incomplete",
+      block_on_severity: cfg.blockOnSeverity,
+      completion: { status: "incomplete", ...completion } as unknown as Report["completion"],
+    });
+
+    // 1. Retryable incomplete review (timeout): rerun may help.
+    const retryableReceipt = gateReceipt(makeIncompleteReport({ missing: ["the reviewer timed out and was stopped"] }), "incomplete", relative(s.repo, dir), html, cfg, { change });
+    writeHomeReceipt(s.oqHome, s.repo, retryableReceipt);
+    expect(readHomeReceipt(s.oqHome, s.repo, change.id)?.retryable).toBe(true);
+    const retryPush = prePush(s, `refs/heads/${branch}`, headSha, `refs/heads/${branch}`, baseSha);
+    expect(retryPush.status).toBe(0);
+    expect(retryPush.stderr).toContain("A rerun may help:");
+
+    // 2. Non-retryable incomplete review (boundary breach): rerun will not help.
+    const nonRetryableReceipt = gateReceipt(makeIncompleteReport({ boundary: true, missing: ["the reviewer left its boundary"] }), "incomplete", relative(s.repo, dir), html, cfg, { change });
+    writeHomeReceipt(s.oqHome, s.repo, nonRetryableReceipt);
+    expect(readHomeReceipt(s.oqHome, s.repo, change.id)?.retryable).toBe(false);
+    const nonRetryPush = prePush(s, `refs/heads/${branch}`, headSha, `refs/heads/${branch}`, baseSha);
+    expect(nonRetryPush.status).toBe(0);
+    expect(nonRetryPush.stderr).toContain("A rerun will not help until this is fixed.");
+    expect(nonRetryPush.stderr).not.toContain("A rerun may help");
+
+    // 3. Backwards compatibility: older incomplete receipt without retryable.
+    const legacyReceipt = { ...retryableReceipt };
+    delete legacyReceipt.retryable;
+    writeHomeReceipt(s.oqHome, s.repo, legacyReceipt);
+    const readLegacy = readHomeReceipt(s.oqHome, s.repo, change.id);
+    expect(readLegacy).not.toBeNull();
+    expect(readLegacy?.retryable).toBeUndefined();
+    const legacyPush = prePush(s, `refs/heads/${branch}`, headSha, `refs/heads/${branch}`, baseSha);
+    expect(legacyPush.status).toBe(0);
+    expect(legacyPush.stderr).toContain("was incomplete");
+    expect(legacyPush.stderr).toContain("To finish it,");
+  });
 });

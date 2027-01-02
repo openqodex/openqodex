@@ -482,9 +482,15 @@ list=""
 listed=""
 keyed=0
 seats=0
+change_files=""
 if [ "$REVIEW" != "off" ] && { [ "$EVENT_NAME" = "pull_request" ] || [ "$EVENT_NAME" = "push" ]; }; then
   set +e
-  npx_openqodex doctor --json "${config_args[@]}" > "${out_dir}/reviewers.json" 2> "${out_dir}/reviewers-stderr.txt"
+  doctor_args=(doctor --json "${config_args[@]}" --check-change)
+  if [ -n "$base" ]; then doctor_args+=(--base "$base"); fi
+  npx_openqodex "${doctor_args[@]}" > "${out_dir}/reviewers.json" 2> "${out_dir}/reviewers-stderr.txt"
+  if grep -q "unknown flag:" "${out_dir}/reviewers-stderr.txt" 2>/dev/null; then
+    npx_openqodex doctor --json "${config_args[@]}" > "${out_dir}/reviewers.json" 2> "${out_dir}/reviewers-stderr.txt"
+  fi
   set -e
   read_list="$("$node_bin" -e '
 const fs = require("fs");
@@ -495,13 +501,16 @@ const set = Array.isArray(r.reviewers.side_by_side) ? r.reviewers.side_by_side :
 const entries = [...set, ...(r.reviewers.entries || [])];
 const tools = [...new Set(entries.map((e) => e && e.tool).filter((t) => t === "claude" || t === "codex" || t === "antigravity"))];
 const keyed = entries.filter((e) => e && typeof e.provider === "string").length;
-process.stdout.write(`${tools.join(" ")}\n${keyed}\n${set.length}\n`);
+const files = r.change && typeof r.change.files === "number" && Number.isInteger(r.change.files) && r.change.files >= 0 ? String(r.change.files) : "";
+process.stdout.write(`${tools.join(" ")}\n${keyed}\n${set.length}\n${files}\n`);
 ' "${out_dir}/reviewers.json")" && list=known || read_list=""
   tools="$(printf '%s\n' "$read_list" | sed -n 1p)"
   keyed="$(printf '%s\n' "$read_list" | sed -n 2p)"
   case "$keyed" in '' | *[!0-9]*) keyed=0 ;; esac
   seats="$(printf '%s\n' "$read_list" | sed -n 3p)"
   case "$seats" in '' | *[!0-9]*) seats=0 ;; esac
+  change_files="$(printf '%s\n' "$read_list" | sed -n 4p)"
+  case "$change_files" in '' | *[!0-9]*) change_files="" ;; esac
   for tool in $tools; do
     case "$tool" in claude | codex | antigravity) listed="${listed:+${listed} }${tool}" ;; esac
   done
@@ -579,13 +588,19 @@ else
 fi
 
 set +e
-forward "$err" npx_openqodex doctor --install "${config_args[@]}"
-code=$?
+code=0
 scan_failed=""
 run_scan=""
 review_reason=""
 reviewer=""
 summary_file=""
+# Skip scanner and Claude Code downloads in review mode when doctor already
+# found zero reviewable files after exclusions; openqodex review still runs to
+# confirm nothing to review and produce review-status=skipped.
+if [ "$mode" != "review" ] || [ "$change_files" != "0" ]; then
+  forward "$err" npx_openqodex doctor --install "${config_args[@]}"
+  code=$?
+fi
 if [ "$code" != "0" ]; then
   code=2
   scan_failed=1
@@ -595,7 +610,7 @@ if [ "$code" != "0" ]; then
   fi
 elif [ "$mode" = "scan" ]; then
   run_scan=1
-elif wants claude && ! use_claude_code && [ -z "$codex_bin" ] && [ -z "$agy_bin" ]; then
+elif [ "$change_files" != "0" ] && wants claude && ! use_claude_code && [ -z "$codex_bin" ] && [ -z "$agy_bin" ]; then
   review_status=unavailable
   review_reason="Claude Code ${CLAUDE_CODE_VERSION} could not be installed from npm"
   run_scan=1
@@ -620,7 +635,7 @@ else
   if [ "$list" = "known" ] && [ -z "$listed" ] && [ "$keyed" -eq 0 ]; then rargs+=(--reviewer claude); fi
   if [ -n "$base" ]; then rargs+=(--base "$base"); fi
   if [ -n "$BLOCK_ON_SEVERITY" ]; then rargs+=(--block-on-severity "$BLOCK_ON_SEVERITY"); fi
-  if [ -n "$key" ]; then
+  if [ -n "$key" ] && [ "$change_files" != "0" ]; then
     forward "$review_err" review_with_key "${rargs[@]}"
   else
     forward "$review_err" npx_openqodex "${rargs[@]}"

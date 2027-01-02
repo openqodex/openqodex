@@ -430,14 +430,21 @@ export type { Up, UpType } from "../../walk.js";
 export type ScopedVisit = (node: Node, scope: number, up: Up, type: string, upType: UpType) => boolean | void;
 
 // `visit` as one reader of a shared walk (walk.ts).
-export function scopedVisitor(visit: ScopedVisit, broken: ((line: number) => void) | undefined, types: ReadonlySet<string>, keep?: ReadonlySet<string>): TreeVisitor {
+export function scopedVisitor(
+  visit: ScopedVisit,
+  broken: ((line: number) => void) | undefined,
+  types: ReadonlySet<string>,
+  keep?: ReadonlySet<string>,
+  extraScopes?: ReadonlySet<string>,
+): TreeVisitor {
   const scopes: { depth: number; line: number }[] = [];
+  const allScopeTypes = extraScopes ? new Set([...SCOPE_TYPES, ...extraScopes]) : SCOPE_TYPES;
   return {
-    types: new Set([...types, ...SCOPE_TYPES]),
+    types: new Set([...types, ...allScopeTypes]),
     ...(keep ? { keep } : {}),
     enter(node, type, _field, depth, up, upType) {
       const descend = visit(node, scopes.length > 0 ? (scopes[scopes.length - 1] as { line: number }).line : 0, up, type, upType) !== false;
-      if (descend && SCOPE_TYPES.has(type)) scopes.push({ depth, line: node.startPosition.row + 1 });
+      if (descend && allScopeTypes.has(type)) scopes.push({ depth, line: node.startPosition.row + 1 });
       return descend;
     },
     leave(depth) {

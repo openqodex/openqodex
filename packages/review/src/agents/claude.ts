@@ -270,6 +270,7 @@ function start(opts: StartOptions): ReviewerSession {
   const apiErrors = new Set<string>();
   let waiting: ((t: Turn) => void) | null = null;
   let exited = false;
+  let stopped = false;
   // Set once a start-up event arrived and its tool, MCP and memory checks
   // passed. The tools are fixed by the flags the process started with.
   let checked = false;
@@ -305,14 +306,16 @@ function start(opts: StartOptions): ReviewerSession {
       return fail(`a hook ran in the reviewer session (${str(e.hook_name) ?? "unnamed"}); the reviewer is not isolated`);
     }
     if (e.type === "system" && e.subtype === "init") {
-      sessionId = str(e.session_id);
       if (!Array.isArray(e.tools) || !Array.isArray(e.mcp_servers)) return fail(UNCHECKED_START);
       const extra = (e.tools as unknown[]).map(String).filter((t) => !allowed.includes(t));
       const mcp = (e.mcp_servers as unknown[]).length;
       if (extra.length > 0) fail(`the reviewer started with tools it must not have: ${extra.join(", ")}`);
       else if (mcp > 0) fail("the reviewer started with MCP servers");
       else if (e.memory_paths !== undefined && e.memory_paths !== null) fail("the reviewer started with memory turned on");
-      else checked = true;
+      else {
+        checked = true;
+        sessionId = str(e.session_id);
+      }
       return;
     }
     if (e.type === "rate_limit_event" && (e.rate_limit_info as { status?: unknown } | undefined)?.status === "rejected") apiErrors.add("rate_limit rejected");
@@ -397,7 +400,7 @@ function start(opts: StartOptions): ReviewerSession {
   let buf = "";
   child.stdout?.setEncoding("utf8");
   child.stdout?.on("data", (chunk: string) => {
-    if (failure !== null) return;
+    if (failure !== null || stopped) return;
     if (chunk.length > 0) watchdog.touch();
     buf += chunk;
     for (let nl = buf.indexOf("\n"); nl !== -1 && failure === null; nl = buf.indexOf("\n")) {
@@ -433,15 +436,16 @@ function start(opts: StartOptions): ReviewerSession {
   // The agent may leave children of its own, also after it exited itself:
   // the whole group goes, then the output it saved for the session.
   const stop = (): void => {
+    stopped = true;
     killGroup(child);
     running.delete(callIds);
-    if (sessionId !== null) removeSavedOutput(configDir, projects, sessionId, callIds);
+    if (checked && sessionId !== null) removeSavedOutput(configDir, projects, sessionId, callIds);
   };
 
   return {
     pid: child.pid ?? null,
     send(text: string): Promise<Turn> {
-      if (failure !== null || exited) return Promise.resolve({ finalText: "", calls: [], usage, sessionId, failure: failure ?? "the reviewer is no longer running" });
+      if (failure !== null || exited || stopped) return Promise.resolve({ finalText: "", calls: [], usage, sessionId, failure: failure ?? "the reviewer is no longer running" });
       return new Promise((done) => {
         waiting = done;
         watchdog.arm();
