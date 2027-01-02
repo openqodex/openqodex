@@ -1,6 +1,10 @@
 # OpenQodex for AI agents
 
-This page is for an AI coding agent that installs or configures OpenQodex for a developer. A person reads the README instead.
+Install and configure OpenQodex, an open source alternative to CodeRabbit, for a developer. A person reads the README instead.
+
+OpenQodex reviews your code before you push. Choose your reviewer and use your existing Claude Code or Codex plan. OpenQodex is free under the Apache 2.0 license.
+
+We ran OpenQodex on Martian, Validation Bench and ReviewBench. [Compare the results and see how we tested](https://openqodex.com/benchmark).
 
 This page describes `openqodex@0.32.0`. The same page ships in the package. After the install, `~/.openqodex/bin/openqodex guide for-agents` prints the copy for the installed version.
 

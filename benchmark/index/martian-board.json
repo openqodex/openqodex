@@ -1,0 +1,1769 @@
+{
+  "schema": 1,
+  "provenance": {
+    "benchmark": {
+      "name": "Code Review Bench",
+      "maker": "Martian",
+      "repository": "https://github.com/withmartian/code-review-benchmark",
+      "commit": "e616e849755441da38f18bf3adba2c9583b03803",
+      "licence": "MIT"
+    },
+    "judge": {
+      "name": "GPT-5.2",
+      "resultsFolder": "openai_gpt-5.2"
+    },
+    "profile": {
+      "name": "Core",
+      "categories": [
+        "api",
+        "bug",
+        "concurrency",
+        "data",
+        "doc_defect",
+        "perf",
+        "security",
+        "test_gap"
+      ],
+      "knownBugs": 158,
+      "expectedFindings": 173,
+      "leftOut": 15
+    },
+    "pullRequests": 50,
+    "openqodexRun": {
+      "version": "0.32.0",
+      "package": "npm openqodex@0.32.0",
+      "date": "2026-12-28",
+      "repeats": 3,
+      "reviewed": 49,
+      "attemptedReviews": 147,
+      "incompleteReviews": 2,
+      "selfRun": true,
+      "runId": "2026-12-28-v0.32.0",
+      "model": "Claude Opus 5.6",
+      "effort": "medium",
+      "reviewer": "Claude Code",
+      "reviewerVersion": "2.1.358",
+      "evidence": {
+        "manifestSha256": "04cdb52cb20633384737697dc4cf0ec47fa82e23b069ae31cce92e5eb0b85cfc",
+        "evaluationsSha256": "7efbf25b4babbd82e13a2a86c748d13507983189d854edcd4f973947b5a56ef9",
+        "scoresSha256": "494097c6a1584662b0db2b3c1ab39ad433521efba8abf70f881fb6fe815a6b72"
+      }
+    },
+    "scorerCheck": {
+      "judge": {
+        "name": "Claude Opus 4.5",
+        "resultsFolder": "anthropic_claude-opus-4-5-20251101"
+      },
+      "toolsChecked": 21,
+      "largestDifferencePoints": 0.048936170212783736,
+      "limitPoints": 0.1
+    },
+    "snapshotDate": "2026-12-28",
+    "units": "percent, 0 to 100, not rounded"
+  },
+  "severity": [
+    {
+      "id": "critical",
+      "name": "Critical",
+      "knownBugs": 12,
+      "knownBugsNeverSeen": 5
+    },
+    {
+      "id": "high",
+      "name": "High",
+      "knownBugs": 54,
+      "knownBugsNeverSeen": 20
+    },
+    {
+      "id": "medium",
+      "name": "Medium",
+      "knownBugs": 59,
+      "knownBugsNeverSeen": 22
+    },
+    {
+      "id": "low",
+      "name": "Low",
+      "knownBugs": 33,
+      "knownBugsNeverSeen": 15
+    }
+  ],
+  "split": {
+    "seenBefore": 26,
+    "knownBugsRead": 22,
+    "sameAsOtherBenchmark": 4,
+    "neverSeen": 22,
+    "readAfterRun": 2,
+    "readAfterRunDate": "2026-12-04",
+    "knownBugsNeverSeen": 62
+  },
+  "rows": [
+    {
+      "id": "openqodex",
+      "name": "OpenQodex",
+      "version": "0.32.0",
+      "ours": true,
+      "runDate": "2026-12-28",
+      "repeats": 3,
+      "pullRequests": 50,
+      "reviewed": 49,
+      "all": {
+        "caught": {
+          "value": 63.713080168776365,
+          "lowest": 62.0253164556962,
+          "highest": 64.55696202531645
+        },
+        "highSeverity": {
+          "caught": 43.666666666666664,
+          "of": 54,
+          "value": 80.8641975308642,
+          "lowest": 77.77777777777779,
+          "highest": 83.33333333333334
+        },
+        "precision": {
+          "value": 23.370502853727245,
+          "lowest": 22.61640798226164,
+          "highest": 24.75728155339806
+        },
+        "f1": {
+          "value": 34.187916955904775,
+          "lowest": 33.276740237691,
+          "highest": 35.78947368421053
+        },
+        "matched": 100.66666666666667,
+        "notMatched": 330.6666666666667,
+        "missed": 57.333333333333336,
+        "severity": {
+          "critical": {
+            "caught": 9.333333333333334,
+            "of": 12,
+            "value": 77.77777777777779,
+            "lowest": 75,
+            "highest": 83.33333333333334
+          },
+          "high": {
+            "caught": 43.666666666666664,
+            "of": 54,
+            "value": 80.8641975308642,
+            "lowest": 77.77777777777779,
+            "highest": 83.33333333333334
+          },
+          "medium": {
+            "caught": 37.666666666666664,
+            "of": 59,
+            "value": 63.84180790960452,
+            "lowest": 59.32203389830508,
+            "highest": 66.10169491525424
+          },
+          "low": {
+            "caught": 10,
+            "of": 33,
+            "value": 30.3030303030303,
+            "lowest": 27.27272727272727,
+            "highest": 36.36363636363637
+          }
+        },
+        "runs": [
+          {
+            "matched": 98,
+            "notMatched": 333,
+            "missed": 60,
+            "severity": {
+              "critical": 10,
+              "high": 44,
+              "medium": 35,
+              "low": 9
+            }
+          },
+          {
+            "matched": 102,
+            "notMatched": 349,
+            "missed": 56,
+            "severity": {
+              "critical": 9,
+              "high": 45,
+              "medium": 39,
+              "low": 9
+            }
+          },
+          {
+            "matched": 102,
+            "notMatched": 310,
+            "missed": 56,
+            "severity": {
+              "critical": 9,
+              "high": 42,
+              "medium": 39,
+              "low": 12
+            }
+          }
+        ]
+      },
+      "neverSeen": {
+        "caught": {
+          "value": 58.06451612903226,
+          "lowest": 58.06451612903226,
+          "highest": 58.06451612903226
+        },
+        "highSeverity": {
+          "caught": 16.333333333333332,
+          "of": 20,
+          "value": 81.66666666666667,
+          "lowest": 80,
+          "highest": 85
+        },
+        "precision": {
+          "value": 19.27966720186834,
+          "lowest": 17.307692307692307,
+          "highest": 21.176470588235293
+        },
+        "f1": {
+          "value": 28.911135829934494,
+          "lowest": 26.666666666666664,
+          "highest": 31.03448275862069
+        },
+        "matched": 36,
+        "notMatched": 152,
+        "missed": 26,
+        "severity": {
+          "critical": {
+            "caught": 2.3333333333333335,
+            "of": 5,
+            "value": 46.666666666666664,
+            "lowest": 40,
+            "highest": 60
+          },
+          "high": {
+            "caught": 16.333333333333332,
+            "of": 20,
+            "value": 81.66666666666667,
+            "lowest": 80,
+            "highest": 85
+          },
+          "medium": {
+            "caught": 12.666666666666666,
+            "of": 22,
+            "value": 57.57575757575757,
+            "lowest": 54.54545454545454,
+            "highest": 63.63636363636363
+          },
+          "low": {
+            "caught": 4.666666666666667,
+            "of": 15,
+            "value": 31.111111111111114,
+            "lowest": 26.666666666666668,
+            "highest": 40
+          }
+        },
+        "runs": [
+          {
+            "matched": 36,
+            "notMatched": 150,
+            "missed": 26,
+            "severity": {
+              "critical": 3,
+              "high": 17,
+              "medium": 12,
+              "low": 4
+            }
+          },
+          {
+            "matched": 36,
+            "notMatched": 172,
+            "missed": 26,
+            "severity": {
+              "critical": 2,
+              "high": 16,
+              "medium": 14,
+              "low": 4
+            }
+          },
+          {
+            "matched": 36,
+            "notMatched": 134,
+            "missed": 26,
+            "severity": {
+              "critical": 2,
+              "high": 16,
+              "medium": 12,
+              "low": 6
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "augment",
+      "name": "Augment",
+      "version": null,
+      "ours": false,
+      "runDate": "2026-01-22",
+      "repeats": 1,
+      "pullRequests": 50,
+      "reviewed": 50,
+      "all": {
+        "caught": {
+          "value": 60.75949367088608
+        },
+        "highSeverity": {
+          "caught": 37,
+          "of": 54,
+          "value": 68.51851851851852
+        },
+        "precision": {
+          "value": 49.48453608247423
+        },
+        "f1": {
+          "value": 54.545454545454554
+        },
+        "matched": 96,
+        "notMatched": 98,
+        "missed": 62,
+        "severity": {
+          "critical": {
+            "caught": 8,
+            "of": 12,
+            "value": 66.66666666666666
+          },
+          "high": {
+            "caught": 37,
+            "of": 54,
+            "value": 68.51851851851852
+          },
+          "medium": {
+            "caught": 36,
+            "of": 59,
+            "value": 61.016949152542374
+          },
+          "low": {
+            "caught": 15,
+            "of": 33,
+            "value": 45.45454545454545
+          }
+        }
+      },
+      "neverSeen": {
+        "caught": {
+          "value": 64.51612903225806
+        },
+        "highSeverity": {
+          "caught": 16,
+          "of": 20,
+          "value": 80
+        },
+        "precision": {
+          "value": 50.63291139240506
+        },
+        "f1": {
+          "value": 56.737588652482266
+        },
+        "matched": 40,
+        "notMatched": 39,
+        "missed": 22,
+        "severity": {
+          "critical": {
+            "caught": 2,
+            "of": 5,
+            "value": 40
+          },
+          "high": {
+            "caught": 16,
+            "of": 20,
+            "value": 80
+          },
+          "medium": {
+            "caught": 15,
+            "of": 22,
+            "value": 68.18181818181817
+          },
+          "low": {
+            "caught": 7,
+            "of": 15,
+            "value": 46.666666666666664
+          }
+        }
+      }
+    },
+    {
+      "id": "baz",
+      "name": "Baz",
+      "version": null,
+      "ours": false,
+      "runDate": "2026-01-22",
+      "repeats": 1,
+      "pullRequests": 50,
+      "reviewed": 50,
+      "all": {
+        "caught": {
+          "value": 32.91139240506329
+        },
+        "highSeverity": {
+          "caught": 21,
+          "of": 54,
+          "value": 38.88888888888889
+        },
+        "precision": {
+          "value": 44.827586206896555
+        },
+        "f1": {
+          "value": 37.95620437956204
+        },
+        "matched": 52,
+        "notMatched": 64,
+        "missed": 106,
+        "severity": {
+          "critical": {
+            "caught": 8,
+            "of": 12,
+            "value": 66.66666666666666
+          },
+          "high": {
+            "caught": 21,
+            "of": 54,
+            "value": 38.88888888888889
+          },
+          "medium": {
+            "caught": 16,
+            "of": 59,
+            "value": 27.11864406779661
+          },
+          "low": {
+            "caught": 7,
+            "of": 33,
+            "value": 21.21212121212121
+          }
+        }
+      },
+      "neverSeen": {
+        "caught": {
+          "value": 41.935483870967744
+        },
+        "highSeverity": {
+          "caught": 11,
+          "of": 20,
+          "value": 55.00000000000001
+        },
+        "precision": {
+          "value": 44.827586206896555
+        },
+        "f1": {
+          "value": 43.333333333333336
+        },
+        "matched": 26,
+        "notMatched": 32,
+        "missed": 36,
+        "severity": {
+          "critical": {
+            "caught": 2,
+            "of": 5,
+            "value": 40
+          },
+          "high": {
+            "caught": 11,
+            "of": 20,
+            "value": 55.00000000000001
+          },
+          "medium": {
+            "caught": 11,
+            "of": 22,
+            "value": 50
+          },
+          "low": {
+            "caught": 2,
+            "of": 15,
+            "value": 13.333333333333334
+          }
+        }
+      }
+    },
+    {
+      "id": "codeant",
+      "name": "CodeAnt",
+      "version": "v2",
+      "ours": false,
+      "runDate": "2026-03-25",
+      "repeats": 1,
+      "pullRequests": 50,
+      "reviewed": 50,
+      "all": {
+        "caught": {
+          "value": 35.44303797468354
+        },
+        "highSeverity": {
+          "caught": 21,
+          "of": 54,
+          "value": 38.88888888888889
+        },
+        "precision": {
+          "value": 30.434782608695656
+        },
+        "f1": {
+          "value": 32.748538011695906
+        },
+        "matched": 56,
+        "notMatched": 128,
+        "missed": 102,
+        "severity": {
+          "critical": {
+            "caught": 3,
+            "of": 12,
+            "value": 25
+          },
+          "high": {
+            "caught": 21,
+            "of": 54,
+            "value": 38.88888888888889
+          },
+          "medium": {
+            "caught": 24,
+            "of": 59,
+            "value": 40.67796610169492
+          },
+          "low": {
+            "caught": 8,
+            "of": 33,
+            "value": 24.242424242424242
+          }
+        }
+      },
+      "neverSeen": {
+        "caught": {
+          "value": 40.32258064516129
+        },
+        "highSeverity": {
+          "caught": 11,
+          "of": 20,
+          "value": 55.00000000000001
+        },
+        "precision": {
+          "value": 26.31578947368421
+        },
+        "f1": {
+          "value": 31.84713375796178
+        },
+        "matched": 25,
+        "notMatched": 70,
+        "missed": 37,
+        "severity": {
+          "critical": {
+            "caught": 2,
+            "of": 5,
+            "value": 40
+          },
+          "high": {
+            "caught": 11,
+            "of": 20,
+            "value": 55.00000000000001
+          },
+          "medium": {
+            "caught": 7,
+            "of": 22,
+            "value": 31.818181818181817
+          },
+          "low": {
+            "caught": 5,
+            "of": 15,
+            "value": 33.33333333333333
+          }
+        }
+      }
+    },
+    {
+      "id": "coderabbit",
+      "name": "CodeRabbit",
+      "version": null,
+      "ours": false,
+      "runDate": "2026-01-22",
+      "repeats": 1,
+      "pullRequests": 50,
+      "reviewed": 50,
+      "all": {
+        "caught": {
+          "value": 59.49367088607595
+        },
+        "highSeverity": {
+          "caught": 35,
+          "of": 54,
+          "value": 64.81481481481481
+        },
+        "precision": {
+          "value": 28.57142857142857
+        },
+        "f1": {
+          "value": 38.60369609856263
+        },
+        "matched": 94,
+        "notMatched": 235,
+        "missed": 64,
+        "severity": {
+          "critical": {
+            "caught": 8,
+            "of": 12,
+            "value": 66.66666666666666
+          },
+          "high": {
+            "caught": 35,
+            "of": 54,
+            "value": 64.81481481481481
+          },
+          "medium": {
+            "caught": 37,
+            "of": 59,
+            "value": 62.71186440677966
+          },
+          "low": {
+            "caught": 14,
+            "of": 33,
+            "value": 42.42424242424242
+          }
+        }
+      },
+      "neverSeen": {
+        "caught": {
+          "value": 58.06451612903226
+        },
+        "highSeverity": {
+          "caught": 14,
+          "of": 20,
+          "value": 70
+        },
+        "precision": {
+          "value": 25.174825174825177
+        },
+        "f1": {
+          "value": 35.1219512195122
+        },
+        "matched": 36,
+        "notMatched": 107,
+        "missed": 26,
+        "severity": {
+          "critical": {
+            "caught": 2,
+            "of": 5,
+            "value": 40
+          },
+          "high": {
+            "caught": 14,
+            "of": 20,
+            "value": 70
+          },
+          "medium": {
+            "caught": 13,
+            "of": 22,
+            "value": 59.09090909090909
+          },
+          "low": {
+            "caught": 7,
+            "of": 15,
+            "value": 46.666666666666664
+          }
+        }
+      }
+    },
+    {
+      "id": "cursor-bugbot",
+      "name": "Cursor Bugbot",
+      "version": null,
+      "ours": false,
+      "runDate": "2026-01-22",
+      "repeats": 1,
+      "pullRequests": 50,
+      "reviewed": 50,
+      "all": {
+        "caught": {
+          "value": 45.56962025316456
+        },
+        "highSeverity": {
+          "caught": 33,
+          "of": 54,
+          "value": 61.111111111111114
+        },
+        "precision": {
+          "value": 51.798561151079134
+        },
+        "f1": {
+          "value": 48.484848484848484
+        },
+        "matched": 72,
+        "notMatched": 67,
+        "missed": 86,
+        "severity": {
+          "critical": {
+            "caught": 7,
+            "of": 12,
+            "value": 58.333333333333336
+          },
+          "high": {
+            "caught": 33,
+            "of": 54,
+            "value": 61.111111111111114
+          },
+          "medium": {
+            "caught": 23,
+            "of": 59,
+            "value": 38.983050847457626
+          },
+          "low": {
+            "caught": 9,
+            "of": 33,
+            "value": 27.27272727272727
+          }
+        }
+      },
+      "neverSeen": {
+        "caught": {
+          "value": 50
+        },
+        "highSeverity": {
+          "caught": 14,
+          "of": 20,
+          "value": 70
+        },
+        "precision": {
+          "value": 50
+        },
+        "f1": {
+          "value": 50
+        },
+        "matched": 31,
+        "notMatched": 31,
+        "missed": 31,
+        "severity": {
+          "critical": {
+            "caught": 2,
+            "of": 5,
+            "value": 40
+          },
+          "high": {
+            "caught": 14,
+            "of": 20,
+            "value": 70
+          },
+          "medium": {
+            "caught": 9,
+            "of": 22,
+            "value": 40.909090909090914
+          },
+          "low": {
+            "caught": 6,
+            "of": 15,
+            "value": 40
+          }
+        }
+      }
+    },
+    {
+      "id": "cubic",
+      "name": "Cubic",
+      "version": "v2",
+      "ours": false,
+      "runDate": "2026-03-13",
+      "repeats": 1,
+      "pullRequests": 50,
+      "reviewed": 50,
+      "all": {
+        "caught": {
+          "value": 60.75949367088608
+        },
+        "highSeverity": {
+          "caught": 35,
+          "of": 54,
+          "value": 64.81481481481481
+        },
+        "precision": {
+          "value": 56.80473372781065
+        },
+        "f1": {
+          "value": 58.715596330275226
+        },
+        "matched": 96,
+        "notMatched": 73,
+        "missed": 62,
+        "severity": {
+          "critical": {
+            "caught": 9,
+            "of": 12,
+            "value": 75
+          },
+          "high": {
+            "caught": 35,
+            "of": 54,
+            "value": 64.81481481481481
+          },
+          "medium": {
+            "caught": 33,
+            "of": 59,
+            "value": 55.932203389830505
+          },
+          "low": {
+            "caught": 19,
+            "of": 33,
+            "value": 57.57575757575758
+          }
+        }
+      },
+      "neverSeen": {
+        "caught": {
+          "value": 58.06451612903226
+        },
+        "highSeverity": {
+          "caught": 13,
+          "of": 20,
+          "value": 65
+        },
+        "precision": {
+          "value": 51.42857142857142
+        },
+        "f1": {
+          "value": 54.54545454545455
+        },
+        "matched": 36,
+        "notMatched": 34,
+        "missed": 26,
+        "severity": {
+          "critical": {
+            "caught": 3,
+            "of": 5,
+            "value": 60
+          },
+          "high": {
+            "caught": 13,
+            "of": 20,
+            "value": 65
+          },
+          "medium": {
+            "caught": 10,
+            "of": 22,
+            "value": 45.45454545454545
+          },
+          "low": {
+            "caught": 10,
+            "of": 15,
+            "value": 66.66666666666666
+          }
+        }
+      }
+    },
+    {
+      "id": "github-copilot",
+      "name": "GitHub Copilot",
+      "version": "v2",
+      "ours": false,
+      "runDate": "2026-06-24",
+      "repeats": 1,
+      "pullRequests": 50,
+      "reviewed": 50,
+      "all": {
+        "caught": {
+          "value": 63.29113924050633
+        },
+        "highSeverity": {
+          "caught": 37,
+          "of": 54,
+          "value": 68.51851851851852
+        },
+        "precision": {
+          "value": 33.222591362126245
+        },
+        "f1": {
+          "value": 43.57298474945534
+        },
+        "matched": 100,
+        "notMatched": 201,
+        "missed": 58,
+        "severity": {
+          "critical": {
+            "caught": 10,
+            "of": 12,
+            "value": 83.33333333333334
+          },
+          "high": {
+            "caught": 37,
+            "of": 54,
+            "value": 68.51851851851852
+          },
+          "medium": {
+            "caught": 38,
+            "of": 59,
+            "value": 64.40677966101694
+          },
+          "low": {
+            "caught": 15,
+            "of": 33,
+            "value": 45.45454545454545
+          }
+        }
+      },
+      "neverSeen": {
+        "caught": {
+          "value": 66.12903225806451
+        },
+        "highSeverity": {
+          "caught": 16,
+          "of": 20,
+          "value": 80
+        },
+        "precision": {
+          "value": 31.060606060606062
+        },
+        "f1": {
+          "value": 42.2680412371134
+        },
+        "matched": 41,
+        "notMatched": 91,
+        "missed": 21,
+        "severity": {
+          "critical": {
+            "caught": 3,
+            "of": 5,
+            "value": 60
+          },
+          "high": {
+            "caught": 16,
+            "of": 20,
+            "value": 80
+          },
+          "medium": {
+            "caught": 15,
+            "of": 22,
+            "value": 68.18181818181817
+          },
+          "low": {
+            "caught": 7,
+            "of": 15,
+            "value": 46.666666666666664
+          }
+        }
+      }
+    },
+    {
+      "id": "gitlab-duo-code-review",
+      "name": "GitLab Duo Code Review",
+      "version": null,
+      "ours": false,
+      "runDate": "2026-04-23 to 2026-04-24",
+      "repeats": 1,
+      "pullRequests": 50,
+      "reviewed": 50,
+      "all": {
+        "caught": {
+          "value": 48.10126582278481
+        },
+        "highSeverity": {
+          "caught": 27,
+          "of": 54,
+          "value": 50
+        },
+        "precision": {
+          "value": 44.97041420118343
+        },
+        "f1": {
+          "value": 46.48318042813456
+        },
+        "matched": 76,
+        "notMatched": 93,
+        "missed": 82,
+        "severity": {
+          "critical": {
+            "caught": 7,
+            "of": 12,
+            "value": 58.333333333333336
+          },
+          "high": {
+            "caught": 27,
+            "of": 54,
+            "value": 50
+          },
+          "medium": {
+            "caught": 26,
+            "of": 59,
+            "value": 44.06779661016949
+          },
+          "low": {
+            "caught": 16,
+            "of": 33,
+            "value": 48.484848484848484
+          }
+        }
+      },
+      "neverSeen": {
+        "caught": {
+          "value": 62.903225806451616
+        },
+        "highSeverity": {
+          "caught": 15,
+          "of": 20,
+          "value": 75
+        },
+        "precision": {
+          "value": 53.42465753424658
+        },
+        "f1": {
+          "value": 57.77777777777778
+        },
+        "matched": 39,
+        "notMatched": 34,
+        "missed": 23,
+        "severity": {
+          "critical": {
+            "caught": 3,
+            "of": 5,
+            "value": 60
+          },
+          "high": {
+            "caught": 15,
+            "of": 20,
+            "value": 75
+          },
+          "medium": {
+            "caught": 13,
+            "of": 22,
+            "value": 59.09090909090909
+          },
+          "low": {
+            "caught": 8,
+            "of": 15,
+            "value": 53.333333333333336
+          }
+        }
+      }
+    },
+    {
+      "id": "graphite",
+      "name": "Graphite",
+      "version": null,
+      "ours": false,
+      "runDate": "2026-01-23 to 2026-01-24",
+      "repeats": 1,
+      "pullRequests": 50,
+      "reviewed": 50,
+      "all": {
+        "caught": {
+          "value": 6.962025316455696
+        },
+        "highSeverity": {
+          "caught": 4,
+          "of": 54,
+          "value": 7.4074074074074066
+        },
+        "precision": {
+          "value": 73.33333333333333
+        },
+        "f1": {
+          "value": 12.716763005780345
+        },
+        "matched": 11,
+        "notMatched": 4,
+        "missed": 147,
+        "severity": {
+          "critical": {
+            "caught": 1,
+            "of": 12,
+            "value": 8.333333333333332
+          },
+          "high": {
+            "caught": 4,
+            "of": 54,
+            "value": 7.4074074074074066
+          },
+          "medium": {
+            "caught": 5,
+            "of": 59,
+            "value": 8.47457627118644
+          },
+          "low": {
+            "caught": 1,
+            "of": 33,
+            "value": 3.0303030303030303
+          }
+        }
+      },
+      "neverSeen": {
+        "caught": {
+          "value": 6.451612903225806
+        },
+        "highSeverity": {
+          "caught": 1,
+          "of": 20,
+          "value": 5
+        },
+        "precision": {
+          "value": 80
+        },
+        "f1": {
+          "value": 11.940298507462686
+        },
+        "matched": 4,
+        "notMatched": 1,
+        "missed": 58,
+        "severity": {
+          "critical": {
+            "caught": 0,
+            "of": 5,
+            "value": 0
+          },
+          "high": {
+            "caught": 1,
+            "of": 20,
+            "value": 5
+          },
+          "medium": {
+            "caught": 3,
+            "of": 22,
+            "value": 13.636363636363635
+          },
+          "low": {
+            "caught": 0,
+            "of": 15,
+            "value": 0
+          }
+        }
+      }
+    },
+    {
+      "id": "greptile",
+      "name": "Greptile",
+      "version": "v5",
+      "ours": false,
+      "runDate": "2026-06-26",
+      "repeats": 1,
+      "pullRequests": 50,
+      "reviewed": 50,
+      "all": {
+        "caught": {
+          "value": 44.936708860759495
+        },
+        "highSeverity": {
+          "caught": 36,
+          "of": 54,
+          "value": 66.66666666666666
+        },
+        "precision": {
+          "value": 34.13461538461539
+        },
+        "f1": {
+          "value": 38.797814207650276
+        },
+        "matched": 71,
+        "notMatched": 137,
+        "missed": 87,
+        "severity": {
+          "critical": {
+            "caught": 6,
+            "of": 12,
+            "value": 50
+          },
+          "high": {
+            "caught": 36,
+            "of": 54,
+            "value": 66.66666666666666
+          },
+          "medium": {
+            "caught": 23,
+            "of": 59,
+            "value": 38.983050847457626
+          },
+          "low": {
+            "caught": 6,
+            "of": 33,
+            "value": 18.181818181818183
+          }
+        }
+      },
+      "neverSeen": {
+        "caught": {
+          "value": 45.16129032258064
+        },
+        "highSeverity": {
+          "caught": 13,
+          "of": 20,
+          "value": 65
+        },
+        "precision": {
+          "value": 30.76923076923077
+        },
+        "f1": {
+          "value": 36.60130718954248
+        },
+        "matched": 28,
+        "notMatched": 63,
+        "missed": 34,
+        "severity": {
+          "critical": {
+            "caught": 2,
+            "of": 5,
+            "value": 40
+          },
+          "high": {
+            "caught": 13,
+            "of": 20,
+            "value": 65
+          },
+          "medium": {
+            "caught": 10,
+            "of": 22,
+            "value": 45.45454545454545
+          },
+          "low": {
+            "caught": 3,
+            "of": 15,
+            "value": 20
+          }
+        }
+      }
+    },
+    {
+      "id": "kg",
+      "name": "KG",
+      "version": null,
+      "ours": false,
+      "runDate": "2026-02-02",
+      "repeats": 1,
+      "pullRequests": 50,
+      "reviewed": 50,
+      "all": {
+        "caught": {
+          "value": 15.18987341772152
+        },
+        "highSeverity": {
+          "caught": 8,
+          "of": 54,
+          "value": 14.814814814814813
+        },
+        "precision": {
+          "value": 54.54545454545454
+        },
+        "f1": {
+          "value": 23.762376237623762
+        },
+        "matched": 24,
+        "notMatched": 20,
+        "missed": 134,
+        "severity": {
+          "critical": {
+            "caught": 6,
+            "of": 12,
+            "value": 50
+          },
+          "high": {
+            "caught": 8,
+            "of": 54,
+            "value": 14.814814814814813
+          },
+          "medium": {
+            "caught": 9,
+            "of": 59,
+            "value": 15.254237288135593
+          },
+          "low": {
+            "caught": 1,
+            "of": 33,
+            "value": 3.0303030303030303
+          }
+        }
+      },
+      "neverSeen": {
+        "caught": {
+          "value": 16.129032258064516
+        },
+        "highSeverity": {
+          "caught": 3,
+          "of": 20,
+          "value": 15
+        },
+        "precision": {
+          "value": 43.47826086956522
+        },
+        "f1": {
+          "value": 23.529411764705884
+        },
+        "matched": 10,
+        "notMatched": 13,
+        "missed": 52,
+        "severity": {
+          "critical": {
+            "caught": 2,
+            "of": 5,
+            "value": 40
+          },
+          "high": {
+            "caught": 3,
+            "of": 20,
+            "value": 15
+          },
+          "medium": {
+            "caught": 5,
+            "of": 22,
+            "value": 22.727272727272727
+          },
+          "low": {
+            "caught": 0,
+            "of": 15,
+            "value": 0
+          }
+        }
+      }
+    },
+    {
+      "id": "kodus",
+      "name": "Kodus",
+      "version": "v2",
+      "ours": false,
+      "runDate": "2026-03-12",
+      "repeats": 1,
+      "pullRequests": 50,
+      "reviewed": 50,
+      "all": {
+        "caught": {
+          "value": 34.177215189873415
+        },
+        "highSeverity": {
+          "caught": 20,
+          "of": 54,
+          "value": 37.03703703703704
+        },
+        "precision": {
+          "value": 52.42718446601942
+        },
+        "f1": {
+          "value": 41.37931034482759
+        },
+        "matched": 54,
+        "notMatched": 49,
+        "missed": 104,
+        "severity": {
+          "critical": {
+            "caught": 6,
+            "of": 12,
+            "value": 50
+          },
+          "high": {
+            "caught": 20,
+            "of": 54,
+            "value": 37.03703703703704
+          },
+          "medium": {
+            "caught": 21,
+            "of": 59,
+            "value": 35.59322033898305
+          },
+          "low": {
+            "caught": 7,
+            "of": 33,
+            "value": 21.21212121212121
+          }
+        }
+      },
+      "neverSeen": {
+        "caught": {
+          "value": 38.70967741935484
+        },
+        "highSeverity": {
+          "caught": 8,
+          "of": 20,
+          "value": 40
+        },
+        "precision": {
+          "value": 54.54545454545454
+        },
+        "f1": {
+          "value": 45.28301886792453
+        },
+        "matched": 24,
+        "notMatched": 20,
+        "missed": 38,
+        "severity": {
+          "critical": {
+            "caught": 2,
+            "of": 5,
+            "value": 40
+          },
+          "high": {
+            "caught": 8,
+            "of": 20,
+            "value": 40
+          },
+          "medium": {
+            "caught": 10,
+            "of": 22,
+            "value": 45.45454545454545
+          },
+          "low": {
+            "caught": 4,
+            "of": 15,
+            "value": 26.666666666666668
+          }
+        }
+      }
+    },
+    {
+      "id": "macroscope",
+      "name": "Macroscope",
+      "version": null,
+      "ours": false,
+      "runDate": "2026-03-09",
+      "repeats": 1,
+      "pullRequests": 50,
+      "reviewed": 50,
+      "all": {
+        "caught": {
+          "value": 41.139240506329116
+        },
+        "highSeverity": {
+          "caught": 29,
+          "of": 54,
+          "value": 53.70370370370371
+        },
+        "precision": {
+          "value": 48.87218045112782
+        },
+        "f1": {
+          "value": 44.67353951890035
+        },
+        "matched": 65,
+        "notMatched": 68,
+        "missed": 93,
+        "severity": {
+          "critical": {
+            "caught": 7,
+            "of": 12,
+            "value": 58.333333333333336
+          },
+          "high": {
+            "caught": 29,
+            "of": 54,
+            "value": 53.70370370370371
+          },
+          "medium": {
+            "caught": 25,
+            "of": 59,
+            "value": 42.3728813559322
+          },
+          "low": {
+            "caught": 4,
+            "of": 33,
+            "value": 12.121212121212121
+          }
+        }
+      },
+      "neverSeen": {
+        "caught": {
+          "value": 43.54838709677419
+        },
+        "highSeverity": {
+          "caught": 12,
+          "of": 20,
+          "value": 60
+        },
+        "precision": {
+          "value": 51.92307692307693
+        },
+        "f1": {
+          "value": 47.36842105263158
+        },
+        "matched": 27,
+        "notMatched": 25,
+        "missed": 35,
+        "severity": {
+          "critical": {
+            "caught": 2,
+            "of": 5,
+            "value": 40
+          },
+          "high": {
+            "caught": 12,
+            "of": 20,
+            "value": 60
+          },
+          "medium": {
+            "caught": 10,
+            "of": 22,
+            "value": 45.45454545454545
+          },
+          "low": {
+            "caught": 3,
+            "of": 15,
+            "value": 20
+          }
+        }
+      }
+    },
+    {
+      "id": "qodo",
+      "name": "Qodo",
+      "version": "extended v2",
+      "ours": false,
+      "runDate": "2026-03-29",
+      "repeats": 1,
+      "pullRequests": 50,
+      "reviewed": 50,
+      "all": {
+        "caught": {
+          "value": 59.49367088607595
+        },
+        "highSeverity": {
+          "caught": 37,
+          "of": 54,
+          "value": 68.51851851851852
+        },
+        "precision": {
+          "value": 58.38509316770186
+        },
+        "f1": {
+          "value": 58.93416927899686
+        },
+        "matched": 94,
+        "notMatched": 67,
+        "missed": 64,
+        "severity": {
+          "critical": {
+            "caught": 8,
+            "of": 12,
+            "value": 66.66666666666666
+          },
+          "high": {
+            "caught": 37,
+            "of": 54,
+            "value": 68.51851851851852
+          },
+          "medium": {
+            "caught": 35,
+            "of": 59,
+            "value": 59.32203389830508
+          },
+          "low": {
+            "caught": 14,
+            "of": 33,
+            "value": 42.42424242424242
+          }
+        }
+      },
+      "neverSeen": {
+        "caught": {
+          "value": 62.903225806451616
+        },
+        "highSeverity": {
+          "caught": 15,
+          "of": 20,
+          "value": 75
+        },
+        "precision": {
+          "value": 56.52173913043478
+        },
+        "f1": {
+          "value": 59.541984732824424
+        },
+        "matched": 39,
+        "notMatched": 30,
+        "missed": 23,
+        "severity": {
+          "critical": {
+            "caught": 2,
+            "of": 5,
+            "value": 40
+          },
+          "high": {
+            "caught": 15,
+            "of": 20,
+            "value": 75
+          },
+          "medium": {
+            "caught": 14,
+            "of": 22,
+            "value": 63.63636363636363
+          },
+          "low": {
+            "caught": 8,
+            "of": 15,
+            "value": 53.333333333333336
+          }
+        }
+      }
+    },
+    {
+      "id": "sourcery",
+      "name": "Sourcery",
+      "version": null,
+      "ours": false,
+      "runDate": "2026-03-07 to 2026-03-08",
+      "repeats": 1,
+      "pullRequests": 50,
+      "reviewed": 50,
+      "all": {
+        "caught": {
+          "value": 50
+        },
+        "highSeverity": {
+          "caught": 31,
+          "of": 54,
+          "value": 57.407407407407405
+        },
+        "precision": {
+          "value": 36.07305936073059
+        },
+        "f1": {
+          "value": 41.90981432360743
+        },
+        "matched": 79,
+        "notMatched": 140,
+        "missed": 79,
+        "severity": {
+          "critical": {
+            "caught": 8,
+            "of": 12,
+            "value": 66.66666666666666
+          },
+          "high": {
+            "caught": 31,
+            "of": 54,
+            "value": 57.407407407407405
+          },
+          "medium": {
+            "caught": 23,
+            "of": 59,
+            "value": 38.983050847457626
+          },
+          "low": {
+            "caught": 17,
+            "of": 33,
+            "value": 51.515151515151516
+          }
+        }
+      },
+      "neverSeen": {
+        "caught": {
+          "value": 53.2258064516129
+        },
+        "highSeverity": {
+          "caught": 14,
+          "of": 20,
+          "value": 70
+        },
+        "precision": {
+          "value": 37.93103448275862
+        },
+        "f1": {
+          "value": 44.29530201342282
+        },
+        "matched": 33,
+        "notMatched": 54,
+        "missed": 29,
+        "severity": {
+          "critical": {
+            "caught": 3,
+            "of": 5,
+            "value": 60
+          },
+          "high": {
+            "caught": 14,
+            "of": 20,
+            "value": 70
+          },
+          "medium": {
+            "caught": 8,
+            "of": 22,
+            "value": 36.36363636363637
+          },
+          "low": {
+            "caught": 8,
+            "of": 15,
+            "value": 53.333333333333336
+          }
+        }
+      }
+    }
+  ],
+  "boardShows": [
+    {
+      "id": "greptile",
+      "name": "Greptile",
+      "version": "v4.1",
+      "ours": false,
+      "runDate": "2026-04-05 to 2026-04-06",
+      "repeats": 1,
+      "pullRequests": 50,
+      "reviewed": 50,
+      "all": {
+        "caught": {
+          "value": 48.10126582278481
+        },
+        "highSeverity": {
+          "caught": 29,
+          "of": 54,
+          "value": 53.70370370370371
+        },
+        "precision": {
+          "value": 42.22222222222222
+        },
+        "f1": {
+          "value": 44.97041420118344
+        },
+        "matched": 76,
+        "notMatched": 104,
+        "missed": 82,
+        "severity": {
+          "critical": {
+            "caught": 7,
+            "of": 12,
+            "value": 58.333333333333336
+          },
+          "high": {
+            "caught": 29,
+            "of": 54,
+            "value": 53.70370370370371
+          },
+          "medium": {
+            "caught": 27,
+            "of": 59,
+            "value": 45.76271186440678
+          },
+          "low": {
+            "caught": 13,
+            "of": 33,
+            "value": 39.39393939393939
+          }
+        }
+      },
+      "neverSeen": {
+        "caught": {
+          "value": 56.451612903225815
+        },
+        "highSeverity": {
+          "caught": 15,
+          "of": 20,
+          "value": 75
+        },
+        "precision": {
+          "value": 40.69767441860465
+        },
+        "f1": {
+          "value": 47.2972972972973
+        },
+        "matched": 35,
+        "notMatched": 51,
+        "missed": 27,
+        "severity": {
+          "critical": {
+            "caught": 3,
+            "of": 5,
+            "value": 60
+          },
+          "high": {
+            "caught": 15,
+            "of": 20,
+            "value": 75
+          },
+          "medium": {
+            "caught": 12,
+            "of": 22,
+            "value": 54.54545454545454
+          },
+          "low": {
+            "caught": 5,
+            "of": 15,
+            "value": 33.33333333333333
+          }
+        }
+      }
+    }
+  ]
+}

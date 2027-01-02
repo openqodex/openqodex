@@ -1,6 +1,10 @@
 # OpenQodex docs
 
-OpenQodex is open source AI code review and an alternative to CodeRabbit and Greptile under Apache 2.0. Choose your review model or use your existing ChatGPT subscription through Codex, or Claude Code. It reviews each change before you push to GitHub, GitLab, Bitbucket or any other Git host, from your coding agent or your terminal. It reviews pull requests in your own CI through the GitHub Action. It works in Claude Code, Codex, Cursor, Cline and Goose.
+OpenQodex is an open source alternative to CodeRabbit. It reviews your code before you push. Choose your reviewer and use your existing Claude Code or Codex plan. OpenQodex is free under the Apache 2.0 license.
+
+We ran OpenQodex on Martian, Validation Bench and ReviewBench. [Compare the results and see how we tested](https://openqodex.com/benchmark).
+
+It works with GitHub, GitLab, Bitbucket and any other Git host, from your coding agent or your terminal. It reviews pull requests in your own CI through the GitHub Action. It works in Claude Code, Codex, Cursor, Cline and Goose.
 
 These pages ship inside the npm package. `npx openqodex guide <topic>` prints one in your terminal, offline. The topic is the file name without `.md`.
 
