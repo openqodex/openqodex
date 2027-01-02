@@ -1,5 +1,31 @@
 # openqodex
 
+## 0.32.1
+
+### Patch Changes
+
+- [#696](https://github.com/openqodex/openqodex/pull/696) [`16f3610`](https://github.com/openqodex/openqodex/commit/16f3610f46dbff858e3198f2eb337e94c53ce007) Thanks [@siddhant-mohan](https://github.com/siddhant-mohan)! - The GitHub Action checks whether the change has reviewable files before installing Claude Code, and skips empty or excluded changes ([#48](https://github.com/openqodex/openqodex/issues/48)).
+
+- [#696](https://github.com/openqodex/openqodex/pull/696) [`3f26dfb`](https://github.com/openqodex/openqodex/commit/3f26dfb21ae5e04fb247d68d19506fb763704c26) Thanks [@siddhant-mohan](https://github.com/siddhant-mohan)! - Fix duplicate observation folding when shifted into the top twelve, keep observations whose target finding is hidden below the severity threshold, let below-floor possible issues win over same-key observations, avoid synthetic key collisions on merged possible issues, tighten Express CommonJS/global mount resolution, and skip Claude session cleanup when start-up isolation checks have not passed.
+
+- [#694](https://github.com/openqodex/openqodex/pull/694) [`933dfef`](https://github.com/openqodex/openqodex/commit/933dfefba87623ff00f37a04732877ea7ea68014) Thanks [@siddhant-mohan](https://github.com/siddhant-mohan)! - Hono code graph reader now resolves parameter types written with an enclosing class or function's type parameter, nearest first, instead of dropping those routes.
+
+- [#694](https://github.com/openqodex/openqodex/pull/694) [`73525e5`](https://github.com/openqodex/openqodex/commit/73525e583fcb985e4115ace6607c890728aa336a) Thanks [@siddhant-mohan](https://github.com/siddhant-mohan)! - Stop fresh `openqodex init` from writing the machine-wide Cline rule file and from editing `.git/info/exclude`; write the Cline rule in `.clinerules/openqodex.md` and keep user-scope Cursor and Cline rules out of commits with a local `.gitignore` beside each rule. Switching to `init --project` removes that ignore rule, so the team can commit the files. A user-scope `init` leaves a team's project-scope rule as it is.
+
+- [#696](https://github.com/openqodex/openqodex/pull/696) [`bc4ac17`](https://github.com/openqodex/openqodex/commit/bc4ac1753f84f43644788df43acdef384370cd86) Thanks [@siddhant-mohan](https://github.com/siddhant-mohan)! - Java code graph no longer drops same-named overloads with unreadable return types (such as unbounded type parameters or primitive arrays) when resolving chained calls, leaving those chains unresolved while still resolving past void and primitive overloads ([#256](https://github.com/openqodex/openqodex/issues/256)).
+
+- [#696](https://github.com/openqodex/openqodex/pull/696) [`68529b6`](https://github.com/openqodex/openqodex/commit/68529b6266fb8b00179af6d4e2a07f64a37e133c) Thanks [@siddhant-mohan](https://github.com/siddhant-mohan)! - Remove old scanner versions after a newer version installs when no kept OpenQodex runtime pins them.
+
+- [#696](https://github.com/openqodex/openqodex/pull/696) [`85b4b1d`](https://github.com/openqodex/openqodex/commit/85b4b1dd172f1113abc3134797d2efc7e28c9936) Thanks [@siddhant-mohan](https://github.com/siddhant-mohan)! - Push hooks now say whether rerunning an incomplete review may help, based on the saved receipt's `retryable` flag ([#485](https://github.com/openqodex/openqodex/issues/485)).
+
+- [#694](https://github.com/openqodex/openqodex/pull/694) [`c6cb88e`](https://github.com/openqodex/openqodex/commit/c6cb88e062e9f37984f0fc132894deaed74c71a6) Thanks [@siddhant-mohan](https://github.com/siddhant-mohan)! - Express routes keep a mount prefix that another file gives with export default or a CommonJS export, and say when they cannot read it or when the file sets it only under a condition.
+
+- [#694](https://github.com/openqodex/openqodex/pull/694) [`5ed9f8a`](https://github.com/openqodex/openqodex/commit/5ed9f8a79e52f5e9793156375cc2078209b18a8b) Thanks [@siddhant-mohan](https://github.com/siddhant-mohan)! - Scale the gitleaks timeout budget with file count and report the full budget on timeout, and isolate squawk exit 101 panics per file so other SQL files keep their findings. Each failed file is named with its own reason, and after four files crash the scan stops instead of restarting the scanner for every file.
+
+- [#696](https://github.com/openqodex/openqodex/pull/696) [`6ead465`](https://github.com/openqodex/openqodex/commit/6ead465c3cb4f4b7003a9131258f1c1b63d2d1ba) Thanks [@siddhant-mohan](https://github.com/siddhant-mohan)! - Speed up Semgrep on large repositories and prevent 900s timeouts by reusing the runtime-fetched rule packs across chunks in the same scan (including halved sub-chunks after output-limit splits), excluding minified files before scanning, lowering the per-rule timeout from 30s to 10s, capping Semgrep worker jobs (-j) from hardware concurrency, and capping chunks at 1,000 files to preserve partial findings.
+
+- [#694](https://github.com/openqodex/openqodex/pull/694) [`bf9b403`](https://github.com/openqodex/openqodex/commit/bf9b403601743a948295b4d1c24f784872832b41) Thanks [@siddhant-mohan](https://github.com/siddhant-mohan)! - With reviewers side by side, `below_threshold` in the report counts every finding the severity threshold hides, once each, and a scanner result one reviewer raised below the threshold and another dismissed is listed as a disagreement ([#536](https://github.com/openqodex/openqodex/issues/536)).
+
 ## 0.32.0
 
 ### Minor Changes
