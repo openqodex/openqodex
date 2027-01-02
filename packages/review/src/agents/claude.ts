@@ -11,6 +11,7 @@ import { promisify } from "node:util";
 import type { ReviewerUsage } from "@openqodex/core";
 import { DELIVERY_ROW_BYTES, REVIEWER_TOOLS, REVIEWER_WEB_TOOLS } from "@openqodex/core";
 import { checkoutsDir } from "../checkouts.js";
+import { redactStored } from "../redact.js";
 import { fromEnv } from "./homes.js";
 import { DEPTH_ENV, SILENCE_TIMED_OUT, SILENCE_TIMEOUT_MS, START_UNCHECKED, TIMED_OUT, createSilenceWatchdog, findOnPath, killGroup, launch, onAllowlist, reviewerError, spawnGroup } from "./driver.js";
 import type { Detected, ReviewerDriver, ReviewerSession, StartOptions, Turn } from "./driver.js";
@@ -78,7 +79,7 @@ const CACHE_TTL = "CLAUDE_CODE_PROMPT_CACHE_TTL";
 // reaches the agent. Cloud provider variables pass only when the developer
 // set Claude Code to use that provider. Nothing ties it to a running Claude
 // Code session, whether or not `review` runs inside one.
-const ALWAYS = ["PATH", "HOME", "USER", "LOGNAME", "SHELL", "TMPDIR", "LANG", "TERM", "TZ", "CLAUDE_CONFIG_DIR", "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY", "https_proxy", "http_proxy", "no_proxy", "NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE", CACHE_TTL];
+const ALWAYS = ["PATH", "HOME", "USER", "LOGNAME", "SHELL", "TMPDIR", "LANG", "TERM", "TZ", "CLAUDE_CONFIG_DIR", "CLAUDE_CODE_OAUTH_TOKEN", "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY", "https_proxy", "http_proxy", "no_proxy", "NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE", CACHE_TTL];
 const ANTHROPIC = /^ANTHROPIC_(API_KEY|AUTH_TOKEN|BASE_URL|MODEL|SMALL_FAST_MODEL|CUSTOM_HEADERS|DEFAULT_[A-Z_]+_MODEL)$/;
 const PROVIDERS: [string, RegExp][] = [
   ["CLAUDE_CODE_USE_BEDROCK", /^(AWS_[A-Z_]+|ANTHROPIC_BEDROCK_BASE_URL)$/],
@@ -141,7 +142,7 @@ async function detect(repoRoot: string): Promise<Detected> {
       status = {};
     }
   }
-  if (status.loggedIn !== true) return { ok: false, missing: `Claude Code ${version} is not logged in`, fix: "run claude once and log in, then review again" };
+  if (status.loggedIn !== true) return { ok: false, missing: `Claude Code ${version} is not logged in`, fix: "run claude auth login (it prints a link you can open on another device), then review again" };
   return { ok: true, version, bin };
 }
 
@@ -240,11 +241,34 @@ export function claudeConfigDir(snapshotDir: string, env: NodeJS.ProcessEnv, pla
   return fromEnv(dir && !paths.isAbsolute(dir) ? `${snapshotDir}${paths.sep}${dir}` : dir, paths) ?? paths.join(home, ".claude");
 }
 
+// Path-bearing tool input fields read by classify() for boundary and coverage
+// checks; kept intact so a short placeholder key never alters path coverage.
+const PATH_INPUT_FIELDS = new Set(["file_path", "path", "notebook_path", "cwd", "directory", "glob"]);
+
+function redactCallNonPaths(call: ToolCall, tokenSecrets: string[]): ToolCall {
+  if (tokenSecrets.length === 0) return call;
+  if (call.input === null || typeof call.input !== "object" || Array.isArray(call.input)) {
+    return { ...call, input: redactStored(call.input, tokenSecrets) };
+  }
+  const input: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(call.input as Record<string, unknown>)) {
+    const isPath = PATH_INPUT_FIELDS.has(k) || (k === "pattern" && call.tool !== "Grep");
+    input[k] = isPath ? v : redactStored(v, tokenSecrets);
+  }
+  return { ...call, input };
+}
+
 // Without a model, Claude Code's model comes from ANTHROPIC_MODEL, which
 // reviewerEnv passes on, else from its own default.
 function start(opts: StartOptions): ReviewerSession {
   const allowed = opts.web ? [...REVIEWER_TOOLS, ...REVIEWER_WEB_TOOLS] : REVIEWER_TOOLS;
   const env = reviewerEnv();
+  const tokenSecrets = [
+    envValue(env, "CLAUDE_CODE_OAUTH_TOKEN", process.platform),
+    envValue(env, "ANTHROPIC_API_KEY", process.platform),
+    envValue(env, "ANTHROPIC_AUTH_TOKEN", process.platform),
+  ].filter((v): v is string => typeof v === "string" && v.length > 0);
+  const secrets = tokenSecrets.length > 0 ? [...(opts.secrets ?? []), ...tokenSecrets] : opts.secrets;
   const child = spawnGroup(opts.bin, claudeArgs(opts.web, opts.model ?? null, opts.effort ?? null), { cwd: opts.snapshotDir, env });
   const configDir = claudeConfigDir(opts.snapshotDir, env);
   const projects = projectNames(opts.snapshotDir);
@@ -278,7 +302,8 @@ function start(opts: StartOptions): ReviewerSession {
     watchdog.disarm();
     const done = waiting;
     waiting = null;
-    const turn: Turn = { finalText, calls, usage, sessionId, failure: why, ...(models.length > 0 ? { models } : {}), own: sessionId === null ? null : { configDir, projects, sessionId, calls: callIds } };
+    const savedCalls = tokenSecrets.length > 0 ? calls.map((call) => redactCallNonPaths(call, tokenSecrets)) : calls;
+    const turn: Turn = { finalText, calls: savedCalls, usage, sessionId, failure: why, ...(models.length > 0 ? { models } : {}), own: sessionId === null ? null : { configDir, projects, sessionId, calls: callIds } };
     calls = [];
     traceChars = 0;
     // An API error belongs to the turn it came in, never to a later one.
@@ -386,7 +411,7 @@ function start(opts: StartOptions): ReviewerSession {
       // The reason is in `result`; `subtype` can say "success" even then.
       if (e.is_error === true) {
         const said = [str(e.result), ...apiErrors, str(e.api_error_type)].filter((s) => s !== null).join(" ");
-        fail(reviewerError(said === "" ? null : said, str(e.subtype) ?? undefined, opts.secrets));
+        fail(reviewerError(said === "" ? null : said, str(e.subtype) ?? undefined, secrets));
       }
       else if (Buffer.byteLength(answer, "utf8") > MAX_ANSWER_BYTES) fail(`the reviewer stopped: its answer over ${MAX_ANSWER_BYTES / 1024 / 1024} MB`);
       else if (!checked) fail(UNCHECKED_START);

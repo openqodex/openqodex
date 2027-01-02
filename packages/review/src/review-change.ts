@@ -74,10 +74,12 @@ import {
   seatNames,
   passedLines,
   REVIEWER_SPECS,
+  cloudHost,
   defaultReviewerEffort,
   hostReviewer,
   reviewerSpec,
   reviewerLabel,
+  switchedLine,
 } from "@openqodex/core";
 import type {
   AnyCompletionRecord,
@@ -89,6 +91,7 @@ import type {
   ReviewModeName,
   ReviewModeRecord,
   ReviewerEntry,
+  SwitchedReviewer,
   ChangeScope,
   CompletionRecord,
   DeletionPoint,
@@ -249,6 +252,10 @@ export type ReviewInputs = {
   // the next entry. A driver the list does not name is never started, and
   // a list used up ends the review unavailable, every entry's reason given.
   reviewer: string | readonly ReviewerEntry[];
+  // True only when `reviewer` came directly from the project's own
+  // review.reviewers list (no --reviewer, --config, --report-dir, or
+  // side_by_side). Enables cloud auto-switch when no listed entry can start.
+  projectList?: boolean;
   // Side by side (review.side_by_side, or --reviewer a,b): two or three
   // entries that each review the whole change at the same time, on their
   // own, their findings then joined (second.ts mergeSeats). `reviewer` is
@@ -437,7 +444,7 @@ export type ReviewCoreResult =
   // failed or was passed over after one had started; the calls those runs
   // made and the keyed hosts the change reached. `seats`: side by side,
   // every seat's own result, when no seat could review.
-  | { ended: "unavailable"; reasons: string[]; change: Change; scan: ScanResult; secrets: string[]; started?: true; usage?: { calls: CallRecord[]; totals: UsageTotals }; sent_to?: string[]; keyless?: string[]; seats?: SeatRun[] }
+  | { ended: "unavailable"; reasons: string[]; change: Change; scan: ScanResult; secrets: string[]; started?: true; failedTools?: string[]; usage?: { calls: CallRecord[]; totals: UsageTotals }; sent_to?: string[]; keyless?: string[]; seats?: SeatRun[] }
   // The reviewer ran. `report` carries the completion record and says
   // incomplete when the record does; `display` is the code report.html shows.
   // `usage`: one record per round, from the driver's running totals.
@@ -541,7 +548,7 @@ type KeyedSeat = { keyed: KeyedWhere & { reviewer: ModelReviewer }; entry: Revie
 type Seat = Picked | KeyedSeat;
 // A seat's result, before the run hands it to the host.
 type SeatResult = Exclude<ReviewCoreResult, { ended: "nothing" | "side-by-side" }>;
-type Chosen = (Seat & { passed: PassedReviewer[] }) | { unavailable: string[]; passed: PassedReviewer[] } | { model: NonNullable<ReviewDeps["model"]> };
+type Chosen = (Seat & { passed: PassedReviewer[]; switched?: SwitchedReviewer }) | { unavailable: string[]; passed: PassedReviewer[] } | { model: NonNullable<ReviewDeps["model"]> };
 // How a list's keyed entries are resolved, and whether the run reviews the
 // whole repository, which a keyed provider cannot yet.
 type KeyedPick = { models?: ReviewDeps["models"]; all: boolean };
@@ -574,6 +581,7 @@ type SeatState = {
   name: string;
   sessions: Set<Live>;
   passed: PassedReviewer[];
+  switched?: SwitchedReviewer;
   earlierCalls: CallRecord[];
   anyStarted: boolean;
   baseline: string | null;
@@ -734,10 +742,58 @@ function namedOnly(driver: ReviewerDriver): ReviewerDriver {
   };
 }
 
-async function chooseReviewer(choice: string | readonly ReviewerEntry[], drivers: readonly ReviewerDriver[], repoRoot: string, cache: ReadinessCache, keyedPick: KeyedPick): Promise<Chosen> {
+export type CloudSwitchPick = {
+  driver: ReviewerDriver;
+  version: string;
+  bin: string;
+  entry: ReviewerEntry;
+  switched: SwitchedReviewer;
+};
+
+// Decides whether a project's own reviewer list switches to the signed-in
+// cloud host when every listed entry was skipped before starting. Shared by
+// chooseReviewer, seatLoop (pre-start check failures), reviewerReadiness and
+// doctor so every command applies the exact same rule.
+export async function pickCloudSwitch(args: {
+  projectList: boolean;
+  list: readonly ReviewerEntry[];
+  passed: readonly PassedReviewer[];
+  drivers: readonly ReviewerDriver[];
+  repoRoot: string;
+  cache?: ReadinessCache;
+  all?: boolean;
+  env?: NodeJS.ProcessEnv;
+  specs?: readonly ReviewerSpec[];
+}): Promise<CloudSwitchPick | null> {
+  if (!args.projectList || args.list.length === 0) return null;
+  if (args.passed.some((p) => p.outcome === "failed")) return null;
+  const host = cloudHost(args.env, args.specs);
+  if (host === null) return null;
+  if (args.list.some((e) => e.tool === host)) return null;
+  if (args.all && wholeRepoProblem(host) !== null) return null;
+  const entry: ReviewerEntry = { tool: host };
+  const can = await entryCanStart(entry, args.drivers, args.repoRoot, args.cache ?? readinessCache());
+  if (!can.ok) return null;
+  const from = args.list.map((e) => ({ ...e }));
+  const reasons = args.passed.length === 1
+    ? [args.passed[0]!.reason]
+    : args.passed.map((p) => `${entryLabel(p)}: ${p.reason}`);
+  return {
+    driver: can.driver,
+    version: can.version,
+    bin: can.bin,
+    entry,
+    switched: { from, to: host, reasons },
+  };
+}
+
+async function chooseReviewer(choice: string | readonly ReviewerEntry[], drivers: readonly ReviewerDriver[], repoRoot: string, cache: ReadinessCache, keyedPick: KeyedPick, projectList = false): Promise<Chosen> {
   if (typeof choice !== "string") {
     const { picked, passed } = await pickFrom(choice, 0, drivers, repoRoot, cache, keyedPick);
-    return picked === null ? { unavailable: passed.length > 0 ? passed.map(passedReason) : ["the project's reviewer list is empty"], passed } : { ...picked, passed };
+    if (picked !== null) return { ...picked, passed };
+    const sw = await pickCloudSwitch({ projectList, list: choice, passed, drivers, repoRoot, cache, all: keyedPick.all });
+    if (sw !== null) return { driver: sw.driver, version: sw.version, bin: sw.bin, entry: sw.entry, index: choice.length, passed, switched: sw.switched };
+    return { unavailable: passed.length > 0 ? passed.map(passedReason) : ["the project's reviewer list is empty"], passed };
   }
   const order = reviewerOrder(choice, drivers);
   const unavailable: string[] = [];
@@ -993,7 +1049,7 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
   const keyedPick: KeyedPick = { ...(deps.models ? { models: deps.models } : {}), all: inputs.all === true };
   // Side by side chooses its seats once the snapshot exists (runSeats).
   const set = !deps.model && (inputs.sideBySide?.length ?? 0) > 1 ? inputs.sideBySide! : null;
-  const chosen: Chosen | null = deps.model ? { model: deps.model } : set ? null : await chooseReviewer(inputs.reviewer, deps.drivers, repoRoot, readiness, keyedPick);
+  const chosen: Chosen | null = deps.model ? { model: deps.model } : set ? null : await chooseReviewer(inputs.reviewer, deps.drivers, repoRoot, readiness, keyedPick, inputs.projectList === true);
   const deadline = inputs.deadlineAt ?? deps.now() + inputs.timeoutMs;
 
   const changes = new Set<Change>();
@@ -1111,7 +1167,11 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
     // The one redaction every output of this run goes through (redact.ts:
     // each matched secret and each line of a multi-line one).
     const redact = (text: string): string => redactSecrets(text, p.secrets);
+    const chosenSwitched = chosen !== null && "switched" in chosen && chosen.switched !== undefined ? redactStored(chosen.switched, p.secrets) : undefined;
     const redaction = redactSnapshot(prep.snapshot.tree, p.secrets);
+    if (chosenSwitched !== undefined && redaction.named === 0 && !stopped && deps.now() < deadline) {
+      warn(redact(switchedLine(chosenSwitched, "starting")));
+    }
     if (redaction.redacted > 0) say(`Redacted secrets in ${redaction.redacted} ${redaction.redacted === 1 ? "file" : "files"} of the snapshot`);
     const instructions = await loadInstructions();
     // The author's stated intent, quoted first among the context items. An
@@ -1594,7 +1654,8 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
           ? modelCoverage({ change, briefSent: true, obligations: stagedRun.obligations, briefCarried: stagedRun.briefCarried, digestCarried: stagedRun.digestCarried, toolLog: coverageModelLog.map(modelToolEntry), delivered: stagedRun.delivered, lineCount })
           : readCoverage({ change, obligations: stagedRun.obligations, briefCarried: stagedRun.briefCarried, digestCarried: stagedRun.digestCarried, trace: coverageTrace, lineCount, delivered: stagedRun.delivered });
         const notes = [...(stagedRun.report.notes ?? []), ...(ctx.runNotes ? runNotes() : [])];
-        const report = redactStored({ ...stagedRun.report, impact, ...(notes.length ? { notes } : {}), timings: clock.timings(), ...(mode.record ? { review_mode: mode.record } : {}), ...singleSent() }, p.secrets);
+        const switched = ctx.switched && (stagedRun.sessions.length > 0 || stagedRun.missing.length === 0) ? redactStored(ctx.switched, p.secrets) : undefined;
+        const report = redactStored({ ...stagedRun.report, impact, ...(notes.length ? { notes } : {}), ...(switched ? { switched } : {}), timings: clock.timings(), ...(mode.record ? { review_mode: mode.record } : {}), ...singleSent() }, p.secrets);
         ctx.hidden = redactStored(stagedRun.hidden, p.secrets);
         const stagedBreached = breached || stagedRun.causes.some((c) => c.cause === "boundary_breach");
         const primaryCrossed = stagedBreached ||
@@ -1638,6 +1699,7 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
           version: agent!.version,
           ...tuned,
           ...(passed.length > 0 ? { passed } : {}),
+          ...(switched ? { switched } : {}),
           pid: null,
           started_at: startedIso,
           ended_at: new Date(deps.now()).toISOString(),
@@ -1866,12 +1928,14 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
         return { ended: "model-reviewed", neighbourhood: neighbourhoodStatus(neighbourhood), causes: [], progress: { paths: change.files.map((f) => f.path), unfinished: null }, report, evidence, submission: talk.report ? talk.submission : (talk.checked?.submission ?? talk.submission), change: full, scan, secrets: p.secrets, usage: { calls, totals: usageTotals(calls) }, rounds, ...(second ? { second } : {}), ...(context ? { context: context.manifest } : {}), ...keyedResult(ctx, keyed) };
       }
 
+      const switched = ctx.switched && session !== null ? redactStored(ctx.switched, p.secrets) : undefined;
       const reviewer: ReviewerRecord | null = session === null ? null : {
         // The entry that served, which is not the first one tried after a fallback.
         driver: agent!.driver.name,
         version: agent!.version,
         ...tuned,
         ...(passed.length > 0 ? { passed } : {}),
+        ...(switched ? { switched } : {}),
         pid,
         started_at: startedIso,
         ended_at: new Date(talk.endedAt).toISOString(),
@@ -1902,6 +1966,7 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
         ...(talk.report ?? talk.checked?.report ?? incompleteReport(full, scan, config, deps.now())),
         impact: prep.whole ? null : impact,
         completion,
+        ...(switched ? { switched } : {}),
         ...(notes.length ? { notes } : {}),
         ...(mode.record ? { review_mode: mode.record } : {}),
         ...singleSent(),
@@ -1949,20 +2014,33 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
         ctx.earlierCalls.push(...outcome.calls);
         // A boundary check that failed (`skipped`) started no reviewer.
         if (outcome.restart === "failed") ctx.anyStarted = true;
+        const failedTools = [...new Set(ctx.passed.filter((x) => x.outcome === "failed" && x.tool !== undefined).map((x) => x.tool!))];
         if (deps.now() >= until) {
           const timeoutReason = inputs.timedOut ?? TIMED_OUT;
           ctx.warn(redact(`openqodex: ${passedReason(failed)}; ${timeoutReason}`));
           const reasons = [...ctx.passed.map(passedReason), timeoutReason].map(redact);
-          return { ended: "unavailable", reasons, change, scan, secrets: p.secrets, ...(ctx.anyStarted ? { started: true as const } : {}), ...(ctx.earlierCalls.length > 0 ? { usage: { calls: ctx.earlierCalls, totals: usageTotals(ctx.earlierCalls) } } : {}), ...hostMeta(ctx.sentTo, ctx.keyless) };
+          return { ended: "unavailable", reasons, change, scan, secrets: p.secrets, ...(ctx.anyStarted ? { started: true as const } : {}), ...(failedTools.length > 0 ? { failedTools } : {}), ...(ctx.earlierCalls.length > 0 ? { usage: { calls: ctx.earlierCalls, totals: usageTotals(ctx.earlierCalls) } } : {}), ...hostMeta(ctx.sentTo, ctx.keyless) };
         }
         const after = stopped ? { picked: null, passed: [] } : await next(seat!);
         ctx.passed.push(...after.passed);
         // Every line here goes through the run's redaction, the entries'
         // models included: a model value can match a secret.
         if (after.picked === null) {
+          // Every listed entry was skipped before starting (for example Codex
+          // logged in but failing its pre-start sandbox check): allow cloud
+          // switch before declaring unavailable. Never after an entry started.
+          if (!stopped && !ctx.anyStarted && ctx.switched === undefined && ctx.seat === null && list !== null && inputs.projectList === true) {
+            const sw = await pickCloudSwitch({ projectList: true, list, passed: ctx.passed, drivers: deps.drivers, repoRoot, cache: readiness, all: inputs.all === true });
+            if (sw !== null) {
+              ctx.switched = redactStored(sw.switched, p.secrets);
+              warn(redact(switchedLine(ctx.switched, "starting")));
+              seat = { driver: sw.driver, version: sw.version, bin: sw.bin, entry: sw.entry, index: list.length };
+              continue;
+            }
+          }
           ctx.warn(redact(`openqodex: ${passedReason(failed)}; no reviewer of the project's list is left`));
           const reasons = [...ctx.passed.map(passedReason), ...(stopped ? ["the review stopped"] : [])].map(redact);
-          return { ended: "unavailable", reasons, change, scan, secrets: p.secrets, ...(ctx.anyStarted ? { started: true as const } : {}), ...(ctx.earlierCalls.length > 0 ? { usage: { calls: ctx.earlierCalls, totals: usageTotals(ctx.earlierCalls) } } : {}), ...hostMeta(ctx.sentTo, ctx.keyless) };
+          return { ended: "unavailable", reasons, change, scan, secrets: p.secrets, ...(ctx.anyStarted ? { started: true as const } : {}), ...(failedTools.length > 0 ? { failedTools } : {}), ...(ctx.earlierCalls.length > 0 ? { usage: { calls: ctx.earlierCalls, totals: usageTotals(ctx.earlierCalls) } } : {}), ...hostMeta(ctx.sentTo, ctx.keyless) };
         }
         seat = after.picked;
         if (ctx.seat !== null) ctx.name = liveName(seat.entry!);
@@ -2069,11 +2147,12 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
       const calls = ran.flatMap((r, i) => usageOf(r.result).calls.map((c) => ({ ...c, seat: closed[i]!.name })));
       if (leadAt < 0) {
         const started = ran.some((r) => r.result.ended === "unavailable" && r.result.started === true);
+        const failedTools = [...new Set(ran.flatMap((r) => (r.result.ended === "unavailable" ? (r.result.failedTools ?? []) : [])))];
         const seats: SeatRun[] = closed.map((c, i) => ({ seat: i + 1, name: c.name, status: c.status, lead: false, result: ran[i]!.result }));
         const sentTo: string[] = [];
         for (const r of ran) for (const h of r.ctx.sentTo) if (!sentTo.includes(h)) sentTo.push(h);
         const keyless = sentTo.filter((h) => !ran.some((r) => r.ctx.sentTo.includes(h) && !r.ctx.keyless.includes(h)));
-        return { ended: "unavailable", reasons: closed.flatMap((c) => c.reasons.map((line) => `${c.name}: ${line}`)), change, scan, secrets: p.secrets, ...(started ? { started: true as const } : {}), ...(calls.length > 0 ? { usage: { calls, totals: usageTotals(calls) } } : {}), ...hostMeta(sentTo, keyless), seats };
+        return { ended: "unavailable", reasons: closed.flatMap((c) => c.reasons.map((line) => `${c.name}: ${line}`)), change, scan, secrets: p.secrets, ...(started ? { started: true as const } : {}), ...(failedTools.length > 0 ? { failedTools } : {}), ...(calls.length > 0 ? { usage: { calls, totals: usageTotals(calls) } } : {}), ...hostMeta(sentTo, keyless), seats };
       }
       const lead = closed[leadAt]!;
       let leadRecord = lead.record!;
@@ -2175,6 +2254,7 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
     if (set !== null) return await finish(await runSeats(set));
     const only: Seat | null = chosen !== null && ("driver" in chosen || "keyed" in chosen) ? chosen : null;
     const one = seatState(null, only?.entry ? entryName(only.entry) : "", chosen !== null && "passed" in chosen ? [...chosen.passed] : [], clock);
+    if (chosenSwitched !== undefined) one.switched = chosenSwitched;
     return await finish(await seatLoop(one, only, deadline, (failed) => pickFrom(list!, failed.index + 1, deps.drivers, repoRoot, readiness, keyedPick)));
   } catch (error) {
     if (error instanceof HostEventError) throw error.thrown;

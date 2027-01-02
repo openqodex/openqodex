@@ -14,15 +14,16 @@ import { promisify } from "node:util";
 import { statSync } from "node:fs";
 import { userInfo } from "node:os";
 import { join, relative, resolve } from "node:path";
-import { OpenQodexError, REVIEWER_SPECS, autoOrderText, canonicalJson, entryLabel, findRepoRoot, highEffortNote, loadConfig, telemetryValue } from "@openqodex/core";
+import { OpenQodexError, REVIEWER_SPECS, autoOrderText, canonicalJson, entryLabel, findRepoRoot, highEffortNote, loadConfig, switchedLine, telemetryValue } from "@openqodex/core";
 import type { ToolStatus } from "@openqodex/core";
 import { checkScanners, choiceLine, downloadsFor, installTools, openqodexHome, repoInventory, selectScanners, toolchainHash, toolsDir, toolStatuses, trustState } from "@openqodex/scanners";
 import type { PreinstallResult, ScannerChoice } from "@openqodex/scanners";
 import { EXIT_OK, EXIT_TOOL_FAILED } from "../exit-codes.js";
 import { parseFlags } from "../flags.js";
 import { progress } from "../pipeline.js";
+import { pickCloudSwitch } from "@openqodex/review";
 import type { ReviewerDriver } from "@openqodex/review";
-import type { Config, ReviewerEntry } from "@openqodex/core";
+import type { Config, PassedReviewer, ReviewerEntry, SwitchedReviewer } from "@openqodex/core";
 import { listReadiness } from "../reviewers/list.js";
 import { SWITCHED, allowedReviewers, machineDrivers } from "../reviewers/allowed.js";
 import { personalWebOff, projectFile, retiredReviewerWarning } from "../reviewers/settings.js";
@@ -76,7 +77,7 @@ type Report = {
 
 export type Setting = { key: string; value: string; source: string };
 type ReviewerRow = ReviewerEntry & { ready: boolean; line: string };
-type Reviewers = { web: "on" | "off"; entries: ReviewerRow[] | null; side_by_side?: ReviewerRow[] | null };
+type Reviewers = { web: "on" | "off"; entries: ReviewerRow[] | null; side_by_side?: ReviewerRow[] | null; switched?: SwitchedReviewer };
 
 // The Reviewers block of doctor's text. With review.side_by_side: each
 // seat, the seats that share one login, and the list that stands in for a
@@ -104,6 +105,7 @@ export function reviewerLines(r: Reviewers, configFile?: string | null): string[
   else {
     lines.push("", "Reviewers  the project's list, tried top to bottom");
     r.entries.forEach((e, i) => lines.push(`  ${i + 1}. ${entryLabel(e)}: ${e.line}`));
+    if (r.switched !== undefined) lines.push(`  ${switchedLine(r.switched, "ready")}`);
   }
   lines.push(`  reviewer_web: ${r.web}`);
   const high = highEffortNote([...(r.side_by_side ?? []), ...(r.entries ?? [])], configFile);
@@ -113,7 +115,7 @@ export function reviewerLines(r: Reviewers, configFile?: string | null): string[
 
 // The project's reviewer list and side by side set, each entry and whether
 // it can start on this machine, and the web tools.
-export async function reviewerRows(config: Pick<Config, "reviewers" | "sideBySide" | "reviewerWeb">, drivers: readonly ReviewerDriver[], repo: string): Promise<Reviewers> {
+export async function reviewerRows(config: Pick<Config, "reviewers" | "sideBySide" | "reviewerWeb">, drivers: readonly ReviewerDriver[], repo: string, projectList = true): Promise<Reviewers> {
   const listed = config.reviewers;
   const set = config.sideBySide;
   const seats = set?.length ?? 0;
@@ -125,7 +127,18 @@ export async function reviewerRows(config: Pick<Config, "reviewers" | "sideBySid
   // The review never hands a seat's own entry to another seat (runSeats).
   const taken = new Set((set ?? []).map((e) => canonicalJson(e)));
   const standIn = (row: (typeof all)[number]): ReviewerRow => (taken.has(canonicalJson(row.entry)) ? { ...row.entry, ready: false, line: "never takes over: a seat already reviews with it" } : shown(row));
-  return { web: config.reviewerWeb === false || personalWebOff(openqodexHome()) ? "off" : "on", entries: listed === undefined ? null : all.slice(seats).map(standIn), ...(set === undefined ? {} : { side_by_side: all.slice(0, seats).map(shown) }) };
+  let switched: SwitchedReviewer | undefined;
+  if (projectList && set === undefined && listed !== undefined && listed.length > 0 && all.every((row) => row.version === null)) {
+    const passed: PassedReviewer[] = all.map((row) => ({ ...row.entry, outcome: "skipped" as const, reason: row.reason ?? row.line }));
+    const sw = await pickCloudSwitch({ projectList: true, list: listed, passed, drivers, repoRoot: repo });
+    if (sw !== null) switched = sw.switched;
+  }
+  return {
+    web: config.reviewerWeb === false || personalWebOff(openqodexHome()) ? "off" : "on",
+    entries: listed === undefined ? null : all.slice(seats).map(standIn),
+    ...(set === undefined ? {} : { side_by_side: all.slice(0, seats).map(shown) }),
+    ...(switched === undefined ? {} : { switched }),
+  };
 }
 
 // Each key of the user config with the value in force and where it comes
@@ -327,7 +340,7 @@ export async function run(args: string[]): Promise<number> {
       choices = selectScanners({ repoDir: repo, paths: await repoInventory(repo, loaded.config), config: loaded.config });
       const n = loaded.config.custom.length;
       configLine = loaded.path === null ? "no config, defaults in use" : `ok, ${n} custom scanner${n === 1 ? "" : "s"}`;
-      reviewers = await reviewerRows(loaded.config, machineDrivers(), repo);
+      reviewers = await reviewerRows(loaded.config, machineDrivers(), repo, global.config === undefined);
       if (loaded.warnings.length > 0) configLine += ` (${loaded.warnings.join("; ")})`;
       for (const row of n > 0 ? trustState(repo, loaded.config) : []) {
         const trust =

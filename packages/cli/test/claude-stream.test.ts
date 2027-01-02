@@ -67,7 +67,10 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, symlinkSy
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
-import { cannotServe, claudeDriver, classify } from "@openqodex/review";
+import { cannotServe, claudeDriver, classify, codexEnv, reviewerEnv } from "@openqodex/review";
+import { agyEnv } from "../../review/src/agents/antigravity.js";
+import { scannerEnv } from "../../scanners/src/exec.js";
+import { smallEnv } from "../../scanners/src/toolchain/fetch.js";
 import { removeTempDirs, tempDir } from "../../../tests/temp-dirs.mjs";
 
 afterAll(removeTempDirs);
@@ -643,5 +646,91 @@ describe("the output Claude Code 2.1.323 and later save under a folder id of the
     expect(existsSync(running)).toBe(true);
     await second.close();
     expect(existsSync(project)).toBe(false);
+  });
+});
+
+describe("CLAUDE_CODE_OAUTH_TOKEN allowlist and error/trace redaction (T4, C1)", () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it("passes CLAUDE_CODE_OAUTH_TOKEN only to reviewerEnv, never to codexEnv, agyEnv, scannerEnv or smallEnv", () => {
+    const fakeToken = "sk-ant-oat01-fake-cloud-oauth-token-123456";
+    const env = { PATH: "/usr/bin:/bin", HOME: "/tmp/home", CLAUDE_CODE_OAUTH_TOKEN: fakeToken };
+    expect(reviewerEnv(env).CLAUDE_CODE_OAUTH_TOKEN).toBe(fakeToken);
+    expect(codexEnv(env).CLAUDE_CODE_OAUTH_TOKEN).toBeUndefined();
+    expect(agyEnv("/usr/bin/agy", null, env).CLAUDE_CODE_OAUTH_TOKEN).toBeUndefined();
+    vi.stubEnv("CLAUDE_CODE_OAUTH_TOKEN", fakeToken);
+    expect(scannerEnv().CLAUDE_CODE_OAUTH_TOKEN).toBeUndefined();
+    expect(smallEnv().CLAUDE_CODE_OAUTH_TOKEN).toBeUndefined();
+  });
+
+  it("redacts CLAUDE_CODE_OAUTH_TOKEN, ANTHROPIC_API_KEY and ANTHROPIC_AUTH_TOKEN from saved errors and non-path call fields without breaking path coverage (item 5)", async () => {
+    const fakeOauth = "sk-ant-oat01-fake-oauth-leak-987654";
+    const fakeApiKey = "src";
+    const fakeAuth = "sk-ant-auth-fake-token-987654";
+    vi.stubEnv("CLAUDE_CODE_OAUTH_TOKEN", fakeOauth);
+    vi.stubEnv("ANTHROPIC_API_KEY", fakeApiKey);
+    vi.stubEnv("ANTHROPIC_AUTH_TOKEN", fakeAuth);
+
+    const errEvents = [
+      JSON.stringify({ type: "system", subtype: "init", session_id: "s-redact", tools: ["Read", "Grep", "Glob"], mcp_servers: [] }),
+      JSON.stringify({
+        type: "assistant",
+        message: {
+          content: [
+            { type: "tool_use", id: "toolu_1", name: "Read", input: { file_path: "src/app.ts" } },
+            { type: "tool_use", id: "toolu_2", name: "Grep", input: { pattern: `${fakeOauth} ${fakeAuth}`, path: "src/app.ts" } },
+          ],
+        },
+      }),
+      JSON.stringify({
+        type: "user",
+        message: { content: [{ type: "tool_result", tool_use_id: "toolu_1", is_error: false, content: "ok" }] },
+        tool_use_result: { file: { filePath: "src/app.ts", startLine: 1, numLines: 3, content: "a\nb\nc\n" } },
+      }),
+      JSON.stringify({
+        type: "result",
+        subtype: "error",
+        is_error: true,
+        num_turns: 1,
+        result: `Auth error with ${fakeOauth} and ${fakeAuth}`,
+      }),
+      "",
+    ].join("\n");
+
+    const { turn, snapshotDir } = await runOnce(standIn(JSON.stringify(errEvents)));
+    mkdirSync(join(snapshotDir, "src"), { recursive: true });
+    writeFileSync(join(snapshotDir, "src", "app.ts"), "a\nb\nc\n");
+    expect(turn.failure).toBeTruthy();
+    expect(turn.failure).not.toContain(fakeOauth);
+    expect(turn.failure).not.toContain(fakeAuth);
+    expect(turn.failure).toContain("[redacted]");
+
+    // Short placeholder ANTHROPIC_API_KEY ("src") must not corrupt path classification/coverage.
+    const readEntry = classify(snapshotDir, turn.calls[0]!, turn.own);
+    expect(readEntry).toMatchObject({ tool: "Read", path: "src/app.ts", inside: true, range: [1, 3], ok: true });
+
+    // Non-path strings (Grep.pattern, WebFetch.url, WebFetch.prompt) are redacted.
+    const serializedCalls = JSON.stringify(turn.calls);
+    expect(serializedCalls).not.toContain(fakeOauth);
+    expect(serializedCalls).not.toContain(fakeAuth);
+  });
+
+  it("redacts and caps subtype fallback on is_error when result is empty", async () => {
+    const fakeOauth = "sk-ant-oat01-fake-subtype-leak-987654";
+    vi.stubEnv("CLAUDE_CODE_OAUTH_TOKEN", fakeOauth);
+    const longSubtype = `error_with_${fakeOauth}_${"x".repeat(250)}`;
+    const errEvents = [
+      JSON.stringify({ type: "system", subtype: "init", session_id: "s-subtype", tools: ["Read", "Grep", "Glob"], mcp_servers: [] }),
+      JSON.stringify({ type: "result", subtype: longSubtype, is_error: true, num_turns: 1, result: "" }),
+      "",
+    ].join("\n");
+    const { turn } = await runOnce(standIn(JSON.stringify(errEvents)));
+    expect(turn.failure).toBeTruthy();
+    expect(turn.failure).not.toContain(fakeOauth);
+    expect(turn.failure).toContain("[redacted]");
+    const detail = /\((.*)\)$/.exec(turn.failure!)?.[1] ?? "";
+    expect(detail.length).toBeLessThanOrEqual(200);
   });
 });

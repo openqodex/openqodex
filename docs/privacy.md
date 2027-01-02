@@ -12,6 +12,8 @@ By default, the review runs in a reviewer process OpenQodex starts on your machi
 
 A project's list can also name a keyed provider, which reviews only when you set it up in `~/.openqodex/config.yaml`. The change and what the model reads then go to the address in your own file, with the key in the variable that file names. Before the first request, the review prints that address. Secrets the scanners found are removed first. What the provider keeps is that provider's policy.
 
+In a Claude Code cloud session, a reviewer on the project's list may be missing. When none of them can start, a separate Claude Code process reviews the change instead. The brief and what it reads then go to the model service of that session's Claude login. The report names the switch. `config` says when this happens.
+
 On macOS, a list entry or `--reviewer antigravity` can make Antigravity (`agy` 1.5.22 or newer) the reviewer. It then sends the brief and what it reads to the model service of your Antigravity login. `security` says how it is kept apart.
 
 With `review.side_by_side`, or a comma list in `--reviewer`, two or three reviewers each get the brief and what they read. One review then sends code to the model service of each of them.

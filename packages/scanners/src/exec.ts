@@ -6,6 +6,7 @@ import { execFile } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { caEnv } from "@openqodex/core";
 
 // Variables a scanner may see from the developer's environment. Everything
 // else (tokens, cloud credentials, tool settings) stays out of the process.
@@ -23,14 +24,15 @@ const PASSED_VARIABLES = new Set([
 ]);
 
 // The small environment every scanner process gets: PATH, HOME, TMPDIR, LANG,
-// LC_*, proxy variables, plus `extra`. Never the whole process.env.
+// LC_*, proxy variables, trusted certificate authority files (caEnv), plus
+// `extra`. Never the whole process.env.
 export function scannerEnv(extra?: Record<string, string>): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {};
   for (const [key, value] of Object.entries(process.env)) {
     if (value === undefined) continue;
     if (PASSED_VARIABLES.has(key) || key.startsWith("LC_")) env[key] = value;
   }
-  return { ...env, ...extra };
+  return { ...env, ...caEnv(), ...extra };
 }
 
 // True when the run must make no network request (`--offline` sets it).

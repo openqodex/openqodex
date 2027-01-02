@@ -333,7 +333,11 @@ How `review` tries the list:
 2. The first entry left reviews. When its reviewer hits a usage, rate or plan limit, or says its model does not exist, is not allowed for this login or is overloaded, `review` stops every reviewer session, drops their answers and starts the whole review again on the next entry. The next entry gets a fresh conversation within the run's remaining time budget. A timeout or a crash does not move to the next entry: it ends the run as before, since the next entry would most likely fail the same way. An overload Codex retries and recovers from within the same turn is not a failure. An entry that read or used anything outside the review copy, or during which the copy changed, is never dropped this way: the review ends incomplete and says why, as any review does.
 3. When no entry is left, the review is unavailable, and `review` names every entry and why. When an entry had started, `reviewer.json` in the run's folder says a reviewer started, and `usage.json` keeps the calls those runs made.
 
-`review` never starts a reviewer the list does not name. The report's reviewer line names the entry that reviewed, and each entry tried before it, with why.
+On your own machine, `review` never starts a reviewer the list does not name. When no listed entry can start, `review` exits 2. If the agent you run it from could review, `review` also prints a one-time `--reviewer` command for it. That run does not count for the push check.
+
+A Claude Code cloud session is the one exception. Claude Code sets `CLAUDE_CODE_REMOTE=true` there. When no listed entry can start, a separate Claude Code process reviews the change instead. The first line after the verdict names the assigned reviewer, says it was unavailable, and gives the reason. The review counts for the push check, and the push hook names the switch. `review` does not switch after a listed entry has started. It does not switch with `--reviewer`, `--config`, `--report-dir` or `review.side_by_side`.
+
+The report's reviewer line names the entry that reviewed, and each entry tried before it, with why.
 
 With no list, or `reviewers: []`, `review` picks the agent you run it from, then Claude Code, then Codex, as before lists existed.
 

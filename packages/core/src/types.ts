@@ -693,6 +693,14 @@ export function passedLines(passed: readonly PassedReviewer[] | undefined): stri
   return (passed ?? []).map((p) => `${entryLabel(p)} ${p.outcome}: ${p.reason}`);
 }
 
+// Recorded when a cloud session switched from the project's unavailable
+// reviewer list to the agent already signed in. Built by code, never the model.
+export type SwitchedReviewer = {
+  from: ReviewerEntry[];
+  to: string;
+  reasons: string[];
+};
+
 export type ReviewerRecord = {
   driver: string;
   version: string;
@@ -702,6 +710,8 @@ export type ReviewerRecord = {
   effort?: string;
   // The entries of the project's list tried before this one, in order.
   passed?: PassedReviewer[];
+  // Set when a cloud session switched from the project's list to this reviewer.
+  switched?: SwitchedReviewer;
   pid: number | null;
   started_at: string;
   ended_at: string;
@@ -1148,6 +1158,10 @@ export type Report = {
   // A legacy review only: the line naming the coding agent as the
   // reviewer (SAME_AGENT_REVIEW). Every renderer prints it.
   reviewed_by?: string;
+  // Set when a cloud session switched from the project's unavailable reviewer
+  // list to the agent already signed in. Every renderer prints the flag from
+  // this field directly.
+  switched?: SwitchedReviewer;
   // A model review only: the candidates a second reviewer that completed
   // dropped, as `dropped` holds the primary's; and what the review could
   // not hold or a second reviewer's failure, one plain line each.

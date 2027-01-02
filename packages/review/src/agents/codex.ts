@@ -150,7 +150,7 @@ async function detect(repoRoot: string, env: NodeJS.ProcessEnv = process.env, pl
     return { ok: false, missing: "Codex cannot start a second Codex inside its own sandbox", fix: "review with the agent you are in (below), or run openqodex review outside the sandbox" };
   }
   const bin = findOnPath("codex", [repoRoot, checkoutsDir()], env.PATH ?? "");
-  if (bin === null) return { ok: false, missing: "Codex (codex) is not on PATH", fix: "install Codex and log in, then review again" };
+  if (bin === null) return { ok: false, missing: "Codex (codex) is not on PATH", fix: "install Codex and log in (codex login --device-auth needs no browser on this machine), then review again" };
   const childEnv = codexEnv(env);
   let version: string | null;
   try {
@@ -166,7 +166,7 @@ async function detect(repoRoot: string, env: NodeJS.ProcessEnv = process.env, pl
   try {
     await execFileAsync(...launch(bin, ["login", "status"]), { env: childEnv, timeout: DETECT_TIMEOUT_MS });
   } catch {
-    return { ok: false, missing: `Codex ${version} is not logged in`, fix: "run codex login, then review again" };
+    return { ok: false, missing: `Codex ${version} is not logged in`, fix: "run codex login, or codex login --device-auth where no browser can open, then review again" };
   }
   return { ok: true, version, bin };
 }

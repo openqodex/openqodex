@@ -113,10 +113,11 @@ const OVERLOADED = /overloaded/i;
 // limit, when it resets, also when the reset is on a later line. The
 // scanners' `secrets` are removed first, while the message is whole; then
 // it is put on one line and cut at 200 characters. `fallback` stands in
-// when the reviewer sent no message.
+// when the reviewer sent no message, redacted and cut the same way.
 export function reviewerError(message: string | null, fallback = "unknown", secrets: string[] = []): string {
   const whole = message === null ? "" : redactSecrets(message, secrets).replace(/\s+/g, " ").trim();
-  const said = whole.slice(0, 200) || fallback;
+  const safeFallback = redactSecrets(fallback, secrets).replace(/\s+/g, " ").trim().slice(0, 200) || "unknown";
+  const said = whole.slice(0, 200) || safeFallback;
   const kind = servingKind(whole);
   return kind !== null ? servingFailure(kind, said)! : `the reviewer stopped with an error (${said})`;
 }

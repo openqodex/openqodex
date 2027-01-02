@@ -18,7 +18,14 @@ OpenQodex reviews a change in one command. It takes a frozen copy of the change,
 
 OpenQodex runs its own reviewer for every review, with no memory of this session. You do not start a subagent for it and you do not review the change yourself: run the command and show what it prints.
 
-If `review` says "Full review unavailable" and prints a way to review with the agent you are in, follow it: run the command it names and do what the brief it prints says.
+In a Claude Code cloud session, a reviewer the project names may be missing. OpenQodex then starts a separate Claude Code instead. The first line after the verdict says so. Show that line to the developer as printed.
+
+If `review` says "Full review unavailable", use what it prints, in this order:
+
+1. It may offer a one-time review by a separate reviewer that the project's list does not name. Tell the developer, and run it only after they say yes. When nobody can answer, do not run it: go to step 2 and say so. This review does not count for the push check.
+2. Otherwise, run the command it names for the agent you are in, and do what the brief it prints says. Do this too when a push is blocked and the one-time review does not count. Under `review.side_by_side`, neither of them counts for the push check: tell the developer.
+
+Pass on the login advice it prints. Do not wait for a login the developer cannot do in this session.
 
 ## Procedure
 

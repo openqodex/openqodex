@@ -8,6 +8,7 @@ import type { WriteStream } from "node:fs";
 import { basename, delimiter, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
+import { caEnv } from "@openqodex/core";
 import type { ArchiveKind } from "./table.js";
 
 // An install problem with the one plain line the developer sees.
@@ -24,10 +25,11 @@ export class InstallError extends Error {
 const PROXY_VARS = ["HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "ALL_PROXY"];
 
 // The small environment every child gets: PATH, HOME, TMPDIR, LANG, LC_*, the
-// proxy variables, plus `extra`. Never the whole environment, so a variable
-// such as TAR_OPTIONS, npm_config_registry or UV_INDEX_URL cannot change what
-// an installer reads or where it writes. The developer's own config files
-// (~/.npmrc, uv's config) still apply.
+// proxy variables, trusted certificate authority files (caEnv), plus `extra`.
+// Never the whole environment, so a variable such as TAR_OPTIONS,
+// npm_config_registry or UV_INDEX_URL cannot change what an installer reads or
+// where it writes. The developer's own config files (~/.npmrc, uv's config)
+// still apply.
 export function smallEnv(extra: Record<string, string> = {}): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {};
   for (const [key, value] of Object.entries(process.env)) {
@@ -41,7 +43,7 @@ export function smallEnv(extra: Record<string, string> = {}): NodeJS.ProcessEnv 
       PROXY_VARS.includes(key.toUpperCase());
     if (keep) env[key] = value;
   }
-  return { ...env, ...extra };
+  return { ...env, ...caEnv(), ...extra };
 }
 
 // A download that sends no data for this long is abandoned.

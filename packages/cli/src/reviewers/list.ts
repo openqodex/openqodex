@@ -433,19 +433,19 @@ export function insertReviewerList(before: string, entries: readonly ReviewerEnt
 // where a keyed entry needs no consent, as the review decides it (the first
 // entry of a plain list, every seat of a side by side set); anywhere else
 // it can start only when this machine allows it to take over.
-export async function listReadiness(entries: readonly ReviewerEntry[], drivers: readonly ReviewerDriver[], repoRoot: string, free: (i: number) => boolean = (i) => i === 0): Promise<{ entry: ReviewerEntry; label: string; version: string | null; line: string; host?: string }[]> {
+export async function listReadiness(entries: readonly ReviewerEntry[], drivers: readonly ReviewerDriver[], repoRoot: string, free: (i: number) => boolean = (i) => i === 0): Promise<{ entry: ReviewerEntry; label: string; version: string | null; line: string; reason?: string; host?: string }[]> {
   const cache = readinessCache();
   const found = await Promise.all(entries.map((e) => entryCanStart(e, drivers, repoRoot, cache)));
   const machine = entries.some((e) => e.provider !== undefined) ? machineProviders() : undefined;
   return entries.map((entry, i) => {
     if (entry.provider !== undefined) {
       const r = resolveProvider(entry.provider, entry.model, { repoRoot, machine });
-      if (!r.ok) return { entry, label: entryLabel(entry), version: null, line: `cannot start here: ${r.reason}` };
+      if (!r.ok) return { entry, label: entryLabel(entry), version: null, reason: r.reason, line: `cannot start here: ${r.reason}` };
       const refused = keyedTakeoverProblem(entry.provider, free(i), r.fallback);
-      if (refused !== null) return { entry, label: entryLabel(entry), version: null, line: `cannot take over here: ${refused}` };
+      if (refused !== null) return { entry, label: entryLabel(entry), version: null, reason: refused, line: `cannot take over here: ${refused}` };
       return { entry, label: entryLabel(entry), version: entry.model, host: r.host, line: `can start here (${r.name} at ${r.host}, ${r.keyEnv === null ? "no key" : `key in ${r.keyEnv}`})` };
     }
     const f = found[i]!;
-    return { entry, label: entryLabel(entry), version: f.ok ? f.version : null, line: f.ok ? `can start here (${f.driver.name} ${f.version})${f.modelChecked ? "" : `; whether model ${entry.model} serves this login shows only when a review starts`}` : `cannot start here: ${f.reason}` };
+    return { entry, label: entryLabel(entry), version: f.ok ? f.version : null, ...(f.ok ? {} : { reason: f.reason }), line: f.ok ? `can start here (${f.driver.name} ${f.version})${f.modelChecked ? "" : `; whether model ${entry.model} serves this login shows only when a review starts`}` : `cannot start here: ${f.reason}` };
   });
 }
